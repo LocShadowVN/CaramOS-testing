@@ -4,7 +4,7 @@ SHELL := /usr/bin/env bash
 PACKAGE := printer-driver-captdriver
 PPA ?= ppa:vietnamlinuxfamily/caram-os
 GPG_KEY ?= ledungb11@gmail.com
-BUILD_IMAGE ?= ubuntu:24.04
+BUILD_IMAGE ?= debian:trixie
 
 # Upstream captdriver, pinned by commit: changes upstream reach CaramOS only through make bump
 # (README, "Bảo trì"). git archive + gzip -n give the same bytes on every run; the checksum checks that,
@@ -21,7 +21,7 @@ ORIG := $(BUILD)/$(PACKAGE)_$(UPSTREAM_VERSION).orig.tar.gz
 TREE := $(BUILD)/$(PACKAGE)-$(UPSTREAM_VERSION)
 UID_GID := $(shell id -u):$(shell id -g)
 
-.PHONY: help orig tree source deb test upload clean check-upstream record-upstream bump
+.PHONY: help orig tree source deb deb-local test upload clean check-upstream record-upstream bump
 
 help:
 	@printf '%s\n' 'printer-driver-captdriver: captdriver for Canon CAPT printers (LBP2900...)' '' \
@@ -67,6 +67,10 @@ deb: tree
 	  cd /tmp && mk-build-deps -i -r -t "apt-get -y -qq --no-install-recommends" \
 	    "/build/$(PACKAGE)-$(UPSTREAM_VERSION)/debian/control" >/dev/null; \
 	  cd "/build/$(PACKAGE)-$(UPSTREAM_VERSION)" && dpkg-buildpackage -b -us -uc'
+	@ls -1 $(BUILD)/$(PACKAGE)_$(VERSION)_*.deb
+
+deb-local: tree
+	cd '$(TREE)' && dpkg-buildpackage -b -us -uc
 	@ls -1 $(BUILD)/$(PACKAGE)_$(VERSION)_*.deb
 
 # cupstestppd on each PPD, then what the automatic printer setup asks: which PPD fits the device ID

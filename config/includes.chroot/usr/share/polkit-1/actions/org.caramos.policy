@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>CaramOS (Vietnam Linux Family)</vendor>
+  <vendor_url>https://vietnamlinuxfamily.net/</vendor_url>
+  <icon_name>caramos-logo</icon_name>
+
+  <action id="org.caramos.app-center.manage">
+    <description>Install or remove applications with CaramOS App Center</description>
+    <description xml:lang="vi">Cài đặt hoặc gỡ bỏ ứng dụng bằng Trung tâm Ứng dụng CaramOS</description>
+    <message>Authentication is required to install or remove applications</message>
+    <message xml:lang="vi">Cần xác thực mật khẩu để cài đặt hoặc gỡ bỏ ứng dụng trên CaramOS</message>
+    <icon_name>caramos-logo</icon_name>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/bin/caramos-app-center</annotate>
+  </action>
+
+  <action id="org.caramos.driver-check.install">
+    <description>Install hardware drivers with CaramOS Driver Check</description>
+    <description xml:lang="vi">Cài đặt trình điều khiển phần cứng bằng Kiểm tra Driver CaramOS</description>
+    <message>Authentication is required to install hardware drivers</message>
+    <message xml:lang="vi">Cần xác thực mật khẩu để cài đặt trình điều khiển phần cứng</message>
+    <icon_name>caramos-logo</icon_name>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/bin/caramos-driver-check</annotate>
+  </action>
+
+  <action id="org.caramos.update-center.upgrade">
+    <description>Install system updates with CaramOS Update Center</description>
+    <description xml:lang="vi">Cập nhật hệ thống bằng Trung tâm Cập nhật CaramOS</description>
+    <message>Authentication is required to update CaramOS</message>
+    <message xml:lang="vi">Cần xác thực mật khẩu để cập nhật hệ thống CaramOS</message>
+    <icon_name>caramos-logo</icon_name>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/bin/caramos-update-center</annotate>
+  </action>
+
+  <action id="org.caramos.calamares.install">
+    <description>Install CaramOS to disk</description>
+    <description xml:lang="vi">Cài đặt CaramOS lên ổ cứng</description>
+    <message>Authentication is required to run the CaramOS Installer</message>
+    <message xml:lang="vi">Cần xác thực để mở Trình cài đặt CaramOS</message>
+    <icon_name>caramos-logo</icon_name>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/calamares</annotate>
+    <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
+  </action>
+
+  <action id="org.caramos.hw-probe.run">
+    <description>Create hardware diagnostic report with hw-probe</description>
+    <description xml:lang="vi">Tạo báo cáo phần cứng bằng hw-probe</description>
+    <message>Authentication is required to collect hardware diagnostic info</message>
+    <message xml:lang="vi">Cần xác thực để thu thập thông tin chẩn đoán phần cứng</message>
+    <icon_name>caramos-logo</icon_name>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/hw-probe</annotate>
+    <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
+  </action>
+</policyconfig>

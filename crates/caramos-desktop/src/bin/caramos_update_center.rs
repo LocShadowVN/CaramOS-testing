@@ -10,13 +10,19 @@
     unused_must_use
 )]
 
+//! Trung tâm cập nhật CaramOS: giao diện giống `update-center.webp` của CaramOS gốc
+//! (thẻ "Bản cập nhật mới" xanh rừng, phiên bản hiện tại -> khả dụng, các viên thông tin, danh sách
+//! thay đổi và thanh dưới "Để sau" / "Cập nhật ngay"). Chỉ hỏi mật khẩu quản trị MỘT lần cho cả
+//! bản OTA CaramOS, gói Debian và Flatpak hệ thống.
+
 use caramos_desktop::{
-    install_caramos_css, invoke_self_pkexec, open_external_url, CaramDesktopError,
+    build_caramos_logo_image, install_caramos_css, invoke_self_pkexec, is_live_environment,
+    launch_caramos_help_bug, open_external_url, private_download_dir, read_caramos_version,
+    CaramDesktopError,
 };
-use gtk4::prelude::*;
-use gtk4::{gio, glib};
+use gtk4::glib;
 use libadwaita as adw;
-use libadwaita::prelude::AdwApplicationWindowExt;
+use libadwaita::prelude::*;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::cell::{Cell, RefCell};
@@ -39,7 +45,8 @@ const GITHUB_RELEASES_API: &str =
 const VERSION_FILE: &str = "/etc/caramos-version";
 const CHANNEL_FILE: &str = "/etc/caramos-channel";
 
-type RefreshFnSlot = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
+type RescanSlot = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
+type ScanSlot = Rc<RefCell<Option<UpdateScan>>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum UpdateChannel {
@@ -57,8 +64,8 @@ impl UpdateChannel {
 
     fn display_label(self) -> &'static str {
         match self {
-            Self::Stable => "Ổn định (Stable)",
-            Self::Testing => "Thử nghiệm (Testing)",
+            Self::Stable => "Ổn định",
+            Self::Testing => "Thử nghiệm",
         }
     }
 
@@ -70,7 +77,7 @@ impl UpdateChannel {
     }
 }
 
-/// Thứ tự phân cấp SemVer: Alpha < Beta < Testing < Rc < Stable
+/// Thứ tự SemVer: Alpha < Beta < Testing < Rc < Stable
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum PreRelease {
     Alpha(u32),
@@ -86,13 +93,6 @@ struct CaramVersion {
     minor: u32,
     patch: u32,
     pre: PreRelease,
-}
-
-#[derive(Debug, Clone)]
-struct PendingUpdate {
-    source_label: &'static str,
-    name: String,
-    version_note: String,
 }
 
 #[derive(Debug, Clone)]
@@ -112,15 +112,15 @@ struct CaramOsReleaseUpdate {
     notes: String,
     html_url: String,
     ota_bundle: Option<ReleaseAssetInfo>,
-    iso_asset: Option<ReleaseAssetInfo>,
 }
 
 #[derive(Debug, Clone)]
 struct UpdateScan {
     channel: UpdateChannel,
+    online: bool,
     caramos_release: Option<CaramOsReleaseUpdate>,
-    apt_items: Vec<PendingUpdate>,
-    flatpak_items: Vec<PendingUpdate>,
+    apt_items: Vec<(String, String)>,
+    flatpak_items: Vec<(String, String)>,
 }
 
 impl UpdateScan {
@@ -128,6 +128,27 @@ impl UpdateScan {
         usize::from(self.caramos_release.is_some())
             + self.apt_items.len()
             + self.flatpak_items.len()
+    }
+
+    fn has_installable_ota(&self) -> bool {
+        self.caramos_release
+            .as_ref()
+            .and_then(|r| r.ota_bundle.as_ref())
+            .is_some()
+    }
+
+    fn installable_count(&self) -> usize {
+        usize::from(self.has_installable_ota()) + self.apt_items.len() + self.flatpak_items.len()
+    }
+
+    fn needs_reboot_hint(&self) -> bool {
+        self.apt_items.iter().any(|(pkg, _)| {
+            pkg.starts_with("linux-image")
+                || pkg.starts_with("systemd")
+                || pkg.starts_with("libc6")
+                || pkg.starts_with("firmware-")
+                || pkg.starts_with("nvidia")
+        })
     }
 }
 
@@ -140,7 +161,7 @@ enum UpgradeEvent {
     Done {
         ok: bool,
         detail: String,
-        reboot_required: bool,
+        reboot: bool,
     },
 }
 
@@ -171,21 +192,13 @@ struct GhAsset {
     digest: Option<String>,
 }
 
-fn read_installed_version() -> String {
-    fs::read_to_string(VERSION_FILE)
-        .ok()
-        .map(|s| s.trim().trim_start_matches(['v', 'V']).to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
-}
-
 fn read_current_channel() -> UpdateChannel {
     let raw = fs::read_to_string(CHANNEL_FILE).unwrap_or_default();
     if raw.trim().eq_ignore_ascii_case("testing") {
         UpdateChannel::Testing
     } else if raw.trim().eq_ignore_ascii_case("stable") {
         UpdateChannel::Stable
-    } else if read_installed_version().contains('-') {
+    } else if read_caramos_version().contains('-') {
         UpdateChannel::Testing
     } else {
         UpdateChannel::Stable
@@ -246,6 +259,7 @@ fn parse_caram_version(raw: &str) -> Option<CaramVersion> {
         pre,
     })
 }
+
 #[cfg(test)]
 fn is_newer_version(current: &str, candidate: &str) -> bool {
     match (parse_caram_version(current), parse_caram_version(candidate)) {
@@ -254,20 +268,24 @@ fn is_newer_version(current: &str, candidate: &str) -> bool {
     }
 }
 
+fn user_agent() -> String {
+    format!("caramos-update-center/{}", read_caramos_version())
+}
+
+fn is_hex_sha256(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 fn fetch_sha256_text(agent: &ureq::Agent, url: &str) -> Option<String> {
     let text = agent
         .get(url)
-        .set("User-Agent", "caramos-update-center/2.0")
+        .set("User-Agent", &user_agent())
         .call()
         .ok()?
         .into_string()
         .ok()?;
     let token = text.split_whitespace().next()?;
-    if token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()) {
-        Some(token.to_ascii_lowercase())
-    } else {
-        None
-    }
+    is_hex_sha256(token).then(|| token.to_ascii_lowercase())
 }
 
 fn extract_asset_sha(agent: &ureq::Agent, assets: &[GhAsset], asset: &GhAsset) -> Option<String> {
@@ -275,7 +293,7 @@ fn extract_asset_sha(agent: &ureq::Agent, assets: &[GhAsset], asset: &GhAsset) -
         .digest
         .as_deref()
         .and_then(|d| d.trim().strip_prefix("sha256:"))
-        .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+        .filter(|h| is_hex_sha256(h))
     {
         return Some(hex.to_ascii_lowercase());
     }
@@ -284,9 +302,12 @@ fn extract_asset_sha(agent: &ureq::Agent, assets: &[GhAsset], asset: &GhAsset) -
     fetch_sha256_text(agent, &sha_asset.browser_download_url)
 }
 
-fn check_github_release_update(channel: UpdateChannel) -> Option<CaramOsReleaseUpdate> {
-    let current_str = read_installed_version();
-    let current_ver = parse_caram_version(&current_str)?;
+/// Trả về `Err(())` khi không kết nối được GitHub, `Ok(None)` khi đã là bản mới nhất.
+fn check_github_release_update(channel: UpdateChannel) -> Result<Option<CaramOsReleaseUpdate>, ()> {
+    let current_str = read_caramos_version();
+    let Some(current_ver) = parse_caram_version(&current_str) else {
+        return Ok(None);
+    };
 
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(12))
@@ -294,11 +315,11 @@ fn check_github_release_update(channel: UpdateChannel) -> Option<CaramOsReleaseU
         .build();
     let resp = agent
         .get(GITHUB_RELEASES_API)
-        .set("User-Agent", "caramos-update-center/2.0")
+        .set("User-Agent", &user_agent())
         .set("Accept", "application/vnd.github+json")
         .call()
-        .ok()?;
-    let releases: Vec<GhRelease> = resp.into_json().ok()?;
+        .map_err(|_| ())?;
+    let releases: Vec<GhRelease> = resp.into_json().map_err(|_| ())?;
 
     let mut best: Option<(CaramVersion, GhRelease)> = None;
     for rel in releases {
@@ -315,20 +336,14 @@ fn check_github_release_update(channel: UpdateChannel) -> Option<CaramOsReleaseU
         if ver <= current_ver {
             continue;
         }
-        let is_better = best.as_ref().map(|(b, _)| ver > *b).unwrap_or(true);
-        if is_better {
+        if best.as_ref().map(|(b, _)| ver > *b).unwrap_or(true) {
             best = Some((ver, rel));
         }
     }
 
-    let (best_ver, rel) = best?;
-    let new_ver = rel
-        .tag_name
-        .trim()
-        .trim_start_matches(['v', 'V'])
-        .to_string();
-    let is_prerelease = rel.prerelease || best_ver.pre != PreRelease::Stable;
-
+    let Some((best_ver, rel)) = best else {
+        return Ok(None);
+    };
     let ota_bundle = rel
         .assets
         .iter()
@@ -340,142 +355,182 @@ fn check_github_release_update(channel: UpdateChannel) -> Option<CaramOsReleaseU
             expected_sha256: extract_asset_sha(&agent, &rel.assets, a),
         });
 
-    let iso_asset = rel
-        .assets
-        .iter()
-        .find(|a| a.name.to_ascii_lowercase().ends_with(".iso"))
-        .map(|a| ReleaseAssetInfo {
-            name: a.name.clone(),
-            download_url: a.browser_download_url.clone(),
-            size_bytes: a.size,
-            expected_sha256: extract_asset_sha(&agent, &rel.assets, a),
-        });
-
-    Some(CaramOsReleaseUpdate {
+    Ok(Some(CaramOsReleaseUpdate {
         current_version: current_str,
-        new_version: new_ver,
-        is_prerelease,
+        new_version: rel
+            .tag_name
+            .trim()
+            .trim_start_matches(['v', 'V'])
+            .to_string(),
+        is_prerelease: rel.prerelease || best_ver.pre != PreRelease::Stable,
         title: if rel.name.trim().is_empty() {
-            rel.tag_name
+            rel.tag_name.clone()
         } else {
-            rel.name
+            rel.name.clone()
         },
         notes: rel.body.trim().to_string(),
         html_url: rel.html_url,
         ota_bundle,
-        iso_asset,
-    })
+    }))
 }
 
-fn scan_pending_updates() -> UpdateScan {
-    let channel = read_current_channel();
-    let caramos_release = check_github_release_update(channel);
-
-    let mut apt_items = Vec::new();
-    if let Ok(out) = Command::new("apt")
+fn scan_apt_upgradable() -> Vec<(String, String)> {
+    let mut items = Vec::new();
+    let Ok(out) = Command::new("apt")
         .args(["list", "--upgradable"])
         .env("LC_ALL", "C")
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .output()
-    {
-        for line in String::from_utf8_lossy(&out.stdout).lines() {
-            if line.starts_with("Listing") || !line.contains('/') {
-                continue;
-            }
-            let mut parts = line.split_whitespace();
-            let pkg = parts
-                .next()
-                .and_then(|p| p.split('/').next())
-                .unwrap_or("")
-                .trim();
-            let new_ver = parts.next().unwrap_or("").trim();
-            if !pkg.is_empty() {
-                apt_items.push(PendingUpdate {
-                    source_label: "Hệ thống Debian (APT)",
-                    name: pkg.to_string(),
-                    version_note: format!("Phiên bản mới: {}", new_ver),
-                });
-            }
+    else {
+        return items;
+    };
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        if line.starts_with("Listing") || !line.contains('/') {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let pkg = parts
+            .next()
+            .and_then(|p| p.split('/').next())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let ver = parts.next().unwrap_or("").trim().to_string();
+        if !pkg.is_empty() {
+            items.push((pkg, ver));
         }
     }
+    items
+}
 
-    let mut flatpak_items = Vec::new();
-    if let Ok(out) = Command::new("flatpak")
-        .args([
-            "remote-ls",
-            "--updates",
-            "--columns=application,name,version",
-        ])
+fn scan_flatpak_updates() -> Vec<(String, String)> {
+    let mut items = Vec::new();
+    let Ok(out) = Command::new("flatpak")
+        .args(["remote-ls", "--updates", "--columns=application,name"])
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .output()
-    {
-        for line in String::from_utf8_lossy(&out.stdout).lines() {
-            let cols: Vec<&str> = line.split('\t').collect();
-            let app_id = cols.first().copied().unwrap_or("").trim();
-            if app_id.is_empty() {
-                continue;
-            }
-            let title = cols
-                .get(1)
-                .copied()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(app_id);
-            let ver = cols.get(2).copied().unwrap_or("").trim();
-            flatpak_items.push(PendingUpdate {
-                source_label: "Ứng dụng Flathub",
-                name: title.to_string(),
-                version_note: if ver.is_empty() {
-                    app_id.to_string()
-                } else {
-                    format!("{} ({})", app_id, ver)
-                },
-            });
+    else {
+        return items;
+    };
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let mut cols = line.split('\t');
+        let app_id = cols.next().unwrap_or("").trim().to_string();
+        if app_id.is_empty() {
+            continue;
         }
+        let title = cols
+            .next()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(app_id.as_str())
+            .to_string();
+        items.push((title, app_id));
     }
+    items
+}
 
+fn scan_pending_updates() -> UpdateScan {
+    let channel = read_current_channel();
+    let (online, caramos_release) = match check_github_release_update(channel) {
+        Ok(rel) => (true, rel),
+        Err(()) => (false, None),
+    };
     UpdateScan {
         channel,
+        online,
         caramos_release,
-        apt_items,
-        flatpak_items,
+        apt_items: scan_apt_upgradable(),
+        flatpak_items: scan_flatpak_updates(),
     }
 }
 
-fn validate_ota_entry_path(raw: &str) -> bool {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.contains("..") || trimmed.contains('\0') {
-        return false;
+// ============================================================================
+// PHẦN CHẠY QUYỀN ROOT (qua `pkexec caramos-update-center --pkexec-...`)
+// ============================================================================
+
+/// Các vùng của hệ thống mà gói OTA CaramOS được phép ghi đè.
+const OTA_ALLOWED_PREFIXES: &[&str] = &[
+    "usr/local/bin/caramos-",
+    "usr/share/backgrounds/caramos/",
+    "usr/share/backgrounds/caramos-login.png",
+    "usr/share/cinnamon-background-properties/caramos.xml",
+    "usr/share/gnome-background-properties/caramos.xml",
+    "usr/share/pixmaps/caramos-",
+    "usr/share/icons/hicolor/",
+    "usr/share/applications/caramos-",
+    "usr/share/cinnamon/applets/caramos-",
+    "usr/share/cinnamon/styles.d/",
+    "usr/share/themes/CaramOS-",
+    "usr/share/themes/Cinnamon-Delight",
+    "usr/share/glib-2.0/schemas/",
+    "usr/share/locale/vi/LC_MESSAGES/caramos-",
+    "usr/share/caramos/",
+    "usr/share/caramos-app-center/",
+    "usr/share/plymouth/themes/caramos/",
+    "usr/share/polkit-1/actions/org.caramos.policy",
+    "usr/share/cups/usb/caramos-",
+    "usr/lib/udev/rules.d/",
+    "usr/lib/systemd/system/caramos-",
+    "usr/lib/systemd/user/caramos-",
+    "etc/dconf/db/local.d/",
+    "etc/xdg/autostart/caramos-",
+    "etc/calamares/branding/caramos/",
+    "etc/lightdm/",
+    "etc/default/grub.d/",
+    "etc/systemd/zram-generator.conf",
+    "etc/profile.d/caramos-",
+    "boot/grub/themes/caramos/",
+    "etc/caramos-version",
+    "etc/caramos-release",
+];
+
+fn normalize_ota_entry(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim_end_matches(['\n', '\r']);
+    if trimmed.is_empty() || trimmed.contains('\0') || trimmed.contains('\\') {
+        return None;
     }
     let rel = trimmed.strip_prefix("./").unwrap_or(trimmed);
-    if rel.starts_with('/') {
-        return false;
+    if rel.starts_with('/') || rel.split('/').any(|seg| seg == "..") {
+        return None;
     }
-    if rel.is_empty() || rel == "." || rel.ends_with('/') {
+    Some(rel)
+}
+
+fn validate_ota_entry_path(raw: &str) -> bool {
+    let Some(rel) = normalize_ota_entry(raw) else {
+        return false;
+    };
+    if rel.is_empty() || rel == "." {
         return true;
     }
-    const ALLOWED_PREFIXES: &[&str] = &[
-        "usr/local/bin/caramos-",
-        "usr/share/backgrounds/caramos/",
-        "usr/share/backgrounds/caramos-login.png",
-        "usr/share/pixmaps/caramos-",
-        "usr/share/applications/caramos-",
-        "usr/share/cinnamon/applets/caramos-",
-        "usr/share/themes/CaramOS-",
-        "usr/share/caramos-app-center/",
-        "usr/share/plymouth/themes/caramos/",
-        "etc/dconf/db/local.d/",
-        "etc/xdg/autostart/caramos-",
-        "etc/calamares/branding/caramos/",
-        "etc/lightdm/",
-        "boot/grub/themes/caramos/",
-        "etc/caramos-version",
-    ];
-    ALLOWED_PREFIXES
-        .iter()
-        .any(|prefix| rel.starts_with(prefix))
+    if let Some(dir) = rel.strip_suffix('/') {
+        // Thư mục: chỉ chấp nhận thư mục cha của vùng được phép hoặc nằm trong vùng được phép.
+        let with_slash = format!("{}/", dir);
+        return OTA_ALLOWED_PREFIXES
+            .iter()
+            .any(|p| p.starts_with(&with_slash) || with_slash.starts_with(p));
+    }
+    OTA_ALLOWED_PREFIXES.iter().any(|p| rel.starts_with(p))
+}
+
+fn valid_staged_bundle(path: &str) -> bool {
+    path.ends_with(".tar.gz")
+        && !path.contains("..")
+        && path.contains("/caramos-staging-")
+        && (path.starts_with("/run/user/") || path.starts_with("/tmp/caramos-staging-"))
+        && Path::new(path)
+            .symlink_metadata()
+            .map(|m| m.file_type().is_file())
+            .unwrap_or(false)
+}
+
+fn valid_version_string(v: &str) -> bool {
+    !v.is_empty()
+        && v.len() <= 40
+        && v.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
 }
 
 fn atomic_write_root_line(dest: &Path, line: &str) -> Result<(), CaramDesktopError> {
@@ -517,64 +572,80 @@ fn run_privileged_set_channel(channel: &str) -> Result<(), CaramDesktopError> {
     atomic_write_root_line(Path::new(CHANNEL_FILE), channel)
 }
 
-fn run_privileged_apply_ota(bundle_path: &str, new_version: &str) -> Result<(), CaramDesktopError> {
-    let valid_bundle = bundle_path.ends_with(".tar.gz")
-        && (bundle_path.starts_with("/tmp/caramos-") || bundle_path.starts_with("/run/user/"))
-        && !bundle_path.contains("..")
-        && Path::new(bundle_path).is_file();
-    if !valid_bundle {
-        return Err(CaramDesktopError::InvalidTarget {
-            arg: bundle_path.to_string(),
-            reason: "Đường dẫn gói OTA không nằm trong vùng tải tạm hợp lệ",
+fn tar_listing(args: &[&str], bundle: &str) -> Result<Vec<String>, CaramDesktopError> {
+    let out = Command::new("tar")
+        .args(args)
+        .arg(bundle)
+        .env("LC_ALL", "C")
+        .output()
+        .map_err(|e| CaramDesktopError::SpawnFailed {
+            binary: "tar".to_string(),
+            source: e,
+        })?;
+    if !out.status.success() {
+        return Err(CaramDesktopError::CommandFailed {
+            action: "tar (liệt kê gói OTA)".to_string(),
+            detail: String::from_utf8_lossy(&out.stderr).trim().to_string(),
         });
     }
-    let valid_ver = !new_version.is_empty()
-        && new_version.len() <= 40
-        && new_version
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
-    if !valid_ver {
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(ToString::to_string)
+        .collect())
+}
+
+fn apply_ota_bundle(bundle_path: &str, new_version: &str) -> Result<(), CaramDesktopError> {
+    if !valid_staged_bundle(bundle_path) {
+        return Err(CaramDesktopError::InvalidTarget {
+            arg: bundle_path.to_string(),
+            reason: "Gói OTA không nằm trong vùng tải riêng của CaramOS",
+        });
+    }
+    if !valid_version_string(new_version) {
         return Err(CaramDesktopError::InvalidTarget {
             arg: new_version.to_string(),
             reason: "Chuỗi phiên bản CaramOS không hợp lệ",
         });
     }
 
-    let list_out = Command::new("tar")
-        .args(["-tzf", bundle_path])
-        .output()
-        .map_err(|e| CaramDesktopError::SpawnFailed {
-            binary: "tar".to_string(),
-            source: e,
-        })?;
-    if !list_out.status.success() {
+    let names = tar_listing(&["-tzf"], bundle_path)?;
+    let verbose = tar_listing(&["-tvzf"], bundle_path)?;
+    if names.len() != verbose.len() {
         return Err(CaramDesktopError::CommandFailed {
-            action: "tar -tzf".to_string(),
-            detail: String::from_utf8_lossy(&list_out.stderr).trim().to_string(),
+            action: "Kiểm tra gói OTA".to_string(),
+            detail: "Danh sách tệp trong gói OTA không nhất quán".to_string(),
         });
     }
-    for entry in String::from_utf8_lossy(&list_out.stdout).lines() {
-        if !validate_ota_entry_path(entry) {
+    for (name, line) in names.iter().zip(verbose.iter()) {
+        // Chỉ cho phép tệp thường và thư mục: chặn symlink/hardlink/thiết bị trỏ ra ngoài vùng an toàn.
+        let kind = line.chars().next().unwrap_or('?');
+        if !matches!(kind, '-' | 'd') || !validate_ota_entry_path(name) {
             return Err(CaramDesktopError::InvalidTarget {
-                arg: entry.to_string(),
-                reason: "Gói OTA chứa đường dẫn ngoài vùng cho phép của CaramOS",
+                arg: name.clone(),
+                reason: "Gói OTA chứa mục ngoài vùng cho phép của CaramOS",
             });
         }
     }
 
-    let extract_out = Command::new("tar")
-        .args(["--no-same-owner", "-xzf", bundle_path, "-C", "/"])
+    let out = Command::new("tar")
+        .args([
+            "--no-same-owner",
+            "--no-overwrite-dir",
+            "--no-same-permissions",
+            "-xzf",
+            bundle_path,
+            "-C",
+            "/",
+        ])
         .output()
         .map_err(|e| CaramDesktopError::SpawnFailed {
             binary: "tar".to_string(),
             source: e,
         })?;
-    if !extract_out.status.success() {
+    if !out.status.success() {
         return Err(CaramDesktopError::CommandFailed {
-            action: "tar -xzf".to_string(),
-            detail: String::from_utf8_lossy(&extract_out.stderr)
-                .trim()
-                .to_string(),
+            action: "Giải nén gói OTA".to_string(),
+            detail: String::from_utf8_lossy(&out.stderr).trim().to_string(),
         });
     }
 
@@ -588,6 +659,12 @@ fn run_privileged_apply_ota(bundle_path: &str, new_version: &str) -> Result<(), 
             "/usr/bin/update-desktop-database",
             &["/usr/share/applications"][..],
         ),
+        (
+            "/usr/bin/gtk-update-icon-cache",
+            &["-f", "-q", "/usr/share/icons/hicolor"][..],
+        ),
+        ("/usr/bin/udevadm", &["control", "--reload"][..]),
+        ("/usr/bin/systemctl", &["daemon-reload"][..]),
     ] {
         if Path::new(bin).is_file() {
             let _ = Command::new(bin)
@@ -597,14 +674,18 @@ fn run_privileged_apply_ota(bundle_path: &str, new_version: &str) -> Result<(), 
                 .status();
         }
     }
-
+    let _ = fs::remove_file(bundle_path);
+    let _ = atomic_write_root_line(
+        Path::new("/etc/caramos-release"),
+        &format!("VERSION=\"{}\"\nCODENAME=\"trixie\"", new_version),
+    );
     atomic_write_root_line(Path::new(VERSION_FILE), new_version)
 }
 
-fn run_privileged_upgrade() -> Result<(), CaramDesktopError> {
+fn apt_upgrade() -> Result<(), CaramDesktopError> {
     let upd = Command::new("apt-get")
         .env("DEBIAN_FRONTEND", "noninteractive")
-        .args(["-o", "DPkg::Lock::Timeout=120", "update"])
+        .args(["-o", "DPkg::Lock::Timeout=180", "update"])
         .output()
         .map_err(|e| CaramDesktopError::SpawnFailed {
             binary: "apt-get".to_string(),
@@ -616,17 +697,16 @@ fn run_privileged_upgrade() -> Result<(), CaramDesktopError> {
             String::from_utf8_lossy(&upd.stderr).trim()
         );
     }
-
     let upg = Command::new("apt-get")
         .env("DEBIAN_FRONTEND", "noninteractive")
         .args([
             "-o",
-            "DPkg::Lock::Timeout=120",
+            "DPkg::Lock::Timeout=180",
             "-o",
             "Dpkg::Options::=--force-confdef",
             "-o",
             "Dpkg::Options::=--force-confold",
-            "dist-upgrade",
+            "full-upgrade",
             "-y",
         ])
         .output()
@@ -636,37 +716,114 @@ fn run_privileged_upgrade() -> Result<(), CaramDesktopError> {
         })?;
     if !upg.status.success() {
         return Err(CaramDesktopError::CommandFailed {
-            action: "apt-get dist-upgrade".to_string(),
+            action: "apt-get full-upgrade".to_string(),
             detail: String::from_utf8_lossy(&upg.stderr).trim().to_string(),
         });
     }
-
     let _ = Command::new("apt-get")
         .env("DEBIAN_FRONTEND", "noninteractive")
-        .args(["-o", "DPkg::Lock::Timeout=120", "autoremove", "-y"])
+        .args(["-o", "DPkg::Lock::Timeout=180", "autoremove", "-y"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
     Ok(())
 }
 
+fn flatpak_system_update() -> Result<(), CaramDesktopError> {
+    if !Path::new("/usr/bin/flatpak").is_file() {
+        return Ok(());
+    }
+    let out = Command::new("flatpak")
+        .args(["update", "--system", "-y", "--noninteractive"])
+        .output()
+        .map_err(|e| CaramDesktopError::SpawnFailed {
+            binary: "flatpak".to_string(),
+            source: e,
+        })?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(CaramDesktopError::CommandFailed {
+            action: "flatpak update --system".to_string(),
+            detail: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        })
+    }
+}
+
+/// `--pkexec-full-update [--apt-upgrade] [--ota <gói> <phiên bản>] [--flatpak-system]`
+fn run_privileged_full_update(args: &[String]) -> Result<(), CaramDesktopError> {
+    let mut do_apt = false;
+    let mut do_flatpak = false;
+    let mut ota: Option<(String, String)> = None;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--apt-upgrade" => do_apt = true,
+            "--flatpak-system" => do_flatpak = true,
+            "--ota" => {
+                let (Some(bundle), Some(ver)) = (iter.next(), iter.next()) else {
+                    return Err(CaramDesktopError::InvalidTarget {
+                        arg: "--ota".to_string(),
+                        reason: "Thiếu đường dẫn gói OTA hoặc phiên bản",
+                    });
+                };
+                ota = Some((bundle.clone(), ver.clone()));
+            }
+            other => {
+                return Err(CaramDesktopError::InvalidTarget {
+                    arg: other.to_string(),
+                    reason: "Tham số cập nhật không được hỗ trợ",
+                })
+            }
+        }
+    }
+
+    let mut errors = Vec::new();
+    if do_apt {
+        println!("STEP Đang cập nhật các gói hệ thống Debian...");
+        if let Err(e) = apt_upgrade() {
+            errors.push(e.to_string());
+        }
+    }
+    if let Some((bundle, ver)) = ota {
+        println!("STEP Đang áp dụng bản cập nhật CaramOS {}...", ver);
+        if let Err(e) = apply_ota_bundle(&bundle, &ver) {
+            errors.push(e.to_string());
+        }
+    }
+    if do_flatpak {
+        println!("STEP Đang cập nhật ứng dụng Flatpak dùng chung...");
+        if let Err(e) = flatpak_system_update() {
+            errors.push(e.to_string());
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(CaramDesktopError::CommandFailed {
+            action: "Cập nhật CaramOS".to_string(),
+            detail: errors.join(" | "),
+        })
+    }
+}
+
+// ============================================================================
+// PHẦN CHẠY QUYỀN NGƯỜI DÙNG
+// ============================================================================
+
 fn stream_download_verified(
     url: &str,
     dest_dir: &Path,
     file_name: &str,
-    expected_sha256: Option<&str>,
+    expected_sha256: &str,
 ) -> Result<PathBuf, CaramDesktopError> {
-    fs::create_dir_all(dest_dir).map_err(|e| CaramDesktopError::Io {
-        context: format!("Tạo thư mục '{}'", dest_dir.display()),
-        source: e,
-    })?;
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(20))
         .timeout_read(Duration::from_secs(900))
         .build();
     let resp = agent
         .get(url)
-        .set("User-Agent", "caramos-update-center/2.0")
+        .set("User-Agent", &user_agent())
         .call()
         .map_err(|e| CaramDesktopError::Network {
             url: url.to_string(),
@@ -698,16 +855,11 @@ fn stream_download_verified(
             })?;
         }
     }
-
-    let actual_sha = hex::encode(hasher.finalize());
-    if let Some(expected) = expected_sha256 {
-        if actual_sha != expected.to_ascii_lowercase() {
-            return Err(CaramDesktopError::ChecksumMismatch {
-                file: file_name.to_string(),
-            });
-        }
+    if hex::encode(hasher.finalize()) != expected_sha256.to_ascii_lowercase() {
+        return Err(CaramDesktopError::ChecksumMismatch {
+            file: file_name.to_string(),
+        });
     }
-
     tmp.as_file()
         .sync_all()
         .map_err(|e| CaramDesktopError::Io {
@@ -718,7 +870,11 @@ fn stream_download_verified(
     {
         let _ = fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o644));
     }
-    let dst = dest_dir.join(file_name);
+    let safe_name: String = file_name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        .collect();
+    let dst = dest_dir.join(safe_name);
     tmp.persist(&dst).map_err(|e| CaramDesktopError::Io {
         context: format!("Lưu '{}'", dst.display()),
         source: e.error,
@@ -726,79 +882,213 @@ fn stream_download_verified(
     Ok(dst)
 }
 
-fn user_downloads_dir() -> PathBuf {
-    if let Ok(out) = Command::new("xdg-user-dir").arg("DOWNLOAD").output() {
-        let p = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
-        if p.is_dir() {
-            return p;
+fn flatpak_user_update() -> Result<(), String> {
+    let out = Command::new("flatpak")
+        .args(["update", "--user", "-y", "--noninteractive"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+fn has_system_flatpak_updates() -> bool {
+    Command::new("flatpak")
+        .args([
+            "remote-ls",
+            "--system",
+            "--updates",
+            "--columns=application",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .map(|o| o.status.success() && !String::from_utf8_lossy(&o.stdout).trim().is_empty())
+        .unwrap_or(false)
+}
+
+fn run_update_job(scan: UpdateScan, tx: async_channel::Sender<UpgradeEvent>) {
+    let step = |headline: &str, log: &str| {
+        let _ = tx.send_blocking(UpgradeEvent::Step {
+            headline: headline.to_string(),
+            log: log.to_string(),
+        });
+    };
+    let mut errors: Vec<String> = Vec::new();
+    let mut priv_args: Vec<String> = Vec::new();
+
+    if let Some(rel) = scan.caramos_release.as_ref() {
+        if let Some(asset) = rel.ota_bundle.as_ref() {
+            match asset.expected_sha256.as_deref() {
+                None => errors.push(
+                    "Bản phát hành thiếu mã SHA-256 cho gói OTA nên CaramOS không cài để đảm bảo an toàn."
+                        .to_string(),
+                ),
+                Some(sha) => {
+                    step(
+                        &format!("Đang tải bản cập nhật CaramOS {}...", rel.new_version),
+                        &format!("GET {}", asset.download_url),
+                    );
+                    match private_download_dir().and_then(|dir| {
+                        stream_download_verified(&asset.download_url, &dir, &asset.name, sha)
+                    }) {
+                        Ok(path) => {
+                            step("Đã tải và kiểm tra SHA-256 thành công.", &path.display().to_string());
+                            priv_args.push("--ota".to_string());
+                            priv_args.push(path.display().to_string());
+                            priv_args.push(rel.new_version.clone());
+                        }
+                        Err(e) => errors.push(e.to_string()),
+                    }
+                }
+            }
         }
     }
-    env::var_os("HOME")
-        .map(|h| PathBuf::from(h).join("Downloads"))
-        .unwrap_or_else(|| PathBuf::from("/tmp"))
+    if !scan.apt_items.is_empty() {
+        priv_args.push("--apt-upgrade".to_string());
+    }
+    if !scan.flatpak_items.is_empty() && has_system_flatpak_updates() {
+        priv_args.push("--flatpak-system".to_string());
+    }
+
+    if !priv_args.is_empty() {
+        step(
+            "Đang cài bản cập nhật (cần mật khẩu quản trị một lần)...",
+            &format!(
+                "pkexec caramos-update-center --pkexec-full-update {}",
+                priv_args.join(" ")
+            ),
+        );
+        match invoke_self_pkexec("--pkexec-full-update", &priv_args) {
+            Ok(()) => step("Đã cài xong phần hệ thống.", "OK"),
+            Err(CaramDesktopError::AuthCancelled) => {
+                let _ = tx.send_blocking(UpgradeEvent::Done {
+                    ok: false,
+                    detail: "Bạn đã hủy nhập mật khẩu quản trị nên chưa có gì thay đổi."
+                        .to_string(),
+                    reboot: false,
+                });
+                return;
+            }
+            Err(e) => errors.push(e.to_string()),
+        }
+    }
+
+    if !scan.flatpak_items.is_empty() {
+        step(
+            "Đang cập nhật ứng dụng Flathub của bạn...",
+            "flatpak update --user -y",
+        );
+        if let Err(e) = flatpak_user_update() {
+            errors.push(format!("Flatpak: {}", e));
+        }
+    }
+
+    let reboot = errors.is_empty()
+        && (scan.has_installable_ota()
+            || scan.needs_reboot_hint()
+            || Path::new("/run/reboot-required").exists());
+    let detail = if errors.is_empty() {
+        "CaramOS đã được cập nhật.".to_string()
+    } else {
+        errors.join("\n")
+    };
+    let _ = tx.send_blocking(UpgradeEvent::Done {
+        ok: errors.is_empty(),
+        detail,
+        reboot,
+    });
+}
+
+fn notify_updates_available(scan: &UpdateScan) {
+    let body = match scan.caramos_release.as_ref() {
+        Some(rel) => format!(
+            "CaramOS {} đã sẵn sàng (đang dùng {}).",
+            rel.new_version, rel.current_version
+        ),
+        None => format!("Có {} bản cập nhật cho hệ thống và ứng dụng.", scan.total()),
+    };
+    let Ok(out) = Command::new("notify-send")
+        .args([
+            "--app-name=CaramOS",
+            "--icon=caramos-logo",
+            "--wait",
+            "--action=open=Xem bản cập nhật",
+            "Có bản cập nhật mới",
+            &body,
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return;
+    };
+    if String::from_utf8_lossy(&out.stdout).trim() == "open" {
+        if let Ok(exe) = env::current_exe() {
+            let _ = Command::new(exe)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+        }
+    }
 }
 
 fn format_bytes(bytes: u64) -> String {
-    if bytes >= 1_000_000_000 {
-        format!("{:.2} GB", bytes as f64 / 1_000_000_000.0)
+    let text = if bytes >= 1_000_000_000 {
+        format!("{:.1} GB", bytes as f64 / 1_000_000_000.0)
     } else if bytes >= 1_000_000 {
         format!("{:.1} MB", bytes as f64 / 1_000_000.0)
     } else {
         format!("{} KB", (bytes / 1024).max(1))
+    };
+    text.replace('.', ",")
+}
+
+fn exit_from(res: Result<(), CaramDesktopError>) -> ExitCode {
+    match res {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{}", e);
+            ExitCode::FAILURE
+        }
     }
 }
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().collect();
-    if args.get(1).map(String::as_str) == Some("--pkexec-upgrade") {
-        return match run_privileged_upgrade() {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(e) => {
-                eprintln!("{}", e);
-                ExitCode::FAILURE
+    let rest: Vec<String> = args.iter().skip(2).cloned().collect();
+    match args.get(1).map(String::as_str) {
+        Some("--pkexec-full-update") => return exit_from(run_privileged_full_update(&rest)),
+        Some("--pkexec-set-channel") => {
+            return exit_from(run_privileged_set_channel(
+                rest.first().map(String::as_str).unwrap_or(""),
+            ))
+        }
+        Some("--check") => {
+            if is_live_environment() {
+                return ExitCode::SUCCESS;
             }
-        };
-    }
-    if args.get(1).map(String::as_str) == Some("--pkexec-apply-ota") {
-        let bundle = args.get(2).map(String::as_str).unwrap_or("");
-        let ver = args.get(3).map(String::as_str).unwrap_or("");
-        return match run_privileged_apply_ota(bundle, ver) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(e) => {
-                eprintln!("{}", e);
-                ExitCode::FAILURE
+            let scan = scan_pending_updates();
+            if scan.total() > 0 {
+                notify_updates_available(&scan);
             }
-        };
-    }
-    if args.get(1).map(String::as_str) == Some("--pkexec-set-channel") {
-        let ch = args.get(2).map(String::as_str).unwrap_or("");
-        return match run_privileged_set_channel(ch) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(e) => {
-                eprintln!("{}", e);
-                ExitCode::FAILURE
-            }
-        };
-    }
-
-    let check_only = args.iter().any(|a| a == "--check");
-    let pre_scan = if check_only {
-        let scan = scan_pending_updates();
-        if scan.total() == 0 {
             return ExitCode::SUCCESS;
         }
-        Some(scan)
-    } else {
-        None
-    };
+        _ => {}
+    }
 
-    let pre_slot = Rc::new(RefCell::new(pre_scan));
     let app = adw::Application::builder().application_id(APP_ID).build();
-    app.connect_activate(move |application| {
+    app.connect_activate(|application| {
+        if let Some(win) = application.active_window() {
+            win.present();
+            return;
+        }
         install_caramos_css();
-        build_window(application, pre_slot.borrow_mut().take());
+        build_window(application);
     });
-
     if app.run_with_args(&["caramos-update-center"]) == glib::ExitCode::SUCCESS {
         ExitCode::SUCCESS
     } else {
@@ -806,189 +1096,539 @@ fn main() -> ExitCode {
     }
 }
 
-fn build_window(app: &adw::Application, initial_scan: Option<UpdateScan>) {
+// ============================================================================
+// GIAO DIỆN GTK4 / LIBADWAITA
+// ============================================================================
+
+fn text_label(text: &str, classes: &[&str]) -> gtk4::Label {
+    let lbl = gtk4::Label::new(Some(text));
+    lbl.set_xalign(0.0);
+    lbl.set_wrap(true);
+    lbl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+    for class in classes {
+        lbl.add_css_class(class);
+    }
+    lbl
+}
+
+fn version_box(caption: &str, version: &str) -> gtk4::Box {
+    let b = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+    b.add_css_class("update-ver-box");
+    let cap = text_label(caption, &["secondary"]);
+    cap.set_opacity(0.85);
+    let ver = text_label(version, &["card-title"]);
+    ver.set_markup(&format!(
+        "<span size='large' weight='800' foreground='#ffffff'>{}</span>",
+        glib::markup_escape_text(version)
+    ));
+    b.append(&cap);
+    b.append(&ver);
+    b
+}
+
+fn pill(caption: &str, value: &str) -> gtk4::Label {
+    let lbl = gtk4::Label::new(None);
+    lbl.set_markup(&format!(
+        "{} <b>{}</b>",
+        glib::markup_escape_text(caption),
+        glib::markup_escape_text(value)
+    ));
+    lbl.add_css_class("update-pill");
+    lbl
+}
+
+fn check_line(text: &str) -> gtk4::Box {
+    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let mark = gtk4::Label::new(Some("✓"));
+    mark.add_css_class("pro-mark");
+    mark.set_valign(gtk4::Align::Start);
+    row.append(&mark);
+    let lbl = text_label(text, &["pro-line"]);
+    lbl.set_hexpand(true);
+    row.append(&lbl);
+    row
+}
+
+fn build_hero(scan: &UpdateScan) -> gtk4::Box {
+    let hero = gtk4::Box::new(gtk4::Orientation::Vertical, 14);
+    hero.add_css_class("update-hero-card");
+    let top = gtk4::Box::new(gtk4::Orientation::Horizontal, 14);
+    top.append(&build_caramos_logo_image(48));
+    let texts = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+    texts.set_hexpand(true);
+
+    let (title, subtitle) = match scan.caramos_release.as_ref() {
+        Some(rel) => ("Bản cập nhật mới".to_string(), rel.title.clone()),
+        None if scan.total() > 0 => (
+            "Có bản cập nhật hệ thống".to_string(),
+            format!("{} gói và ứng dụng có phiên bản mới hơn.", scan.total()),
+        ),
+        None if !scan.online => (
+            "Chưa kiểm tra được bản CaramOS mới".to_string(),
+            "Không kết nối được máy chủ cập nhật. Hãy kiểm tra Internet rồi bấm làm mới."
+                .to_string(),
+        ),
+        None => (
+            "CaramOS đã là bản mới nhất".to_string(),
+            "Máy của bạn đang dùng phiên bản mới nhất trên kênh đã chọn.".to_string(),
+        ),
+    };
+    texts.append(&text_label(&title, &["hero-title-light"]));
+    let sub = text_label(&subtitle, &["hero-subtitle"]);
+    sub.set_opacity(0.9);
+    texts.append(&sub);
+    top.append(&texts);
+    hero.append(&top);
+
+    let versions = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+    let current = read_caramos_version();
+    versions.append(&version_box("Phiên bản hiện tại", &current));
+    if let Some(rel) = scan.caramos_release.as_ref() {
+        let arrow = gtk4::Label::new(Some("→"));
+        arrow.set_markup("<span size='x-large' weight='800' foreground='#ffffff'>→</span>");
+        versions.append(&arrow);
+        versions.append(&version_box("Phiên bản khả dụng", &rel.new_version));
+    }
+    hero.append(&versions);
+    hero
+}
+
+fn build_window(app: &adw::Application) {
     let window = adw::ApplicationWindow::builder()
         .application(app)
-        .title("Trung tâm Cập nhật")
-        .default_width(680)
-        .default_height(620)
+        .title("Trung tâm cập nhật")
+        .default_width(760)
+        .default_height(680)
+        .icon_name("caramos-logo")
         .build();
 
     let toast_overlay = adw::ToastOverlay::new();
     let root = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
 
-    let init_ch = read_current_channel();
     let header = adw::HeaderBar::new();
-    let header_title = adw::WindowTitle::new(
-        "Trung tâm Cập nhật",
-        &format!(
-            "CaramOS {} • Kênh: {}",
-            read_installed_version(),
-            init_ch.display_label()
-        ),
-    );
-    header.set_title_widget(Some(&header_title));
-
-    let channel_btn = gtk4::Button::with_label(match init_ch {
-        UpdateChannel::Stable => "Kênh: Stable",
-        UpdateChannel::Testing => "Kênh: Testing",
-    });
-    channel_btn.set_tooltip_text(Some(
-        "Chuyển giữa kênh Ổn định (Stable) và Thử nghiệm (Testing)",
-    ));
+    header.set_title_widget(Some(&adw::WindowTitle::new(
+        "CaramOS - Trung tâm cập nhật",
+        "Vietnam Linux Family",
+    )));
     let refresh_btn = gtk4::Button::from_icon_name("view-refresh-symbolic");
-    refresh_btn.set_tooltip_text(Some("Kiểm tra bản phát hành & cập nhật mới"));
-    header.pack_start(&channel_btn);
+    refresh_btn.set_tooltip_text(Some("Kiểm tra lại"));
+    let channel_btn = gtk4::Button::with_label("");
+    channel_btn.add_css_class("flat");
+    channel_btn.set_tooltip_text(Some("Đổi kênh cập nhật"));
     header.pack_end(&refresh_btn);
+    header.pack_end(&channel_btn);
     root.append(&header);
 
     let stack = gtk4::Stack::new();
     stack.set_vexpand(true);
     stack.set_transition_type(gtk4::StackTransitionType::Crossfade);
 
-    // Trang 1: Đang kiểm tra
-    let check_box = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
-    check_box.set_valign(gtk4::Align::Center);
-    check_box.set_halign(gtk4::Align::Center);
+    let checking = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+    checking.set_valign(gtk4::Align::Center);
+    checking.set_halign(gtk4::Align::Center);
     let spin = gtk4::Spinner::new();
-    spin.set_size_request(36, 36);
+    spin.set_size_request(40, 40);
     spin.start();
-    let check_lbl = gtk4::Label::new(Some(
-        "Đang kiểm tra bản phát hành CaramOS, Debian và Flathub...",
+    checking.append(&spin);
+    checking.append(&text_label(
+        "Đang kiểm tra bản cập nhật CaramOS, Debian và Flathub...",
+        &["dim-label"],
     ));
-    check_lbl.add_css_class("dim-label");
-    check_box.append(&spin);
-    check_box.append(&check_lbl);
-    stack.add_named(&check_box, Some("checking"));
+    stack.add_named(&checking, Some("checking"));
 
-    // Trang 2: Đã mới nhất
-    let up_to_date = adw::StatusPage::builder()
-        .icon_name("emblem-ok-symbolic")
-        .title("Hệ thống đã được cập nhật mới nhất")
-        .description("CaramOS, các gói hệ thống Debian 13 và ứng dụng Flathub đều ở phiên bản mới nhất trên kênh hiện tại.")
-        .build();
-    let recheck_btn = gtk4::Button::with_label("Kiểm tra lại");
-    recheck_btn.add_css_class("pill");
-    recheck_btn.set_halign(gtk4::Align::Center);
-    up_to_date.set_child(Some(&recheck_btn));
-    stack.add_named(&up_to_date, Some("up-to-date"));
-
-    // Trang 3: Có bản cập nhật
-    let list_vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     let scroll = gtk4::ScrolledWindow::builder()
         .hscrollbar_policy(gtk4::PolicyType::Never)
         .vexpand(true)
         .build();
     let clamp = adw::Clamp::builder()
-        .maximum_size(640)
-        .margin_start(16)
-        .margin_end(16)
-        .margin_top(16)
+        .maximum_size(720)
+        .margin_start(20)
+        .margin_end(20)
+        .margin_top(20)
         .margin_bottom(24)
         .build();
-    let updates_container = gtk4::Box::new(gtk4::Orientation::Vertical, 14);
-    clamp.set_child(Some(&updates_container));
+    let main_box = gtk4::Box::new(gtk4::Orientation::Vertical, 14);
+    clamp.set_child(Some(&main_box));
     scroll.set_child(Some(&clamp));
-    list_vbox.append(&scroll);
+    stack.add_named(&scroll, Some("main"));
 
-    let footer = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
-    footer.add_css_class("wizard-bar");
-    let footer_lbl = gtk4::Label::new(None);
-    footer_lbl.set_hexpand(true);
-    footer_lbl.set_xalign(0.0);
-    footer_lbl.add_css_class("secondary");
-    let update_now_btn = gtk4::Button::with_label("Cập nhật ngay");
-    update_now_btn.add_css_class("suggested-action");
-    footer.append(&footer_lbl);
-    footer.append(&update_now_btn);
-    list_vbox.append(&footer);
-    stack.add_named(&list_vbox, Some("updates"));
-
-    // Trang 4: Đang cập nhật / tải ISO
-    let prog_clamp = adw::Clamp::builder()
-        .maximum_size(600)
-        .margin_start(16)
-        .margin_end(16)
-        .margin_top(28)
-        .margin_bottom(24)
-        .build();
-    let prog_vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 14);
-    let prog_title = gtk4::Label::new(Some("Đang cập nhật CaramOS"));
-    prog_title.set_xalign(0.0);
-    prog_title.add_css_class("page-title");
-    let prog_status = gtk4::Label::new(Some("Đang chuẩn bị..."));
-    prog_status.set_xalign(0.0);
-    prog_status.set_wrap(true);
+    let prog_box = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+    prog_box.set_margin_start(40);
+    prog_box.set_margin_end(40);
+    prog_box.set_margin_top(32);
+    let prog_title = text_label("Đang cập nhật CaramOS", &["page-title"]);
+    let prog_status = text_label("Đang chuẩn bị...", &[]);
     let prog_bar = gtk4::ProgressBar::new();
-    let log_buf = gtk4::TextBuffer::new(None);
-    let log_tv = gtk4::TextView::with_buffer(&log_buf);
-    log_tv.set_editable(false);
-    log_tv.set_monospace(true);
-    log_tv.set_wrap_mode(gtk4::WrapMode::WordChar);
-    let log_sc = gtk4::ScrolledWindow::builder()
-        .min_content_height(180)
-        .child(&log_tv)
+    let prog_hint = text_label(
+        "Đừng tắt máy hay rút điện trong lúc cập nhật.",
+        &["dim-label", "secondary"],
+    );
+    let log_buffer = gtk4::TextBuffer::new(None);
+    let log_view = gtk4::TextView::with_buffer(&log_buffer);
+    log_view.set_editable(false);
+    log_view.set_monospace(true);
+    log_view.set_wrap_mode(gtk4::WrapMode::WordChar);
+    let log_scroll = gtk4::ScrolledWindow::builder()
+        .min_content_height(160)
+        .child(&log_view)
         .build();
-    let log_exp = gtk4::Expander::new(Some("Xem chi tiết nhật ký"));
-    log_exp.set_child(Some(&log_sc));
-    prog_vbox.append(&prog_title);
-    prog_vbox.append(&prog_status);
-    prog_vbox.append(&prog_bar);
-    prog_vbox.append(&log_exp);
-    prog_clamp.set_child(Some(&prog_vbox));
-    stack.add_named(&prog_clamp, Some("updating"));
+    let log_exp = gtk4::Expander::new(Some("Xem chi tiết"));
+    log_exp.set_child(Some(&log_scroll));
+    prog_box.append(&prog_title);
+    prog_box.append(&prog_status);
+    prog_box.append(&prog_bar);
+    prog_box.append(&prog_hint);
+    prog_box.append(&log_exp);
+    stack.add_named(&prog_box, Some("progress"));
 
-    // Trang 5: Hoàn tất
     let done_page = adw::StatusPage::builder()
         .icon_name("emblem-ok-symbolic")
-        .title("Đã hoàn tất")
+        .title("Đã cập nhật xong")
         .build();
-    let done_close_btn = gtk4::Button::with_label("Đóng");
-    done_close_btn.add_css_class("suggested-action");
-    done_close_btn.set_halign(gtk4::Align::Center);
-    done_page.set_child(Some(&done_close_btn));
+    let done_actions = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+    done_actions.set_halign(gtk4::Align::Center);
+    let done_help = gtk4::Button::with_label("Nhờ giúp đỡ");
+    done_help.add_css_class("pill-outline");
+    let done_reboot = gtk4::Button::with_label("Khởi động lại ngay");
+    done_reboot.add_css_class("pill");
+    done_reboot.add_css_class("suggested-action");
+    let done_close = gtk4::Button::with_label("Đóng");
+    done_close.add_css_class("pill");
+    done_actions.append(&done_help);
+    done_actions.append(&done_close);
+    done_actions.append(&done_reboot);
+    done_page.set_child(Some(&done_actions));
     stack.add_named(&done_page, Some("done"));
-
     root.append(&stack);
+
+    let bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+    bar.add_css_class("install-bar");
+    let bar_total = text_label("", &["bar-total"]);
+    bar_total.set_hexpand(true);
+    let later_btn = gtk4::Button::with_label("Để sau");
+    later_btn.add_css_class("pill-outline");
+    let update_btn = gtk4::Button::with_label("Cập nhật ngay");
+    update_btn.add_css_class("pill");
+    update_btn.add_css_class("suggested-action");
+    bar.append(&bar_total);
+    bar.append(&later_btn);
+    bar.append(&update_btn);
+    root.append(&bar);
+
     toast_overlay.set_child(Some(&root));
     window.set_content(Some(&toast_overlay));
 
-    let is_busy = Rc::new(Cell::new(false));
-    let hold_guard: Rc<RefCell<Option<gio::ApplicationHoldGuard>>> = Rc::new(RefCell::new(None));
-    let current_scan: Rc<RefCell<Option<UpdateScan>>> = Rc::new(RefCell::new(None));
-    let refresh_slot: RefreshFnSlot = Rc::new(RefCell::new(None));
+    let latest_scan: ScanSlot = Rc::new(RefCell::new(None));
+    let busy = Rc::new(Cell::new(false));
+    let last_log = Rc::new(RefCell::new(String::new()));
+    let rescan_slot: RescanSlot = Rc::new(RefCell::new(None));
 
-    let start_background_task = Rc::new({
-        let app_u = app.clone();
-        let win_u = window.clone();
-        let stack_u = stack.clone();
-        let refresh_u = refresh_btn.clone();
-        let ch_btn_u = channel_btn.clone();
-        let title_u = prog_title.clone();
-        let status_u = prog_status.clone();
-        let bar_u = prog_bar.clone();
-        let log_u = log_buf.clone();
-        let done_u = done_page.clone();
-        let busy_u = Rc::clone(&is_busy);
-        let hold_u = Rc::clone(&hold_guard);
-        move |heading: &str, job: Box<dyn FnOnce(async_channel::Sender<UpgradeEvent>) + Send>| {
-            if busy_u.get() {
+    let render = Rc::new({
+        let main_box = main_box.clone();
+        let bar_total = bar_total.clone();
+        let update_btn = update_btn.clone();
+        let channel_btn = channel_btn.clone();
+        move |scan: &UpdateScan| {
+            while let Some(child) = main_box.first_child() {
+                main_box.remove(&child);
+            }
+            channel_btn.set_label(&format!("Kênh: {}", scan.channel.display_label()));
+            main_box.append(&build_hero(scan));
+
+            let pills = gtk4::FlowBox::new();
+            pills.set_selection_mode(gtk4::SelectionMode::None);
+            pills.set_column_spacing(8);
+            pills.set_row_spacing(8);
+            pills.set_max_children_per_line(4);
+            pills.insert(&pill("Kênh cập nhật", scan.channel.display_label()), -1);
+            if let Some(rel) = scan.caramos_release.as_ref() {
+                pills.insert(
+                    &pill(
+                        "Mức độ",
+                        if rel.is_prerelease {
+                            "Thử nghiệm"
+                        } else {
+                            "Khuyến nghị"
+                        },
+                    ),
+                    -1,
+                );
+                if let Some(asset) = rel.ota_bundle.as_ref() {
+                    pills.insert(&pill("Dung lượng", &format_bytes(asset.size_bytes)), -1);
+                }
+            }
+            if !scan.apt_items.is_empty() {
+                pills.insert(&pill("Gói Debian", &scan.apt_items.len().to_string()), -1);
+            }
+            if !scan.flatpak_items.is_empty() {
+                pills.insert(&pill("Flathub", &scan.flatpak_items.len().to_string()), -1);
+            }
+            main_box.append(&pills);
+
+            if scan.total() > 0 {
+                let card = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+                card.add_css_class("hw-card");
+                card.append(&text_label("Bản cập nhật này gồm", &["card-title"]));
+                if let Some(rel) = scan.caramos_release.as_ref() {
+                    if rel.ota_bundle.is_some() {
+                        card.append(&check_line(&format!(
+                            "CaramOS {}: giao diện, ứng dụng và cấu hình mới của CaramOS",
+                            rel.new_version
+                        )));
+                    } else {
+                        card.append(&check_line(&format!(
+                            "CaramOS {} chỉ có bản cài mới (ISO): xem hướng dẫn trên trang phát hành",
+                            rel.new_version
+                        )));
+                    }
+                }
+                if !scan.apt_items.is_empty() {
+                    card.append(&check_line(&format!(
+                        "{} gói hệ thống Debian 13 (bản vá bảo mật và sửa lỗi)",
+                        scan.apt_items.len()
+                    )));
+                }
+                if !scan.flatpak_items.is_empty() {
+                    let names: Vec<&str> = scan
+                        .flatpak_items
+                        .iter()
+                        .take(4)
+                        .map(|(n, _)| n.as_str())
+                        .collect();
+                    card.append(&check_line(&format!(
+                        "{} ứng dụng Flathub: {}{}",
+                        scan.flatpak_items.len(),
+                        names.join(", "),
+                        if scan.flatpak_items.len() > 4 {
+                            "..."
+                        } else {
+                            ""
+                        }
+                    )));
+                }
+                if scan.needs_reboot_hint() || scan.has_installable_ota() {
+                    card.append(&text_label(
+                        "Cần khởi động lại máy sau khi cập nhật.",
+                        &["secondary", "status-warn"],
+                    ));
+                }
+                main_box.append(&card);
+            }
+
+            if let Some(rel) = scan.caramos_release.as_ref() {
+                if !rel.notes.is_empty() {
+                    let exp = gtk4::Expander::new(Some("Có gì mới trong bản này"));
+                    let notes = text_label(&rel.notes, &["secondary"]);
+                    notes.set_selectable(true);
+                    notes.set_margin_top(6);
+                    exp.set_child(Some(&notes));
+                    main_box.append(&exp);
+                }
+                if rel.html_url.starts_with("https://") {
+                    let link = gtk4::Button::with_label("Xem trang phát hành");
+                    link.add_css_class("see-more");
+                    link.add_css_class("flat");
+                    link.set_halign(gtk4::Align::Start);
+                    let url = rel.html_url.clone();
+                    link.connect_clicked(move |_| open_external_url(&url));
+                    main_box.append(&link);
+                }
+            }
+
+            if !scan.apt_items.is_empty() {
+                let exp = gtk4::Expander::new(Some(&format!(
+                    "Danh sách {} gói Debian",
+                    scan.apt_items.len()
+                )));
+                let text: Vec<String> = scan
+                    .apt_items
+                    .iter()
+                    .map(|(p, v)| format!("{}  {}", p, v))
+                    .collect();
+                let lbl = text_label(&text.join("\n"), &["secondary", "dim-label"]);
+                lbl.set_selectable(true);
+                exp.set_child(Some(&lbl));
+                main_box.append(&exp);
+            }
+
+            let count = scan.installable_count();
+            if count == 0 {
+                bar_total.set_text("Không có gì cần cập nhật");
+                update_btn.set_sensitive(false);
+            } else {
+                bar_total.set_text(&format!("{} mục sẽ được cập nhật", count));
+                update_btn.set_sensitive(true);
+            }
+        }
+    });
+
+    let rescan: Rc<dyn Fn()> = Rc::new({
+        let stack = stack.clone();
+        let refresh_btn = refresh_btn.clone();
+        let update_btn = update_btn.clone();
+        let latest = Rc::clone(&latest_scan);
+        let render = Rc::clone(&render);
+        move || {
+            stack.set_visible_child_name("checking");
+            refresh_btn.set_sensitive(false);
+            update_btn.set_sensitive(false);
+            let (tx, rx) = async_channel::bounded::<UpdateScan>(1);
+            thread::spawn(move || {
+                let _ = tx.send_blocking(scan_pending_updates());
+            });
+            let stack_d = stack.clone();
+            let refresh_d = refresh_btn.clone();
+            let latest_d = Rc::clone(&latest);
+            let render_d = Rc::clone(&render);
+            glib::spawn_future_local(async move {
+                if let Ok(scan) = rx.recv().await {
+                    render_d(&scan);
+                    *latest_d.borrow_mut() = Some(scan);
+                    refresh_d.set_sensitive(true);
+                    stack_d.set_visible_child_name("main");
+                }
+            });
+        }
+    });
+    *rescan_slot.borrow_mut() = Some(Rc::clone(&rescan));
+
+    {
+        let rescan = Rc::clone(&rescan);
+        refresh_btn.connect_clicked(move |_| rescan());
+    }
+    {
+        let window = window.clone();
+        later_btn.connect_clicked(move |_| window.close());
+    }
+    {
+        let window = window.clone();
+        done_close.connect_clicked(move |_| window.close());
+    }
+    done_reboot.connect_clicked(|_| {
+        let _ = Command::new("systemctl")
+            .arg("reboot")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+    });
+    {
+        let last_log = Rc::clone(&last_log);
+        done_help.connect_clicked(move |_| {
+            launch_caramos_help_bug(
+                "Trung tâm cập nhật báo lỗi khi cập nhật CaramOS.",
+                "update-center.log",
+                &last_log.borrow(),
+            );
+        });
+    }
+
+    // Đổi kênh cập nhật Ổn định <-> Thử nghiệm
+    {
+        let window = window.clone();
+        let latest = Rc::clone(&latest_scan);
+        let toast = toast_overlay.clone();
+        let slot = Rc::clone(&rescan_slot);
+        let busy = Rc::clone(&busy);
+        channel_btn.connect_clicked(move |_| {
+            if busy.get() {
                 return;
             }
-            busy_u.set(true);
-            *hold_u.borrow_mut() = Some(app_u.hold());
-            refresh_u.set_sensitive(false);
-            ch_btn_u.set_sensitive(false);
-            title_u.set_text(heading);
-            log_u.set_text("");
-            status_u.set_text("Đang bắt đầu...");
-            stack_u.set_visible_child_name("updating");
+            let current = latest
+                .borrow()
+                .as_ref()
+                .map(|s| s.channel)
+                .unwrap_or_else(read_current_channel);
+            let target = current.flipped();
+            let body = match target {
+                UpdateChannel::Testing => "Kênh Thử nghiệm nhận tính năng mới sớm hơn nhưng có thể còn lỗi. Phù hợp với người muốn góp ý cho CaramOS.",
+                UpdateChannel::Stable => "Kênh Ổn định chỉ nhận các bản đã kiểm tra kỹ. Khuyên dùng cho máy học tập và làm việc.",
+            };
+            let dlg = adw::MessageDialog::new(
+                Some(&window),
+                Some(&format!("Chuyển sang kênh {}?", target.display_label())),
+                Some(body),
+            );
+            dlg.add_response("cancel", "Hủy");
+            dlg.add_response("switch", "Chuyển kênh");
+            dlg.set_response_appearance("switch", adw::ResponseAppearance::Suggested);
+            dlg.set_close_response("cancel");
+            let toast = toast.clone();
+            let slot = Rc::clone(&slot);
+            dlg.connect_response(None, move |_, resp| {
+                if resp != "switch" {
+                    return;
+                }
+                let (tx, rx) = async_channel::bounded::<Result<(), CaramDesktopError>>(1);
+                thread::spawn(move || {
+                    let _ = tx.send_blocking(invoke_self_pkexec(
+                        "--pkexec-set-channel",
+                        &[target.as_str().to_string()],
+                    ));
+                });
+                let toast = toast.clone();
+                let slot = Rc::clone(&slot);
+                glib::spawn_future_local(async move {
+                    match rx.recv().await {
+                        Ok(Ok(())) => {
+                            toast.add_toast(adw::Toast::new(&format!(
+                                "Đã chuyển sang kênh {}",
+                                target.display_label()
+                            )));
+                            let f = slot.borrow().as_ref().map(Rc::clone);
+                            if let Some(f) = f {
+                                f();
+                            }
+                        }
+                        Ok(Err(e)) => toast.add_toast(adw::Toast::new(&e.to_string())),
+                        Err(_) => {}
+                    }
+                });
+            });
+            dlg.present();
+        });
+    }
 
-            let busy_pulse = Rc::clone(&busy_u);
-            let bar_pulse = bar_u.clone();
+    // Cập nhật ngay
+    {
+        let stack = stack.clone();
+        let latest = Rc::clone(&latest_scan);
+        let busy = Rc::clone(&busy);
+        let refresh_btn = refresh_btn.clone();
+        let channel_btn = channel_btn.clone();
+        let later_btn = later_btn.clone();
+        let update_btn_c = update_btn.clone();
+        let prog_status = prog_status.clone();
+        let prog_bar = prog_bar.clone();
+        let log_buffer = log_buffer.clone();
+        let done_page = done_page.clone();
+        let done_help = done_help.clone();
+        let done_reboot = done_reboot.clone();
+        let last_log = Rc::clone(&last_log);
+        let app = app.clone();
+        let window = window.clone();
+        update_btn.connect_clicked(move |_| {
+            if busy.get() {
+                return;
+            }
+            let Some(scan) = latest.borrow().clone() else {
+                return;
+            };
+            busy.set(true);
+            for w in [&refresh_btn, &channel_btn, &later_btn, &update_btn_c] {
+                w.set_sensitive(false);
+            }
+            log_buffer.set_text("");
+            last_log.borrow_mut().clear();
+            prog_status.set_text("Đang chuẩn bị...");
+            stack.set_visible_child_name("progress");
+            let hold = app.hold();
+
+            let pulse_flag = Rc::clone(&busy);
+            let pulse_bar = prog_bar.clone();
             glib::timeout_add_local(Duration::from_millis(120), move || {
-                if busy_pulse.get() {
-                    bar_pulse.pulse();
+                if pulse_flag.get() {
+                    pulse_bar.pulse();
                     glib::ControlFlow::Continue
                 } else {
                     glib::ControlFlow::Break
@@ -996,321 +1636,77 @@ fn build_window(app: &adw::Application, initial_scan: Option<UpdateScan>) {
             });
 
             let (tx, rx) = async_channel::unbounded::<UpgradeEvent>();
-            thread::spawn(move || job(tx));
+            thread::spawn(move || run_update_job(scan, tx));
 
-            let app_d = app_u.clone();
-            let win_d = win_u.clone();
-            let stack_d = stack_u.clone();
-            let refresh_d = refresh_u.clone();
-            let ch_btn_d = ch_btn_u.clone();
-            let status_d = status_u.clone();
-            let log_d = log_u.clone();
-            let done_d = done_u.clone();
-            let busy_d = Rc::clone(&busy_u);
-            let hold_d = Rc::clone(&hold_u);
+            let busy_d = Rc::clone(&busy);
+            let stack_d = stack.clone();
+            let prog_status_d = prog_status.clone();
+            let log_d = log_buffer.clone();
+            let last_log_d = Rc::clone(&last_log);
+            let done_page_d = done_page.clone();
+            let done_help_d = done_help.clone();
+            let done_reboot_d = done_reboot.clone();
+            let widgets = [refresh_btn.clone(), channel_btn.clone(), later_btn.clone()];
+            let window_d = window.clone();
+            let app_d = app.clone();
             glib::spawn_future_local(async move {
+                let _hold = hold;
                 while let Ok(ev) = rx.recv().await {
                     match ev {
                         UpgradeEvent::Step { headline, log } => {
-                            status_d.set_text(&headline);
+                            prog_status_d.set_text(&headline);
+                            let line = format!("{}\n", log);
                             let mut end = log_d.end_iter();
-                            log_d.insert(&mut end, &format!("{}\n", log));
+                            log_d.insert(&mut end, &line);
+                            last_log_d.borrow_mut().push_str(&line);
                         }
-                        UpgradeEvent::Done {
-                            ok,
-                            detail,
-                            reboot_required,
-                        } => {
+                        UpgradeEvent::Done { ok, detail, reboot } => {
                             busy_d.set(false);
-                            *hold_d.borrow_mut() = None;
-                            refresh_d.set_sensitive(true);
-                            ch_btn_d.set_sensitive(true);
-                            let title = if ok && reboot_required {
-                                "Đã cập nhật xong (Nên khởi động lại)"
-                            } else if ok {
-                                "Hoàn tất thành công"
+                            for w in &widgets {
+                                w.set_sensitive(true);
+                            }
+                            last_log_d.borrow_mut().push_str(&detail);
+                            if ok {
+                                done_page_d.set_icon_name(Some("emblem-ok-symbolic"));
+                                done_page_d.set_title("Đã cập nhật xong");
+                                done_page_d.set_description(Some(if reboot {
+                                    "Hãy khởi động lại máy để dùng phiên bản mới."
+                                } else {
+                                    "Máy của bạn đã là bản mới nhất."
+                                }));
                             } else {
-                                "Cập nhật gặp sự cố"
-                            };
-                            done_d.set_icon_name(Some(if ok {
-                                "emblem-ok-symbolic"
-                            } else {
-                                "dialog-warning-symbolic"
-                            }));
-                            done_d.set_title(title);
-                            done_d.set_description(Some(&detail));
+                                done_page_d.set_icon_name(Some("dialog-warning-symbolic"));
+                                done_page_d.set_title("Chưa cập nhật xong");
+                                done_page_d.set_description(Some(&detail));
+                            }
+                            done_help_d.set_visible(!ok);
+                            done_reboot_d.set_visible(ok && reboot);
                             stack_d.set_visible_child_name("done");
-
-                            if !win_d.is_visible() {
-                                let notif = gio::Notification::new(title);
-                                notif.set_body(Some(&detail));
-                                app_d.send_notification(Some("caramos-update-done"), &notif);
-                            }
-                        }
-                    }
-                }
-            });
-        }
-    });
-
-    let render_scan = Rc::new({
-        let updates_container = updates_container.clone();
-        let footer_lbl = footer_lbl.clone();
-        let stack = stack.clone();
-        let header_title = header_title.clone();
-        let channel_btn = channel_btn.clone();
-        let launcher = Rc::clone(&start_background_task);
-        move |scan: &UpdateScan| {
-            header_title.set_subtitle(&format!(
-                "CaramOS {} • Kênh: {}",
-                read_installed_version(),
-                scan.channel.display_label()
-            ));
-            channel_btn.set_label(match scan.channel {
-                UpdateChannel::Stable => "Kênh: Stable",
-                UpdateChannel::Testing => "Kênh: Testing",
-            });
-
-            while let Some(c) = updates_container.first_child() {
-                updates_container.remove(&c);
-            }
-            if scan.total() == 0 {
-                stack.set_visible_child_name("up-to-date");
-                return;
-            }
-
-            if let Some(ref rel) = scan.caramos_release {
-                let card = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
-                card.add_css_class("card");
-                card.add_css_class("summary-card");
-
-                let badge = if rel.is_prerelease {
-                    "Bản thử nghiệm (Testing)"
-                } else {
-                    "Bản chính thức (Stable)"
-                };
-                let t = gtk4::Label::new(Some(&format!(
-                    "{}: v{} (hiện tại: v{})",
-                    badge, rel.new_version, rel.current_version
-                )));
-                t.set_xalign(0.0);
-                t.add_css_class("row-title");
-                card.append(&t);
-
-                let sub = gtk4::Label::new(Some(&rel.title));
-                sub.set_xalign(0.0);
-                sub.set_wrap(true);
-                card.append(&sub);
-
-                if !rel.notes.is_empty() {
-                    let notes = gtk4::Label::new(Some(&rel.notes));
-                    notes.set_xalign(0.0);
-                    notes.set_wrap(true);
-                    notes.add_css_class("dim-label");
-                    notes.add_css_class("secondary");
-                    card.append(&notes);
-                }
-
-                let btn_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-                if let Some(ref iso) = rel.iso_asset {
-                    let iso_btn = gtk4::Button::with_label(&format!(
-                        "Tải file ISO mới ({})",
-                        format_bytes(iso.size_bytes)
-                    ));
-                    let iso_clone = iso.clone();
-                    let launch_iso = Rc::clone(&launcher);
-                    iso_btn.connect_clicked(move |_| {
-                        let asset = iso_clone.clone();
-                        launch_iso(
-                            "Đang tải ảnh ISO CaramOS mới",
-                            Box::new(move |tx| {
-                                let dl_dir = user_downloads_dir();
-                                let _ = tx.send_blocking(UpgradeEvent::Step {
-                                    headline: format!(
-                                        "Đang tải {} về {}...",
-                                        asset.name,
-                                        dl_dir.display()
-                                    ),
-                                    log: format!("GET {}", asset.download_url),
+                            if !window_d.is_active() {
+                                let n = gtk4::gio::Notification::new(if ok {
+                                    "Đã cập nhật CaramOS"
+                                } else {
+                                    "Cập nhật CaramOS chưa xong"
                                 });
-                                match stream_download_verified(
-                                    &asset.download_url,
-                                    &dl_dir,
-                                    &asset.name,
-                                    asset.expected_sha256.as_deref(),
-                                ) {
-                                    Ok(saved) => {
-                                        let _ = tx.send_blocking(UpgradeEvent::Done {
-                                            ok: true,
-                                            detail: format!(
-                                                "Đã tải xong và xác thực SHA-256 ISO tại:\n{}",
-                                                saved.display()
-                                            ),
-                                            reboot_required: false,
-                                        });
-                                    }
-                                    Err(e) => {
-                                        let _ = tx.send_blocking(UpgradeEvent::Done {
-                                            ok: false,
-                                            detail: e.to_string(),
-                                            reboot_required: false,
-                                        });
-                                    }
-                                }
-                            }),
-                        );
-                    });
-                    btn_row.append(&iso_btn);
-                }
-                if !rel.html_url.is_empty() {
-                    let gh_btn = gtk4::Button::with_label("Xem trên GitHub");
-                    let url = rel.html_url.clone();
-                    gh_btn.connect_clicked(move |_| open_external_url(&url));
-                    btn_row.append(&gh_btn);
-                }
-                card.append(&btn_row);
-                updates_container.append(&card);
-            }
-
-            footer_lbl.set_text(&format!(
-                "Có {} mục cập nhật ({} CaramOS, {} gói Debian, {} Flathub)",
-                scan.total(),
-                usize::from(scan.caramos_release.is_some()),
-                scan.apt_items.len(),
-                scan.flatpak_items.len()
-            ));
-
-            for (heading_text, items) in [
-                ("Hệ thống Debian (APT)", &scan.apt_items),
-                ("Ứng dụng Flathub", &scan.flatpak_items),
-            ] {
-                if items.is_empty() {
-                    continue;
-                }
-                let h = gtk4::Label::new(Some(heading_text));
-                h.set_xalign(0.0);
-                h.add_css_class("section-heading");
-                updates_container.append(&h);
-
-                let list = gtk4::ListBox::new();
-                list.set_selection_mode(gtk4::SelectionMode::None);
-                list.add_css_class("boxed-list");
-                for it in items {
-                    let bx = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
-                    let t = gtk4::Label::new(Some(&it.name));
-                    t.set_xalign(0.0);
-                    t.add_css_class("row-title");
-                    let s = gtk4::Label::new(Some(&format!(
-                        "{} — {}",
-                        it.source_label, it.version_note
-                    )));
-                    s.set_xalign(0.0);
-                    s.set_wrap(true);
-                    s.add_css_class("dim-label");
-                    s.add_css_class("secondary");
-                    bx.append(&t);
-                    bx.append(&s);
-                    let row = gtk4::ListBoxRow::new();
-                    row.add_css_class("app-row");
-                    row.set_child(Some(&bx));
-                    list.append(&row);
-                }
-                updates_container.append(&list);
-            }
-            stack.set_visible_child_name("updates");
-        }
-    });
-
-    let trigger_refresh: Rc<dyn Fn()> = Rc::new({
-        let stack = stack.clone();
-        let refresh_btn = refresh_btn.clone();
-        let channel_btn = channel_btn.clone();
-        let current_scan = Rc::clone(&current_scan);
-        let render_scan = Rc::clone(&render_scan);
-        let is_busy = Rc::clone(&is_busy);
-        move || {
-            if is_busy.get() {
-                return;
-            }
-            stack.set_visible_child_name("checking");
-            refresh_btn.set_sensitive(false);
-            channel_btn.set_sensitive(false);
-            let (tx, rx) = async_channel::bounded::<UpdateScan>(1);
-            thread::spawn(move || {
-                let _ = tx.send_blocking(scan_pending_updates());
-            });
-            let btn_d = refresh_btn.clone();
-            let ch_d = channel_btn.clone();
-            let scan_d = Rc::clone(&current_scan);
-            let render_d = Rc::clone(&render_scan);
-            glib::spawn_future_local(async move {
-                if let Ok(rep) = rx.recv().await {
-                    render_d(&rep);
-                    *scan_d.borrow_mut() = Some(rep);
-                    btn_d.set_sensitive(true);
-                    ch_d.set_sensitive(true);
-                }
-            });
-        }
-    });
-    *refresh_slot.borrow_mut() = Some(Rc::clone(&trigger_refresh));
-
-    {
-        let r = Rc::clone(&trigger_refresh);
-        refresh_btn.connect_clicked(move |_| r());
-    }
-    {
-        let r = Rc::clone(&trigger_refresh);
-        recheck_btn.connect_clicked(move |_| r());
-    }
-    {
-        let busy_ch = Rc::clone(&is_busy);
-        let toast_ch = toast_overlay.clone();
-        let slot_ch = Rc::clone(&refresh_slot);
-        channel_btn.connect_clicked(move |_| {
-            if busy_ch.get() {
-                return;
-            }
-            let next_ch = read_current_channel().flipped();
-            let (tx, rx) = async_channel::bounded::<Result<UpdateChannel, String>>(1);
-            thread::spawn(move || {
-                let res =
-                    invoke_self_pkexec("--pkexec-set-channel", &[next_ch.as_str().to_string()])
-                        .map(|()| next_ch)
-                        .map_err(|e| e.to_string());
-                let _ = tx.send_blocking(res);
-            });
-            let toast_d = toast_ch.clone();
-            let slot_d = Rc::clone(&slot_ch);
-            glib::spawn_future_local(async move {
-                if let Ok(res) = rx.recv().await {
-                    match res {
-                        Ok(ch) => {
-                            toast_d.add_toast(adw::Toast::new(&format!(
-                                "Đã chuyển sang kênh {}",
-                                ch.display_label()
-                            )));
-                            if let Some(ref f) = *slot_d.borrow() {
-                                f();
+                                n.set_body(Some(&detail));
+                                app_d.send_notification(Some("caramos-update-done"), &n);
                             }
+                            break;
                         }
-                        Err(e) => toast_d.add_toast(adw::Toast::new(&e)),
                     }
                 }
             });
         });
     }
+
     {
-        let w = window.clone();
-        done_close_btn.connect_clicked(move |_| w.close());
-    }
-    {
-        let busy_c = Rc::clone(&is_busy);
-        let toast_c = toast_overlay.clone();
-        window.connect_close_request(move |win| {
-            if busy_c.get() {
-                win.set_visible(false);
-                toast_c.add_toast(adw::Toast::new("Đang tiếp tục tác vụ ở chế độ nền"));
+        let busy = Rc::clone(&busy);
+        let toast = toast_overlay.clone();
+        window.connect_close_request(move |_| {
+            if busy.get() {
+                toast.add_toast(adw::Toast::new(
+                    "Đang cập nhật, vui lòng chờ xong rồi đóng cửa sổ.",
+                ));
                 glib::Propagation::Stop
             } else {
                 glib::Propagation::Proceed
@@ -1318,101 +1714,7 @@ fn build_window(app: &adw::Application, initial_scan: Option<UpdateScan>) {
         });
     }
 
-    {
-        let scan_u = Rc::clone(&current_scan);
-        let launch_u = Rc::clone(&start_background_task);
-        update_now_btn.connect_clicked(move |_| {
-            let snap = scan_u.borrow().clone();
-            launch_u(
-                "Đang cập nhật CaramOS",
-                Box::new(move |tx| {
-                    let mut errors: Vec<String> = Vec::new();
-                    let mut ota_applied = false;
-
-                    if let Some(ref s) = snap {
-                        if let Some(ref rel) = s.caramos_release {
-                            if let Some(ref bundle) = rel.ota_bundle {
-                                let _ = tx.send_blocking(UpgradeEvent::Step {
-                                    headline: format!("Đang tải gói nâng cấp CaramOS v{}...", rel.new_version),
-                                    log: format!("GET {}", bundle.download_url),
-                                });
-                                let tmp_dir = PathBuf::from("/tmp/caramos-ota-stage");
-                                let fname = format!("caramos-ota-{}.tar.gz", rel.new_version);
-                                match stream_download_verified(
-                                    &bundle.download_url,
-                                    &tmp_dir,
-                                    &fname,
-                                    bundle.expected_sha256.as_deref(),
-                                ) {
-                                    Ok(path) => {
-                                        let _ = tx.send_blocking(UpgradeEvent::Step {
-                                            headline: format!("Đang áp dụng bản cập nhật CaramOS v{}...", rel.new_version),
-                                            log: format!("pkexec --pkexec-apply-ota {}", path.display()),
-                                        });
-                                        let args = vec![path.display().to_string(), rel.new_version.clone()];
-                                        match invoke_self_pkexec("--pkexec-apply-ota", &args) {
-                                            Ok(()) => ota_applied = true,
-                                            Err(e) => errors.push(e.to_string()),
-                                        }
-                                        let _ = fs::remove_file(path);
-                                    }
-                                    Err(e) => errors.push(e.to_string()),
-                                }
-                            }
-                        }
-
-                        if !s.apt_items.is_empty() {
-                            let _ = tx.send_blocking(UpgradeEvent::Step {
-                                headline: "Đang nâng cấp các gói hệ thống Debian (APT)...".to_string(),
-                                log: "pkexec caramos-update-center --pkexec-upgrade".to_string(),
-                            });
-                            if let Err(e) = invoke_self_pkexec("--pkexec-upgrade", &[]) {
-                                errors.push(e.to_string());
-                            }
-                        }
-
-                        if !s.flatpak_items.is_empty() {
-                            let _ = tx.send_blocking(UpgradeEvent::Step {
-                                headline: "Đang cập nhật ứng dụng Flathub...".to_string(),
-                                log: "flatpak update -y --noninteractive --user".to_string(),
-                            });
-                            if let Ok(out) = Command::new("flatpak")
-                                .args(["update", "-y", "--noninteractive", "--user"])
-                                .output()
-                            {
-                                if !out.status.success() {
-                                    errors.push(String::from_utf8_lossy(&out.stderr).trim().to_string());
-                                }
-                            }
-                        }
-                    }
-
-                    let reboot_required = ota_applied || Path::new("/var/run/reboot-required").exists();
-                    let _ = tx.send_blocking(UpgradeEvent::Done {
-                        ok: errors.is_empty(),
-                        detail: if errors.is_empty() {
-                            if reboot_required {
-                                "Cập nhật thành công. Nên đăng xuất hoặc khởi động lại máy để áp dụng đầy đủ phiên bản mới."
-                                    .to_string()
-                            } else {
-                                "Toàn bộ hệ thống và ứng dụng đã ở phiên bản mới nhất.".to_string()
-                            }
-                        } else {
-                            errors.join("\n")
-                        },
-                        reboot_required,
-                    });
-                }),
-            );
-        });
-    }
-
-    if let Some(rep) = initial_scan {
-        render_scan(&rep);
-        *current_scan.borrow_mut() = Some(rep);
-    } else {
-        trigger_refresh();
-    }
+    rescan();
     window.present();
 }
 
@@ -1423,12 +1725,12 @@ mod tests {
 
     #[test]
     fn semver_orders_testing_rc_and_stable_strictly() {
-        assert!(is_newer_version("2.0.0", "v2.0.1-testing.1"));
-        assert!(is_newer_version("2.0.1-testing.1", "v2.0.1-testing.2"));
-        assert!(is_newer_version("2.0.1-testing.2", "v2.0.1-rc.1"));
-        assert!(is_newer_version("2.0.1-rc.1", "v2.0.1"));
-        assert!(!is_newer_version("2.0.1", "v2.0.1-testing.9"));
-        assert!(!is_newer_version("2.0.1", "v2.0.1"));
+        assert!(is_newer_version("0.1.0", "v0.1.1-testing.1"));
+        assert!(is_newer_version("0.1.1-testing.1", "v0.1.1-testing.2"));
+        assert!(is_newer_version("0.1.1-testing.2", "v0.1.1-rc.1"));
+        assert!(is_newer_version("0.1.1-rc.1", "v0.1.1"));
+        assert!(!is_newer_version("0.1.1", "v0.1.1-testing.9"));
+        assert!(!is_newer_version("0.1.1", "v0.1.1"));
     }
 
     #[test]
@@ -1439,9 +1741,28 @@ mod tests {
         assert!(validate_ota_entry_path(
             "usr/share/cinnamon/applets/caramos-control-center@caramos/applet.js"
         ));
+        assert!(validate_ota_entry_path(
+            "usr/share/locale/vi/LC_MESSAGES/caramos-control-center.mo"
+        ));
         assert!(validate_ota_entry_path("./usr/local/bin/"));
+        assert!(validate_ota_entry_path("./"));
+        assert!(!validate_ota_entry_path("./usr/bin/"));
+        assert!(!validate_ota_entry_path("./etc/sudoers.d/"));
         assert!(!validate_ota_entry_path("../etc/shadow"));
+        assert!(!validate_ota_entry_path(
+            "usr/share/backgrounds/caramos/../../../etc/shadow"
+        ));
         assert!(!validate_ota_entry_path("/etc/passwd"));
         assert!(!validate_ota_entry_path("usr/bin/sudo"));
+    }
+
+    #[test]
+    fn staged_bundle_must_live_in_private_staging_dir() {
+        assert!(!valid_staged_bundle("/tmp/evil.tar.gz"));
+        assert!(!valid_staged_bundle(
+            "/home/user/caramos-staging-1000/x.tar.gz"
+        ));
+        assert!(valid_version_string("0.1.1-testing.2"));
+        assert!(!valid_version_string("1.0;rm -rf /"));
     }
 }

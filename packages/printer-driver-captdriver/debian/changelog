@@ -1,3 +1,9 @@
+printer-driver-captdriver (0.2.1~git20260813.f2d2da8-0caramos2) trixie; urgency=medium
+
+  * Rebuild for CaramOS on Debian 13 (Trixie).
+
+ -- LocShadowVN & Vietnam Linux Family <developer@vietnamlinuxfamily.net>  Sun, 29 Nov 2026 14:00:00 +0700
+
 printer-driver-captdriver (0.2.1~git20260813.f2d2da8-0caramos1) noble; urgency=medium
 
   * First CaramOS package of captdriver, the open-source driver for Canon

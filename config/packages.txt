@@ -1,8 +1,9 @@
 # ==============================================================================
-# CaramOS 0.1 — Danh mục gói chuẩn Debian 13 (Trixie) đã kiểm chứng cho mmdebstrap
+# CaramOS — Danh mục gói chuẩn Debian 13 (Trixie) đã kiểm chứng cho mmdebstrap
+# (mmdebstrap --variant=minbase không tự cài Recommends nên liệt kê tường minh)
 # ==============================================================================
 
-# --- Nhân Linux, Live Boot (QEMU/USB) & Khởi động Hybrid BIOS + UEFI/Secure Boot ---
+# --- Nhân Linux, Live Boot (QEMU/USB), ZRAM & Khởi động Hybrid BIOS + UEFI/Secure Boot ---
 linux-image-amd64
 live-boot
 live-config
@@ -10,6 +11,8 @@ live-config-systemd
 user-setup
 accountsservice
 systemd-sysv
+systemd-zram-generator
+earlyoom
 dbus
 dbus-x11
 sudo
@@ -36,15 +39,20 @@ os-prober
 plymouth
 plymouth-themes
 initramfs-tools
-earlyoom
 dosfstools
 exfatprogs
 ntfs-3g
+btrfs-progs
+squashfs-tools
 
-# --- Trình cài đặt đồ họa Calamares ---
+# --- Trình cài đặt đồ họa Calamares (Qt6 QML đầy đủ) ---
 calamares
 calamares-settings-debian
 cracklib-runtime
+qml6-module-qtquick
+qml6-module-qtquick-window
+qml6-module-qtquick-controls
+qml6-module-qtquick-layouts
 
 # --- Môi trường Cinnamon chuẩn CaramOS (Debian 13 Trixie) ---
 cinnamon-core
@@ -59,14 +67,18 @@ xdg-utils
 xdg-user-dirs
 xdg-desktop-portal
 xdg-desktop-portal-gtk
+xdg-desktop-portal-xapp
+xapp-sn-watcher
+libxapp-gtk3-module
 libnotify-bin
 xclip
+xsel
 flameshot
-copyq
+brightnessctl
 ddcutil
+power-profiles-daemon
 polkitd
 pkexec
-mate-polkit
 dconf-cli
 libglib2.0-bin
 libgtk-4-1
@@ -79,26 +91,38 @@ gnome-terminal
 fastfetch
 gnome-calculator
 gnome-system-monitor
+gnome-text-editor
+celluloid
 eog
 evince
 file-roller
+hw-probe
 
-# --- Trình duyệt, Flatpak, Mạng, Âm thanh, Codec & In ấn ---
+# --- Trình duyệt, Flatpak, Wi-Fi/Mạng, Bluetooth, Âm thanh SOF & In ấn ---
 firefox-esr
 firefox-esr-l10n-vi
 flatpak
 network-manager
 network-manager-gnome
+wpasupplicant
+wireless-regdb
 bluez
 blueman
 pipewire-audio
 wireplumber
+pulseaudio-utils
+alsa-utils
+alsa-ucm-conf
 pavucontrol
 gstreamer1.0-plugins-good
 gstreamer1.0-plugins-ugly
 gstreamer1.0-libav
 cups
+cups-filters
+ipp-usb
+avahi-daemon
 system-config-printer
+system-config-printer-udev
 
 # --- Bộ gõ Tiếng Việt (Fcitx5 + Lotus cài trong Stage 2, Bamboo làm dự phòng gốc) ---
 fcitx5
@@ -112,7 +136,7 @@ fcitx5-config-qt
 python3-dbus
 im-config
 
-# --- Phông chữ & Firmware phần cứng ---
+# --- Phông chữ & Firmware phần cứng (Wi-Fi, Bluetooth, Âm thanh SOF, GPU) ---
 fonts-dejavu-core
 fonts-noto-core
 fonts-noto-color-emoji
@@ -123,5 +147,9 @@ firmware-linux-free
 firmware-misc-nonfree
 firmware-iwlwifi
 firmware-realtek
+firmware-atheros
+firmware-brcm80211
+firmware-mediatek
+firmware-sof-signed
 firmware-amd-graphics
 firmware-intel-graphics

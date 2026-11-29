@@ -1,12 +1,13 @@
-# CaramOS - System-wide desktop defaults
-# Applied to all users. Users can still override from Settings.
+# CaramOS — System-wide GSettings defaults (Debian 13 + Cinnamon 6.4)
+# Users can still freely change themes, icons, and wallpapers in Settings.
 
 [x.dm.slick-greeter]
-theme-name='Cinnamon-Delight'
-icon-theme-name='Tela-circle-light'
+theme-name='Cinnamon-Delight-Dark'
+icon-theme-name='Tela-circle-dark'
 font-name='Be Vietnam Pro 11'
-background='/usr/share/backgrounds/caramos/default.png'
+background='/usr/share/backgrounds/caramos/02-indigo-night-2k.jpg'
 draw-user-backgrounds=false
+draw-grid=false
 cursor-theme-name='Bibata-Modern-Classic'
 cursor-theme-size=24
 
@@ -14,15 +15,16 @@ cursor-theme-size=24
 plugin-list=['!ShowConnected', '!StatusIcon']
 
 [org.cinnamon]
-panel-scale-text-icons=true
+panel-scale-text-icons=false
 workspace-expo-view-as-grid=true
 app-menu-icon-name='/usr/share/pixmaps/caramos-logo.png'
 system-icon='/usr/share/pixmaps/caramos-logo.png'
 panels-enabled=['1:0:bottom']
 panels-autohide=['1:false']
-panels-height=['1:32']
-panel-zone-icon-sizes='[{"panelId": 1, "left": 20, "center": 20, "right": 20}]'
-panel-zone-symbolic-icon-sizes='[{"panelId": 1, "left": 20, "center": 20, "right": 20}]'
+panels-height=['1:48']
+panel-zone-icon-sizes='[{"panelId": 1, "left": 32, "center": 32, "right": 18}]'
+panel-zone-symbolic-icon-sizes='[{"panelId": 1, "left": 20, "center": 20, "right": 16}]'
+panel-zone-text-sizes='[{"panelId": 1, "left": 0.0, "center": 0.0, "right": 0.0}]'
 favorite-apps=@as []
 
 [org.cinnamon.theme]
@@ -40,7 +42,7 @@ clock-use-24h=true
 
 [org.cinnamon.desktop.wm.preferences]
 theme='Cinnamon-Delight'
-titlebar-font='Be Vietnam Pro Bold 10'
+titlebar-font='Be Vietnam Pro Semi-Bold 10'
 titlebar-uses-system-font=false
 button-layout=':minimize,maximize,close'
 
@@ -48,7 +50,7 @@ button-layout=':minimize,maximize,close'
 primary-color='#080706'
 secondary-color='#20120a'
 color-shading-type='solid'
-picture-uri='file:///usr/share/backgrounds/caramos/default.png'
+picture-uri='file:///usr/share/backgrounds/caramos/03-sage-mist-2k.jpg'
 picture-options='zoom'
 
 [org.gnome.desktop.interface]
@@ -58,10 +60,11 @@ cursor-theme='Bibata-Modern-Classic'
 font-name='Be Vietnam Pro 10'
 document-font-name='Be Vietnam Pro 10'
 monospace-font-name='DejaVu Sans Mono 10'
+color-scheme='default'
 
 [org.gnome.desktop.wm.preferences]
 theme='Cinnamon-Delight'
-titlebar-font='Be Vietnam Pro Bold 10'
+titlebar-font='Be Vietnam Pro Semi-Bold 10'
 titlebar-uses-system-font=false
 button-layout=':minimize,maximize,close'
 
@@ -69,20 +72,10 @@ button-layout=':minimize,maximize,close'
 primary-color='#080706'
 secondary-color='#20120a'
 color-shading-type='solid'
-picture-uri='file:///usr/share/backgrounds/caramos/default.png'
+picture-uri='file:///usr/share/backgrounds/caramos/03-sage-mist-2k.jpg'
+picture-uri-dark='file:///usr/share/backgrounds/caramos/02-indigo-night-2k.jpg'
 picture-options='zoom'
 show-desktop-icons=false
-
-[org.mate.interface]
-gtk-theme='Cinnamon-Delight'
-icon-theme='Tela-circle-light'
-font-name='Be Vietnam Pro 10'
-
-[org.mate.background]
-picture-filename='/usr/share/backgrounds/caramos/default.png'
-picture-options='zoom'
-primary-color='#080706'
-secondary-color='#20120a'
 
 [org.nemo.desktop]
 computer-icon-visible=false
@@ -92,9 +85,13 @@ network-icon-visible=false
 volumes-visible=true
 font='Be Vietnam Pro 10'
 
+[org.nemo.window-state]
+side-pane-view='tree'
+
 [org.nemo.preferences]
 show-hidden-files=false
 default-folder-viewer='icon-view'
+show-image-thumbnails='always'
 thumbnail-limit=34359738368
 
 [org.cinnamon.desktop.peripherals.touchpad]
@@ -117,9 +114,6 @@ font-time='Be Vietnam Pro 64'
 [org.cinnamon.desktop.default-applications.terminal]
 exec='gnome-terminal'
 
-# Print Screen and Super+Shift+S start Flameshot's capture, not Cinnamon's screenshots: two custom shortcuts,
-# custom0 and custom1. Their keys and command are in /etc/dconf/db/local.d/02-caramos-screenshot-keys: custom
-# shortcuts live at relocatable paths, which an override cannot reach (GLib reads [schema:X] as a desktop name X).
 [org.cinnamon.desktop.keybindings.media-keys]
 screenshot=@as []
 screenshot-clip=@as []

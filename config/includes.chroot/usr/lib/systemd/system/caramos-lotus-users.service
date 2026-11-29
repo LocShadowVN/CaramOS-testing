@@ -1,0 +1,10 @@
+[Unit]
+Description=Ensure Fcitx5 Lotus Uinput service and groups for CaramOS human users
+After=systemd-user-sessions.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/caramos-ui ensure-lotus-users
+
+[Install]
+WantedBy=multi-user.target

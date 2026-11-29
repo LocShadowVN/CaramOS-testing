@@ -1,0 +1,54 @@
+[Default Applications]
+text/html=google-chrome.desktop;firefox-esr.desktop;
+x-scheme-handler/http=google-chrome.desktop;firefox-esr.desktop;
+x-scheme-handler/https=google-chrome.desktop;firefox-esr.desktop;
+x-scheme-handler/caramos-app=caramos-app-center-link.desktop;
+
+application/pdf=org.gnome.Evince.desktop;
+image/jpeg=org.gnome.eog.desktop;
+image/png=org.gnome.eog.desktop;
+image/gif=org.gnome.eog.desktop;
+image/webp=org.gnome.eog.desktop;
+image/svg+xml=org.gnome.eog.desktop;
+
+video/mp4=vlc.desktop;io.github.celluloid_player.Celluloid.desktop;
+video/x-matroska=vlc.desktop;io.github.celluloid_player.Celluloid.desktop;
+video/webm=vlc.desktop;io.github.celluloid_player.Celluloid.desktop;
+audio/mpeg=vlc.desktop;io.github.celluloid_player.Celluloid.desktop;
+
+text/plain=org.gnome.TextEditor.desktop;
+application/zip=org.gnome.FileRoller.desktop;
+application/x-tar=org.gnome.FileRoller.desktop;
+application/gzip=org.gnome.FileRoller.desktop;
+application/x-7z-compressed=org.gnome.FileRoller.desktop;
+application/vnd.rar=org.gnome.FileRoller.desktop;
+
+# Văn bản Word / OpenDocument Text — tự ưu tiên bộ văn phòng đã cài hoặc mở gợi ý cài đặt của CaramOS
+application/vnd.openxmlformats-officedocument.wordprocessingml.document=org.onlyoffice.desktopeditors.desktop;onlyoffice-desktopeditors.desktop;wps-office-wps.desktop;org.libreoffice.LibreOffice.writer.desktop;libreoffice-writer.desktop;caramos-open-document.desktop;
+application/vnd.openxmlformats-officedocument.wordprocessingml.template=org.onlyoffice.desktopeditors.desktop;onlyoffice-desktopeditors.desktop;wps-office-wps.desktop;org.libreoffice.LibreOffice.writer.desktop;libreoffice-writer.desktop;caramos-open-document.desktop;
+application/vnd.ms-word.document.macroEnabled.12=org.onlyoffice.desktopeditors.desktop;onlyoffice-desktopeditors.desktop;wps-office-wps.desktop;org.libreoffice.LibreOffice.writer.desktop;libreoffice-writer.desktop;caramos-open-document.desktop;
+application/vnd.ms-word.template.macroEnabled.12=org.onlyoffice.desktopeditors.desktop;onlyoffice-desktopeditors.desktop;wps-office-wps.desktop;org.libreoffice.LibreOffice.writer.desktop;libreoffice-writer.desktop;caramos-open-document.desktop;
+application/msword=org.onlyoffice.desktopeditors.desktop;onlyoffice-desktopeditors.desktop;wps-office-wps.desktop;org.libreoffice.LibreOffice.writer.desktop;libreoffice-writer.desktop;caramos-open-document.desktop;
+application/rtf=org.onlyoffice.desktopeditors.desktop;onlyoffice-desktopeditors.desktop;wps-office-wps.desktop;org.libreoffice.LibreOffice.writer.desktop;libreoffice-writer.desktop;caramos-open-document.desktop;
+application/vnd.oasis.opendocument.text=org.onlyoffice.desktopeditors.desktop;onlyoffice-desktopeditors.desktop;wps-office-wps.desktop;org.libreoffice.LibreOffice.writer.desktop;libreoffice-writer.desktop;caramos-open-document.desktop;
+application/vnd.oasis.opendocument.text-template=org.onlyoffice.desktopeditors.desktop;onlyoffice-desktopeditors.desktop;wps-office-wps.desktop;org.libreoffice.LibreOffice.writer.desktop;libreoffice-writer.desktop;caramos-open-document.desktop;
+
+# Bảng tính Excel / OpenDocument Spreadsheet
+application/vnd.openxmlformats-officedocument.spreadsheetml.sheet=org.onlyoffice.desktopeditors.desktop;onlyoffice-desktopeditors.desktop;wps-office-et.desktop;org.libreoffice.LibreOffice.calc.desktop;libreoffice-calc.desktop;caramos-open-document.desktop;
+application/vnd.openxmlformats-officedocument.spreadsheetml.template=org.onlyoffice.desktopeditors.desktop;onlyoffice-desktopeditors.desktop;wps-office-et.desktop;org.libreoffice.LibreOffice.calc.desktop;libreoffice-calc.desktop;caramos-open-document.desktop;
+application/vnd.ms-excel.sheet.macroEnabled.12=org.onlyoffice.desktopeditors.desktop;onlyoffice-desktopeditors.desktop;wps-office-et.desktop;org.libreoffice.LibreOffice.calc.desktop;libreoffice-calc.desktop;caramos-open-document.desktop;
+application/vnd.ms-excel.sheet.binary.macroEnabled.12=org.onlyoffice.desktopeditors.desktop;onlyoffice-desktopeditors.desktop;wps-office-et.desktop;org.libreoffice.LibreOffice.calc.desktop;libreoffice-calc.desktop;caramos-open-document.desktop;
+application/vnd.ms-excel.template.macroEnabled.12=org.onlyoffice.desktopeditors.desktop;onlyoffice-desktopeditors.desktop;wps-office-et.desktop;org.libreoffice.LibreOffice.calc.desktop;libreoffice-calc.desktop;caramos-open-document.desktop;
+application/vnd.ms-excel=org.onlyoffice.desktopeditors.desktop;onlyoffice-desktopeditors.desktop;wps-office-et.desktop;org.libreoffice.LibreOffice.calc.desktop;libreoffice-calc.desktop;caramos-open-document.desktop;
+application/vnd.oasis.opendocument.spreadsheet=org.onlyoffice.desktopeditors.desktop;onlyoffice-desktopeditors.desktop;wps-office-et.desktop;org.libreoffice.LibreOffice.calc.desktop;libreoffice-calc.desktop;caramos-open-document.desktop;
+application/vnd.oasis.opendocument.spreadsheet-template=org.onlyoffice.desktopeditors.desktop;onlyoffice-desktopeditors.desktop;wps-office-et.desktop;org.libreoffice.LibreOffice.calc.desktop;libreoffice-calc.desktop;caramos-open-document.desktop;
+
+# Trình chiếu PowerPoint / OpenDocument Presentation
+application/vnd.openxmlformats-officedocument.presentationml.presentation=org.onlyoffice.desktopeditors.desktop;onlyoffice-desktopeditors.desktop;wps-office-wpp.desktop;org.libreoffice.LibreOffice.impress.desktop;libreoffice-impress.desktop;caramos-open-document.desktop;
+application/vnd.openxmlformats-officedocument.presentationml.slideshow=org.onlyoffice.desktopeditors.desktop;onlyoffice-desktopeditors.desktop;wps-office-wpp.desktop;org.libreoffice.LibreOffice.impress.desktop;libreoffice-impress.desktop;caramos-open-document.desktop;
+application/vnd.openxmlformats-officedocument.presentationml.template=org.onlyoffice.desktopeditors.desktop;onlyoffice-desktopeditors.desktop;wps-office-wpp.desktop;org.libreoffice.LibreOffice.impress.desktop;libreoffice-impress.desktop;caramos-open-document.desktop;
+application/vnd.ms-powerpoint.presentation.macroEnabled.12=org.onlyoffice.desktopeditors.desktop;onlyoffice-desktopeditors.desktop;wps-office-wpp.desktop;org.libreoffice.LibreOffice.impress.desktop;libreoffice-impress.desktop;caramos-open-document.desktop;
+application/vnd.ms-powerpoint.slideshow.macroEnabled.12=org.onlyoffice.desktopeditors.desktop;onlyoffice-desktopeditors.desktop;wps-office-wpp.desktop;org.libreoffice.LibreOffice.impress.desktop;libreoffice-impress.desktop;caramos-open-document.desktop;
+application/vnd.ms-powerpoint=org.onlyoffice.desktopeditors.desktop;onlyoffice-desktopeditors.desktop;wps-office-wpp.desktop;org.libreoffice.LibreOffice.impress.desktop;libreoffice-impress.desktop;caramos-open-document.desktop;
+application/vnd.oasis.opendocument.presentation=org.onlyoffice.desktopeditors.desktop;onlyoffice-desktopeditors.desktop;wps-office-wpp.desktop;org.libreoffice.LibreOffice.impress.desktop;libreoffice-impress.desktop;caramos-open-document.desktop;
+application/vnd.oasis.opendocument.presentation-template=org.onlyoffice.desktopeditors.desktop;onlyoffice-desktopeditors.desktop;wps-office-wpp.desktop;org.libreoffice.LibreOffice.impress.desktop;libreoffice-impress.desktop;caramos-open-document.desktop;

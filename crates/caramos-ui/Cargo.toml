@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "CaramOS 2.0 Rust Branding Asset Stager (GRUB2, Plymouth, Calamares), Theme Applier & OTA TUI"
+description = "CaramOS Rust Branding Stager (GRUB2, Plymouth, Calamares), Control Backend, Theme Applier & Lifecycle Helpers"
 
 [dependencies]
 clap.workspace = true
@@ -13,3 +13,4 @@ serde.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 ureq.workspace = true
+walkdir.workspace = true

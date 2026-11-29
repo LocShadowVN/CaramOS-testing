@@ -25,7 +25,7 @@ env:
 
 jobs:
   verify-rust-workspace:
-    name: Auto-Format, Clippy, Test, Legacy Cleanup & Dry-Run
+    name: Auto-Format, Clippy, Test, Guard & Dry-Run
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -57,19 +57,22 @@ jobs:
               if ! git diff --cached --quiet; then
                 git commit -m "style: auto-format Rust code with rustfmt"
                 git push origin "HEAD:${GITHUB_REF_NAME}"
+                echo "Đã đẩy commit định dạng mã nguồn; lượt chạy mới sẽ kiểm định lại."
+                exit 0
               fi
             else
               git diff --stat -- '*.rs'
+              exit 1
             fi
           fi
 
       - name: Enforce Strict Clippy Lints (Zero Panic / Zero Unsafe)
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings -D clippy::unwrap_used -D clippy::expect_used -D clippy::panic
 
       - name: Run Full Unit & Integration Test Suite
         run: cargo test --workspace --verbose
 
-      - name: Build Release Binaries (5 Rust Binaries)
+      - name: Build Release Binaries (6 Rust Binaries)
         run: cargo build --workspace --release
 
       - name: Upload Release Binaries for ISO & OTA Job
@@ -82,34 +85,40 @@ jobs:
             target/release/caramos-app-center
             target/release/caramos-driver-check
             target/release/caramos-update-center
+            target/release/caramos-help
           retention-days: 1
 
       - name: Guard — Reject Tracked Binaries & Build Artifacts in Git
         run: |
           set -euo pipefail
-          BAD=$(git ls-files | grep -E '(^target/|^work/|(^|/)[^/]+\.(iso|squashfs|img|deb)$)' || true)
+          BAD=$(git ls-files | grep -E '(^target/|^work/|^caramos_vietnam_banner\.png$|(^|/)(\.debhelper/|debhelper-build-stamp$|[^/]+\.substvars$|[^/]+\.(iso|squashfs|img|deb)$))' || true)
           if [ -n "$BAD" ]; then
             echo "::error::Phát hiện file nhị phân/artifact cấm trong Git:"
             echo "$BAD"
             exit 1
           fi
 
-      - name: Cleanup Workspace & Verify Branding + Dry-Run
+      - name: Verify Branding Overlay & Full Dry-Run Pipeline
         run: |
           set -euo pipefail
-          ./target/release/caramos-ctl prune --repo-root . --execute || true
           mkdir -p /tmp/caramos-ci-branding /tmp/caramos-ci-work
           ./target/release/caramos-ui branding \
             --output-root /tmp/caramos-ci-branding \
             --wallpaper-dir config/includes.chroot/usr/share/backgrounds \
-            --assets-dir assets --width 1280 --height 720
+            --assets-dir assets --version-str "0.1.0-ci" --width 1280 --height 720
           test -f /tmp/caramos-ci-branding/usr/share/backgrounds/caramos/sage-mist.png
           test -f /tmp/caramos-ci-branding/usr/share/backgrounds/caramos/indigo-night.png
+          test -f /tmp/caramos-ci-branding/boot/grub/themes/caramos/splash.png
           test -f /tmp/caramos-ci-branding/etc/calamares/branding/caramos/show.qml
           test -f /tmp/caramos-ci-branding/usr/share/applications/caramos-app-center-link.desktop
+          test -f /tmp/caramos-ci-branding/usr/share/applications/caramos-open-document.desktop
           test -f /tmp/caramos-ci-branding/usr/share/applications/caramos-update-center.desktop
+          test -f /tmp/caramos-ci-branding/usr/share/applications/caramos-help.desktop
+          test -f /tmp/caramos-ci-branding/usr/share/cinnamon/applets/caramos-control-center@caramos/applet.js
+          test -f /tmp/caramos-ci-branding/usr/share/cinnamon/applets/caramos-help@caramos/applet.js
           ./target/release/caramos-ctl build \
-            --arch amd64 --work-dir /tmp/caramos-ci-work \
+            --arch amd64 --version-str "0.1.0-ci" \
+            --work-dir /tmp/caramos-ci-work \
             --includes-dir config/includes.chroot \
             --extra-overlay /tmp/caramos-ci-branding \
             --stage-bin ./target/release/caramos-ctl \
@@ -117,8 +126,9 @@ jobs:
             --stage-bin ./target/release/caramos-app-center \
             --stage-bin ./target/release/caramos-driver-check \
             --stage-bin ./target/release/caramos-update-center \
+            --stage-bin ./target/release/caramos-help \
             --packages-file config/packages.txt \
-            --output-iso /tmp/caramos-ci-work/CaramOS-2.0.0-debian-trixie-amd64.iso \
+            --output-iso /tmp/caramos-ci-work/CaramOS-0.1.0-ci-debian-trixie-amd64.iso \
             --dry-run
 
   build-debian-iso:
@@ -149,13 +159,14 @@ jobs:
 
       - run: chmod +x target/release/caramos-*
 
-      - name: Install ISO Build Dependencies & Debian 13 Trixie GPG Keyring
+      - name: Install ISO & Canon CAPT Driver Build Dependencies + Debian 13 Keyring
         run: |
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             mmdebstrap debian-archive-keyring gnupg squashfs-tools xorriso mtools dosfstools \
             grub-common grub2-common grub-pc-bin grub-efi-amd64-bin \
+            debhelper build-essential autoconf automake cups-ppdc libcups2-dev libcupsimage2-dev git \
             ca-certificates curl unzip xz-utils
 
           rm -f /tmp/debian-trixie-keys.asc /tmp/debian-trixie-keyring.gpg
@@ -166,7 +177,13 @@ jobs:
           gpg --batch --yes --dearmor -o /tmp/debian-trixie-keyring.gpg /tmp/debian-trixie-keys.asc
           chmod 644 /tmp/debian-trixie-keyring.gpg
 
-      - name: Resolve Version & Channel (Testing vs Stable), Stage Branding & Package OTA Bundle
+      - name: Build Open-Source Canon LBP2900/3000 CAPT Driver (.deb)
+        run: |
+          set -euo pipefail
+          make -C packages/printer-driver-captdriver deb-local
+          ls -lh packages/printer-driver-captdriver/build/*.deb
+
+      - name: Resolve Version & Channel, Stage Branding & Package OTA Bundle
         run: |
           set -euo pipefail
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
@@ -179,7 +196,7 @@ jobs:
               IS_PRE="false"
             fi
           else
-            VER="2.0.0-testing.0"
+            VER="0.1.0-testing.0"
             CHANNEL="testing"
             IS_PRE="true"
           fi
@@ -187,23 +204,38 @@ jobs:
           echo "CARAMOS_CHANNEL=${CHANNEL}" >> "$GITHUB_ENV"
           echo "CARAMOS_IS_PRERELEASE=${IS_PRE}" >> "$GITHUB_ENV"
 
-          ./target/release/caramos-ctl prune --repo-root . --execute || true
           mkdir -p work/branding work/iso-out work/ota-stage/usr/local/bin
           ./target/release/caramos-ui branding \
             --output-root work/branding \
             --wallpaper-dir config/includes.chroot/usr/share/backgrounds \
-            --assets-dir assets --width 1920 --height 1080
+            --assets-dir assets --version-str "${VER}" --width 1920 --height 1080
           mkdir -p work/branding/etc
           echo "${VER}" > work/branding/etc/caramos-version
 
-          # Đóng gói OTA bundle trước khi ghi etc/caramos-channel (không ghi đè kênh người dùng đã chọn)
+          # Đóng gói OTA bundle kèm toàn bộ 6 binary Rust, hình nền 2K, applet, giao diện & cấu hình an toàn
           cp -a work/branding/. work/ota-stage/
+          for sub in \
+            usr/share/backgrounds/caramos \
+            usr/share/cinnamon-background-properties \
+            usr/share/gnome-background-properties \
+            usr/share/cinnamon/styles.d \
+            usr/share/themes/Cinnamon-Delight-Dark \
+            usr/share/glib-2.0/schemas \
+            usr/share/polkit-1/actions/org.caramos.policy \
+            usr/share/cups/usb \
+            usr/lib/udev/rules.d \
+            etc/dconf/db/local.d; do
+            if [ -e "config/includes.chroot/${sub}" ]; then
+              mkdir -p "work/ota-stage/$(dirname "${sub}")"
+              cp -a "config/includes.chroot/${sub}" "work/ota-stage/${sub}"
+            fi
+          done
           cp target/release/caramos-* work/ota-stage/usr/local/bin/
           chmod 755 work/ota-stage/usr/local/bin/caramos-*
           tar -czf work/iso-out/caramos-ota-bundle-amd64.tar.gz -C work/ota-stage .
           (cd work/iso-out && sha256sum caramos-ota-bundle-amd64.tar.gz > caramos-ota-bundle-amd64.tar.gz.sha256)
 
-          # Ghi kênh mặc định cho ảnh ISO cài mới
+          # Ghi kênh mặc định cho ảnh ISO cài mới (sau khi đóng gói OTA để không ghi đè kênh người dùng đã chọn)
           echo "${CHANNEL}" > work/branding/etc/caramos-channel
 
       - name: Build Full Hybrid BIOS+UEFI CaramOS ISO (Debian 13 Trixie)
@@ -211,18 +243,27 @@ jobs:
           set -euo pipefail
           ISO_NAME="CaramOS-${CARAMOS_VERSION}-debian-trixie-amd64.iso"
           ISO_PATH="work/iso-out/${ISO_NAME}"
+          CAPT_DEB=$(ls packages/printer-driver-captdriver/build/printer-driver-captdriver_*_amd64.deb | head -n 1)
+          RELEASE_FLAG=""
+          if [ "${CARAMOS_CHANNEL}" = "stable" ]; then
+            RELEASE_FLAG="--release"
+          fi
           sudo ./target/release/caramos-ctl build \
             --arch amd64 \
             --suite trixie \
+            --version-str "${CARAMOS_VERSION}" \
+            ${RELEASE_FLAG} \
             --keyring /tmp/debian-trixie-keyring.gpg \
             --work-dir work/build \
             --includes-dir config/includes.chroot \
             --extra-overlay work/branding \
+            --extra-deb "${CAPT_DEB}" \
             --stage-bin ./target/release/caramos-ctl \
             --stage-bin ./target/release/caramos-ui \
             --stage-bin ./target/release/caramos-app-center \
             --stage-bin ./target/release/caramos-driver-check \
             --stage-bin ./target/release/caramos-update-center \
+            --stage-bin ./target/release/caramos-help \
             --packages-file config/packages.txt \
             --output-iso "$ISO_PATH"
           sudo chown -R "$(id -u):$(id -g)" work/iso-out
@@ -246,12 +287,12 @@ jobs:
           if [ "${CARAMOS_IS_PRERELEASE}" = "true" ]; then
             gh release create "${GITHUB_REF_NAME}" work/iso-out/* \
               --title "CaramOS ${CARAMOS_VERSION} [Testing]" \
-              --notes "Bản thử nghiệm (kênh **Testing**) để kiểm thử phần cứng, driver và giao diện trước khi chốt bản Stable. Gồm ảnh ISO Hybrid BIOS/UEFI và gói nâng cấp OTA \`caramos-ota-bundle-amd64.tar.gz\` (SHA-256)." \
+              --notes "Bản thử nghiệm (kênh **Testing**) trên nền Debian 13 (Trixie) + backend 100% Rust. Gồm ảnh ISO Hybrid BIOS/UEFI và gói nâng cấp OTA \`caramos-ota-bundle-amd64.tar.gz\` (kèm mã SHA-256)." \
               --prerelease
           else
             gh release create "${GITHUB_REF_NAME}" work/iso-out/* \
               --title "CaramOS ${CARAMOS_VERSION} [Stable]" \
-              --notes "Bản phát hành ổn định chính thức (**Stable**) trên nền Debian 13 (Trixie) + backend 100% Rust. Gồm ảnh ISO Hybrid BIOS/UEFI và gói nâng cấp OTA \`caramos-ota-bundle-amd64.tar.gz\` (SHA-256)." \
+              --notes "Bản phát hành ổn định chính thức (**Stable**) trên nền Debian 13 (Trixie) + backend 100% Rust. Gồm ảnh ISO Hybrid BIOS/UEFI và gói nâng cấp OTA \`caramos-ota-bundle-amd64.tar.gz\` (kèm mã SHA-256)." \
               --latest
           fi
 
@@ -275,17 +316,12 @@ jobs:
           git rm -rf --ignore-unmatch \
             .gitmodules caramos_vietnam_banner.png \
             packages/caramos-app-center packages/caram-os-demo \
-            config/archives/linuxmint.key.binary config/archives/linuxmint.key.chroot config/archives/linuxmint.pref.chroot \
+            config/archives config/package-lists \
             config/includes.chroot/etc/skel/.linuxmint \
             config/includes.chroot/usr/share/applications/ubiquity.desktop \
+            config/includes.chroot/usr/share/ubiquity-slideshow \
             config/includes.chroot/etc/os-release || true
-          BG_DIR="config/includes.chroot/usr/share/backgrounds/caramos"
-          if [ -d "$BG_DIR" ]; then
-            git rm -f --ignore-unmatch \
-              "$BG_DIR"/animation-*.png "$BG_DIR"/throbber-*.png "$BG_DIR"/plymouth-logo.png \
-              "$BG_DIR"/bullet.png "$BG_DIR"/entry.png "$BG_DIR"/lock.png "$BG_DIR"/splash.png || true
-          fi
           if ! git diff --cached --quiet; then
-            git commit -m "chore: remove legacy Mint/Ubiquity/Python submodule and duplicate Plymouth assets"
+            git commit -m "chore: remove legacy Mint/Ubiquity/Python artifacts"
             git push origin "HEAD:${GITHUB_REF_NAME}"
           fi

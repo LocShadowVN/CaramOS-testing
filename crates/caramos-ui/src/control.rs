@@ -1,17 +1,18 @@
-use crate::{atomic_write_bytes, CaramUiError};
+use crate::{atomic_write_bytes, atomic_write_bytes_with_mode, CaramUiError};
 use clap::Subcommand;
 use std::env;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 #[derive(Debug, Subcommand)]
 pub enum ControlAction {
-    /// Xuất trạng thái hiện tại dạng JSON gọn cho applet Control Center
+    /// Xuất trạng thái hiện tại dạng JSON gọn
     Status,
-    /// Đổi chế độ Sáng / Tối đồng bộ GTK, Cinnamon, biểu tượng & hình nền
+    /// Đổi chế độ Sáng / Tối đồng bộ GTK, Cinnamon, WM, Portal, biểu tượng & hình nền mặc định
     ToggleDark,
-    /// Áp màu nhấn CaramOS (#RRGGBB) cho ứng dụng GTK4 & Control Center
+    /// Áp màu nhấn CaramOS (#RRGGBB) cho Control Center & ứng dụng GTK3/GTK4
     SetAccent { hex: String },
     /// Chuyển chế độ nguồn (performance | balanced | power-saver)
     SetPower { profile: String },
@@ -19,9 +20,9 @@ pub enum ControlAction {
     SetVolume { percent: u8 },
     /// Bật/tắt tiếng đầu ra mặc định
     ToggleMute,
-    /// Đặt độ sáng màn hình (5..=100) cho laptop (sysfs) và màn rời (ddcutil)
+    /// Đặt độ sáng màn hình (5..=100) qua brightnessctl, Cinnamon CSD và sysfs
     SetBrightness { percent: u8 },
-    /// Bật/tắt Ánh sáng đêm (lọc ánh sáng xanh qua xrandr)
+    /// Bật/tắt Ánh sáng đêm (Cinnamon Color plugin + xrandr dự phòng)
     ToggleNightLight,
     /// Thực thi nhanh một hành động an toàn trong danh sách trắng
     Action { name: String },
@@ -31,6 +32,12 @@ fn user_home() -> PathBuf {
     env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/tmp"))
+}
+
+fn user_state_dir() -> PathBuf {
+    env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| user_home().join(".local/state"))
 }
 
 fn cmd_stdout(bin: &str, args: &[&str]) -> Option<String> {
@@ -82,11 +89,15 @@ pub fn parse_passwd_human_users(content: &str) -> Vec<(String, PathBuf)> {
     let mut users = Vec::new();
     for line in content.lines() {
         let parts: Vec<&str> = line.split(':').collect();
-        let Some(&name) = parts.first() else { continue };
+        let Some(&name) = parts.first() else {
+            continue;
+        };
         let Some(uid) = parts.get(2).and_then(|s| s.parse::<u32>().ok()) else {
             continue;
         };
-        let Some(&home) = parts.get(5) else { continue };
+        let Some(&home) = parts.get(5) else {
+            continue;
+        };
         let shell = parts.get(6).copied().unwrap_or("");
         if (1000..65_534).contains(&uid)
             && name != "nobody"
@@ -137,12 +148,31 @@ fn read_battery_percent() -> Option<u8> {
 }
 
 fn is_dark_mode() -> bool {
-    cmd_stdout(
+    cmd_stdout("gsettings", &["get", "org.x.apps.portal", "color-scheme"])
+        .or_else(|| {
+            cmd_stdout(
+                "gsettings",
+                &["get", "org.gnome.desktop.interface", "color-scheme"],
+            )
+        })
+        .map(|s| s.contains("prefer-dark"))
+        .unwrap_or(false)
+}
+
+fn is_night_light_enabled() -> bool {
+    if let Some(val) = cmd_stdout(
         "gsettings",
-        &["get", "org.gnome.desktop.interface", "color-scheme"],
-    )
-    .map(|s| s.contains("prefer-dark"))
-    .unwrap_or(false)
+        &[
+            "get",
+            "org.cinnamon.settings-daemon.plugins.color",
+            "night-light-enabled",
+        ],
+    ) {
+        return val.trim() == "true";
+    }
+    fs::read_to_string(user_home().join(".config/caramos/night-light"))
+        .map(|s| s.trim() == "1")
+        .unwrap_or(false)
 }
 
 fn read_power_profile() -> String {
@@ -161,10 +191,8 @@ fn print_control_status() {
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| is_valid_hex_color(s))
-        .unwrap_or_else(|| if dark { "#3a855a" } else { "#2b6a44" }.to_string());
-    let night_light = fs::read_to_string(home.join(".config/caramos/night-light"))
-        .map(|s| s.trim() == "1")
-        .unwrap_or(false);
+        .unwrap_or_else(|| "#f59f22".to_string());
+    let night_light = is_night_light_enabled();
     let power = read_power_profile();
     let (volume, muted) = cmd_stdout("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"])
         .and_then(|s| parse_wpctl_volume(&s))
@@ -206,22 +234,45 @@ fn apply_wallpaper_pair(active_uri: &str, dark_uri: Option<&str>) {
     gset("org.gnome.desktop.background", "picture-options", "zoom");
 }
 
+fn is_caramos_default_wallpaper(uri: &str) -> bool {
+    let cleaned = uri.trim().trim_matches('\'');
+    cleaned.is_empty()
+        || cleaned.ends_with("/03-sage-mist-2k.jpg")
+        || cleaned.ends_with("/02-indigo-night-2k.jpg")
+        || cleaned.ends_with("/sage-mist.jpg")
+        || cleaned.ends_with("/sage-mist.png")
+        || cleaned.ends_with("/indigo-night.jpg")
+        || cleaned.ends_with("/indigo-night.png")
+        || cleaned.ends_with("/default.png")
+}
+
 fn toggle_dark_mode() {
     let next_dark = !is_dark_mode();
     let light_wp = find_themed_wallpaper(false);
     let dark_wp = find_themed_wallpaper(true);
+    let current_wp = cmd_stdout(
+        "gsettings",
+        &["get", "org.cinnamon.desktop.background", "picture-uri"],
+    )
+    .unwrap_or_default()
+    .trim_matches('\'')
+    .to_string();
+    let saved_wp_file = user_state_dir()
+        .join("caramos-control-center")
+        .join("wallpaper-before-dark");
 
     if next_dark {
         gset("org.gnome.desktop.interface", "color-scheme", "prefer-dark");
+        gset("org.x.apps.portal", "color-scheme", "prefer-dark");
         let shell = pick_installed_dir(
             "/usr/share/themes",
-            &["CaramOS-Island-Dark", "Cinnamon-Delight", "Arc-Dark"],
+            &["Cinnamon-Delight-Dark", "Arc-Dark", "Cinnamon-Delight"],
             "cinnamon",
         )
-        .unwrap_or_else(|| "CaramOS-Island-Dark".to_string());
+        .unwrap_or_else(|| "Cinnamon-Delight-Dark".to_string());
         let gtk = pick_installed_dir(
             "/usr/share/themes",
-            &["Arc-Dark", "Adwaita-dark", "Cinnamon-Delight"],
+            &["Cinnamon-Delight-Dark", "Arc-Dark", "Adwaita-dark"],
             "gtk-3.0",
         )
         .unwrap_or_else(|| "Adwaita-dark".to_string());
@@ -231,22 +282,33 @@ fn toggle_dark_mode() {
             "index.theme",
         )
         .unwrap_or_else(|| "Papirus".to_string());
+
         gset("org.cinnamon.theme", "name", &shell);
         gset("org.cinnamon.desktop.interface", "gtk-theme", &gtk);
+        gset("org.cinnamon.desktop.wm.preferences", "theme", &gtk);
         gset("org.gnome.desktop.interface", "gtk-theme", &gtk);
+        gset("org.gnome.desktop.wm.preferences", "theme", &gtk);
         gset("org.cinnamon.desktop.interface", "icon-theme", &icon);
         gset("org.gnome.desktop.interface", "icon-theme", &icon);
-        if let Some(ref wp) = dark_wp {
-            apply_wallpaper_pair(wp, Some(wp));
+
+        // Chỉ tự đổi sang Indigo Night nếu người dùng đang để hình nền mặc định CaramOS (không ghi đè ảnh riêng)
+        if is_caramos_default_wallpaper(&current_wp) {
+            if !current_wp.is_empty() {
+                let _ = atomic_write_bytes(&saved_wp_file, current_wp.as_bytes());
+            }
+            if let Some(ref wp) = dark_wp {
+                apply_wallpaper_pair(wp, Some(wp));
+            }
         }
     } else {
         gset("org.gnome.desktop.interface", "color-scheme", "default");
+        gset("org.x.apps.portal", "color-scheme", "default");
         let shell = pick_installed_dir(
             "/usr/share/themes",
-            &["Cinnamon-Delight", "CaramOS-Island", "Arc"],
+            &["Cinnamon-Delight", "Arc"],
             "cinnamon",
         )
-        .unwrap_or_else(|| "CaramOS-Island".to_string());
+        .unwrap_or_else(|| "Cinnamon-Delight".to_string());
         let gtk = pick_installed_dir("/usr/share/themes", &["Cinnamon-Delight", "Arc"], "gtk-3.0")
             .unwrap_or_else(|| "Arc".to_string());
         let icon = pick_installed_dir(
@@ -255,13 +317,24 @@ fn toggle_dark_mode() {
             "index.theme",
         )
         .unwrap_or_else(|| "Papirus".to_string());
+
         gset("org.cinnamon.theme", "name", &shell);
         gset("org.cinnamon.desktop.interface", "gtk-theme", &gtk);
+        gset("org.cinnamon.desktop.wm.preferences", "theme", &gtk);
         gset("org.gnome.desktop.interface", "gtk-theme", &gtk);
+        gset("org.gnome.desktop.wm.preferences", "theme", &gtk);
         gset("org.cinnamon.desktop.interface", "icon-theme", &icon);
         gset("org.gnome.desktop.interface", "icon-theme", &icon);
-        if let Some(ref wp) = light_wp {
-            apply_wallpaper_pair(wp, dark_wp.as_deref());
+
+        if is_caramos_default_wallpaper(&current_wp) {
+            let restored = fs::read_to_string(&saved_wp_file)
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| s.starts_with("file://"));
+            let _ = fs::remove_file(&saved_wp_file);
+            if let Some(ref wp) = restored.or(light_wp) {
+                apply_wallpaper_pair(wp, dark_wp.as_deref());
+            }
         }
     }
 }
@@ -269,11 +342,17 @@ fn toggle_dark_mode() {
 pub(crate) fn find_themed_wallpaper(dark: bool) -> Option<String> {
     let dir = Path::new("/usr/share/backgrounds/caramos");
     let preferred: &[&str] = if dark {
-        &["indigo-night.png", "indigo-night.jpg", "indigo-night.webp"]
+        &[
+            "02-indigo-night-2k.jpg",
+            "indigo-night.jpg",
+            "indigo-night.png",
+            "indigo-night.webp",
+        ]
     } else {
         &[
-            "sage-mist.png",
+            "03-sage-mist-2k.jpg",
             "sage-mist.jpg",
+            "sage-mist.png",
             "sage-mist.webp",
             "default.png",
         ]
@@ -320,16 +399,30 @@ fn set_accent_color(hex: &str) -> Result<(), CaramUiError> {
             hex
         )));
     }
+    let norm = hex.to_ascii_lowercase();
     let home = user_home();
     atomic_write_bytes(
         &home.join(".config/caramos/accent.hex"),
-        format!("{}\n", hex).as_bytes(),
+        format!("{}\n", norm).as_bytes(),
     )?;
+    // Đồng bộ trực tiếp với GSettings của applet `caramos-control-center@caramos`
+    gset(
+        "net.vietnamlinuxfamily.caramos.control-center",
+        "custom-accent",
+        &norm,
+    );
+    gset(
+        "net.vietnamlinuxfamily.caramos.control-center",
+        "accent-color",
+        "custom",
+    );
+
     let gtk_css = format!(
         "@define-color accent_bg_color {h};\n@define-color accent_color {h};\n@define-color accent_fg_color #ffffff;\n",
-        h = hex
+        h = norm
     );
     atomic_write_bytes(&home.join(".config/gtk-4.0/gtk.css"), gtk_css.as_bytes())?;
+    atomic_write_bytes(&home.join(".config/gtk-3.0/gtk.css"), gtk_css.as_bytes())?;
     Ok(())
 }
 
@@ -361,36 +454,53 @@ fn toggle_mute() {
 
 fn set_brightness(percent: u8) {
     let clamped = percent.clamp(5, 100);
+    let pct_arg = format!("{}%", clamped);
+    if run_quiet("brightnessctl", &["-q", "set", &pct_arg]) {
+        return;
+    }
+    let mut wrote_backlight = false;
     if let Ok(rd) = fs::read_dir("/sys/class/backlight") {
         for entry in rd.flatten() {
             let p = entry.path();
             if let Ok(max_s) = fs::read_to_string(p.join("max_brightness")) {
                 if let Ok(max_v) = max_s.trim().parse::<u64>() {
                     let target = max_v.saturating_mul(u64::from(clamped)) / 100;
-                    let _ = fs::write(p.join("brightness"), target.to_string());
+                    if fs::write(p.join("brightness"), target.to_string()).is_ok() {
+                        wrote_backlight = true;
+                    }
                 }
             }
         }
     }
-    spawn_detached("ddcutil", &["setvcp", "10", &clamped.to_string()]);
+    if !wrote_backlight {
+        spawn_detached("ddcutil", &["setvcp", "10", &clamped.to_string()]);
+    }
 }
 
 fn toggle_night_light() -> Result<(), CaramUiError> {
+    let next_on = !is_night_light_enabled();
     let marker = user_home().join(".config/caramos/night-light");
-    let currently_on = fs::read_to_string(&marker)
-        .map(|s| s.trim() == "1")
-        .unwrap_or(false);
-    let next_on = !currently_on;
-    let gamma = if next_on {
-        "1.0:0.86:0.70"
-    } else {
-        "1.0:1.0:1.0"
-    };
-    if let Some(xr) = cmd_stdout("xrandr", &["--query"]) {
-        for line in xr.lines() {
-            if line.contains(" connected") {
-                if let Some(output_name) = line.split_whitespace().next() {
-                    let _ = run_quiet("xrandr", &["--output", output_name, "--gamma", gamma]);
+    let gsettings_ok = run_quiet(
+        "gsettings",
+        &[
+            "set",
+            "org.cinnamon.settings-daemon.plugins.color",
+            "night-light-enabled",
+            if next_on { "true" } else { "false" },
+        ],
+    );
+    if !gsettings_ok {
+        let gamma = if next_on {
+            "1.0:0.86:0.70"
+        } else {
+            "1.0:1.0:1.0"
+        };
+        if let Some(xr) = cmd_stdout("xrandr", &["--query"]) {
+            for line in xr.lines() {
+                if line.contains(" connected") {
+                    if let Some(output_name) = line.split_whitespace().next() {
+                        let _ = run_quiet("xrandr", &["--output", output_name, "--gamma", gamma]);
+                    }
                 }
             }
         }
@@ -401,16 +511,18 @@ fn toggle_night_light() -> Result<(), CaramUiError> {
 fn run_whitelisted_action(name: &str) -> Result<(), CaramUiError> {
     match name {
         "screenshot" => spawn_detached("flameshot", &["gui"]),
-        "clipboard" => spawn_detached("copyq", &["toggle"]),
         "apps" => spawn_detached("/usr/local/bin/caramos-app-center", &[]),
         "drivers" => spawn_detached("/usr/local/bin/caramos-driver-check", &[]),
         "updates" => spawn_detached("/usr/local/bin/caramos-update-center", &[]),
+        "help" => spawn_detached("/usr/local/bin/caramos-help", &[]),
         "settings" => spawn_detached("cinnamon-settings", &[]),
         "network" => spawn_detached("cinnamon-settings", &["network"]),
         "bluetooth" => spawn_detached("blueman-manager", &[]),
         "lock" => spawn_detached("cinnamon-screensaver-command", &["-l"]),
-        "reboot" => spawn_detached("systemctl", &["reboot"]),
-        "poweroff" => spawn_detached("systemctl", &["poweroff"]),
+        // Luôn hiện hộp thoại xác nhận của Cinnamon để tránh mất tài liệu đang mở
+        "reboot" => spawn_detached("cinnamon-session-quit", &["--reboot"]),
+        "poweroff" => spawn_detached("cinnamon-session-quit", &["--power-off"]),
+        "logout" => spawn_detached("cinnamon-session-quit", &["--logout"]),
         _ => {
             return Err(CaramUiError::InvalidArgs(format!(
                 "Hành động Control Center không được phép: '{}'",
@@ -450,15 +562,70 @@ pub fn run_control_command(action: ControlAction) -> Result<(), CaramUiError> {
     }
 }
 
-/// Chạy cuối tiến trình Calamares bên trong máy đã cài:
-/// 1. Tạo nhóm `lotus` & chạy `systemd-sysusers` cho Lotus Uinput Smooth.
-/// 2. Thêm toàn bộ người dùng thật vào nhóm `input,lotus` & bật `fcitx5-lotus-server@<user>.service`.
-/// 3. Bảo đảm có `flatpak` và thêm sẵn kho `flathub` (`--system`) để App Center cài được ngay.
-/// 4. Ghi thêm bản sao boot UEFI dự phòng `\EFI\BOOT\BOOTX64.EFI`.
-pub fn run_post_install() -> Result<(), CaramUiError> {
-    let _ = run_quiet("systemd-sysusers", &[]);
+/// Thiết lập người dùng `user` (mật khẩu `live`), nhóm thiết bị và tự đăng nhập Cinnamon trên Live USB.
+pub fn run_live_setup() -> Result<(), CaramUiError> {
+    let _ = run_quiet("modprobe", &["uinput"]);
+    let _ = run_quiet("modprobe", &["i2c-dev"]);
     let _ = run_quiet("groupadd", &["-f", "lotus"]);
+    let _ = run_quiet("groupadd", &["-f", "autologin"]);
+    let _ = run_quiet("groupadd", &["-f", "i2c"]);
 
+    if !run_quiet("id", &["-u", "user"]) {
+        let _ = run_quiet(
+            "useradd",
+            &["-m", "-s", "/bin/bash", "-c", "CaramOS Live", "user"],
+        );
+        if let Ok(mut child) = Command::new("chpasswd")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            if let Some(ref mut stdin) = child.stdin {
+                let _ = stdin.write_all(b"user:live\n");
+            }
+            let _ = child.wait();
+        }
+    }
+
+    for grp in [
+        "sudo",
+        "audio",
+        "cdrom",
+        "dip",
+        "video",
+        "plugdev",
+        "netdev",
+        "bluetooth",
+        "input",
+        "lotus",
+        "i2c",
+        "lpadmin",
+        "autologin",
+    ] {
+        if run_quiet("getent", &["group", grp]) {
+            let _ = run_quiet("usermod", &["-aG", grp, "user"]);
+        }
+    }
+
+    atomic_write_bytes_with_mode(
+        Path::new("/etc/sudoers.d/caramos-live"),
+        b"user ALL=(ALL) NOPASSWD: ALL\n",
+        0o440,
+    )?;
+
+    let autologin =
+        "[Seat:*]\nautologin-user=user\nautologin-user-timeout=0\nautologin-session=cinnamon\n";
+    atomic_write_bytes(
+        Path::new("/etc/lightdm/lightdm.conf.d/60-caramos-live-autologin.conf"),
+        autologin.as_bytes(),
+    )
+}
+
+/// Đảm bảo mọi tài khoản người dùng thật (kể cả tài khoản tạo thêm sau khi cài đặt) đều có quyền `input,lotus`
+/// và bật sẵn `fcitx5-lotus-server@<user>.service` mà không chặn luồng khởi động hoặc hỏi Polkit 2 lần (#64, #65).
+pub fn run_ensure_lotus_users() -> Result<(), CaramUiError> {
+    let _ = run_quiet("groupadd", &["-f", "lotus"]);
     let passwd = fs::read_to_string("/etc/passwd").map_err(|e| CaramUiError::Io {
         context: "Đọc /etc/passwd".to_string(),
         source: e,
@@ -467,15 +634,99 @@ pub fn run_post_install() -> Result<(), CaramUiError> {
         .exists()
         || Path::new("/lib/systemd/system/fcitx5-lotus-server@.service").exists();
 
-    for (username, home_dir) in parse_passwd_human_users(&passwd) {
-        let _ = run_quiet("usermod", &["-aG", "input,lotus", &username]);
+    for (username, _) in parse_passwd_human_users(&passwd) {
+        let _ = run_quiet("usermod", &["-aG", "input,lotus,video", &username]);
         if lotus_service_exists {
             let unit = format!("fcitx5-lotus-server@{}.service", username);
-            let _ = run_quiet("systemctl", &["enable", &unit]);
+            let already_enabled = cmd_stdout("systemctl", &["is-enabled", &unit])
+                .map(|s| s == "enabled")
+                .unwrap_or(false);
+            if !already_enabled {
+                let _ = run_quiet("systemctl", &["enable", &unit]);
+            }
+            if Path::new("/run/systemd/system").is_dir() {
+                let _ = run_quiet("systemctl", &["--no-block", "start", &unit]);
+            }
         }
-        let _ = fs::remove_file(home_dir.join("Desktop/install-caramos.desktop"));
     }
-    let _ = fs::remove_file("/etc/skel/Desktop/install-caramos.desktop");
+    Ok(())
+}
+
+/// Cài đặt GRUB2 hoàn toàn ngoại tuyến trong Calamares cho cả UEFI Secure Boot (`\EFI\debian` + `--removable`)
+/// lẫn Legacy BIOS (không cần tải `grub-pc` / `grub-efi-amd64` qua Internet).
+pub fn run_install_bootloader() -> Result<(), CaramUiError> {
+    if Path::new("/sys/firmware/efi").is_dir() && Path::new("/boot/efi").is_dir() {
+        let _ = run_quiet(
+            "grub-install",
+            &[
+                "--target=x86_64-efi",
+                "--efi-directory=/boot/efi",
+                "--bootloader-id=debian",
+                "--recheck",
+            ],
+        );
+        let _ = run_quiet(
+            "grub-install",
+            &[
+                "--target=x86_64-efi",
+                "--efi-directory=/boot/efi",
+                "--bootloader-id=caramos",
+                "--removable",
+            ],
+        );
+    }
+    if Path::new("/usr/sbin/update-grub").is_file() {
+        let _ = run_quiet("/usr/sbin/update-grub", &[]);
+    } else {
+        let _ = run_quiet("grub-mkconfig", &["-o", "/boot/grub/grub.cfg"]);
+    }
+    Ok(())
+}
+
+/// Đồng bộ `/etc/default/locale`: nếu người dùng chọn ngôn ngữ khác tiếng Việt trong Calamares (ví dụ `en_US.UTF-8`),
+/// xóa dòng `LANGUAGE=vi_VN:vi` để ứng dụng không bị kẹt giao diện tiếng Việt (#65).
+pub fn normalize_locale_file_content(raw: &str) -> String {
+    let is_non_vi_lang = raw.lines().any(|l| {
+        let trimmed = l.trim();
+        if let Some(val) = trimmed.strip_prefix("LANG=") {
+            let clean = val.trim_matches(['"', '\'']);
+            !clean.is_empty() && !clean.starts_with("vi")
+        } else {
+            false
+        }
+    });
+    if !is_non_vi_lang {
+        return raw.to_string();
+    }
+    let mut out = String::new();
+    for line in raw.lines() {
+        if line.trim().starts_with("LANGUAGE=vi") {
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
+pub fn run_post_install() -> Result<(), CaramUiError> {
+    let _ = run_quiet("systemd-sysusers", &[]);
+    run_ensure_lotus_users()?;
+
+    if let Ok(passwd) = fs::read_to_string("/etc/passwd") {
+        for (_, home_dir) in parse_passwd_human_users(&passwd) {
+            for desk in ["Desktop", "Màn hình nền"] {
+                let _ = fs::remove_file(home_dir.join(desk).join("install-caramos.desktop"));
+            }
+        }
+    }
+    for skel_desk in [
+        "/etc/skel/Desktop/install-caramos.desktop",
+        "/etc/skel/Màn hình nền/install-caramos.desktop",
+    ] {
+        let _ = fs::remove_file(skel_desk);
+    }
+
     let _ = run_quiet(
         "systemctl",
         &["disable", "fcitx5-lotus-server@user.service"],
@@ -483,14 +734,15 @@ pub fn run_post_install() -> Result<(), CaramUiError> {
     let _ = fs::remove_file("/etc/lightdm/lightdm.conf.d/60-caramos-live-autologin.conf");
     let _ = fs::remove_file("/etc/sudoers.d/caramos-live");
     let _ = fs::remove_file("/usr/lib/live/config/0035-caramos-live-user");
-    if !Path::new("/usr/bin/flatpak").is_file() {
-        let _ = Command::new("apt-get")
-            .env("DEBIAN_FRONTEND", "noninteractive")
-            .args(["install", "-y", "--no-install-recommends", "flatpak"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+
+    let locale_path = Path::new("/etc/default/locale");
+    if let Ok(raw_loc) = fs::read_to_string(locale_path) {
+        let normalized = normalize_locale_file_content(&raw_loc);
+        if normalized != raw_loc {
+            let _ = atomic_write_bytes(locale_path, normalized.as_bytes());
+        }
     }
+
     if Path::new("/usr/bin/flatpak").is_file() {
         let _ = run_quiet(
             "flatpak",
@@ -504,17 +756,7 @@ pub fn run_post_install() -> Result<(), CaramUiError> {
         );
     }
 
-    if Path::new("/sys/firmware/efi").is_dir() && Path::new("/boot/efi").is_dir() {
-        let _ = run_quiet(
-            "grub-install",
-            &[
-                "--target=x86_64-efi",
-                "--efi-directory=/boot/efi",
-                "--bootloader-id=caramos",
-                "--removable",
-            ],
-        );
-    }
+    run_install_bootloader()?;
     Ok(())
 }
 
@@ -526,7 +768,7 @@ mod tests {
     #[test]
     fn validates_hex_color_and_rejects_css_injection() {
         assert!(is_valid_hex_color("#2b6a44"));
-        assert!(is_valid_hex_color("#3A855A"));
+        assert!(is_valid_hex_color("#F59F22"));
         assert!(!is_valid_hex_color("2b6a44"));
         assert!(!is_valid_hex_color("#2b6a44; } body {"));
     }
@@ -546,5 +788,14 @@ mod tests {
         assert_eq!(users.len(), 1);
         assert_eq!(users[0].0, "loc");
         assert_eq!(users[0].1, PathBuf::from("/home/loc"));
+    }
+
+    #[test]
+    fn locale_normalizer_drops_forced_vi_language_when_english_installed() {
+        let en = "LANG=en_US.UTF-8\nLANGUAGE=vi_VN:vi\n";
+        assert_eq!(normalize_locale_file_content(en), "LANG=en_US.UTF-8\n");
+
+        let vi = "LANG=vi_VN.UTF-8\nLANGUAGE=vi_VN:vi\n";
+        assert_eq!(normalize_locale_file_content(vi), vi);
     }
 }

@@ -10,18 +10,23 @@
     unused_must_use
 )]
 
+//! App Center CaramOS — giao diện cuộn 1 trang chuẩn `app-center.webp` của CaramOS gốc:
+//! thanh tiêu đề xanh rừng `#1f4f32`, thẻ chào mừng, 6 nhóm đánh số (1..6) với lưới thẻ 3 cột
+//! hiển thị trực tiếp ưu điểm (`✓`) / lưu ý (`−`), mục `Xem thêm ▸`, tìm kiếm tiếng Việt không dấu,
+//! mở tài liệu văn phòng (`--open-document`), liên kết sâu `caramos-app://install/...` và thanh cài đặt cố định.
+
 use caramos_desktop::{
-    detect_installed_catalog_ids, download_direct_deb_to_tmp, download_github_deb_to_tmp,
-    fetch_flathub_app_meta, find_catalog_app_by_flathub_id, format_size_mb, install_caramos_css,
-    install_flatpak_app, invoke_self_pkexec, is_flatpak_installed, open_external_url,
-    parse_install_link, remove_flatpak_app, run_privileged_apt_install, run_privileged_apt_remove,
-    AppCategory, AppEntry, CaramDesktopError, FlathubAppMeta, InstallSource, StepSelectionMode,
-    CARAMOS_APP_CATALOG, VNLF_APPS_URL,
+    build_caramos_logo_image, detect_installed_catalog_ids, download_direct_deb_to_tmp,
+    download_github_deb_to_tmp, fetch_flathub_app_meta, find_catalog_app_by_flathub_id,
+    format_size_mb, install_caramos_css, install_flatpak_app, invoke_self_pkexec,
+    is_flatpak_installed, is_live_environment, launch_caramos_help_bug, matches_vietnamese_query,
+    open_external_url, parse_install_link, remove_flatpak_app, run_privileged_apt_install,
+    run_privileged_apt_remove, AppCategory, AppEntry, CaramDesktopError, FlathubAppMeta,
+    InstallSource, StepSelectionMode, CARAMOS_APP_CATALOG, CARAMOS_LINK_PREFIX, VNLF_APPS_URL,
 };
-use gtk4::prelude::*;
 use gtk4::{gio, glib};
 use libadwaita as adw;
-use libadwaita::prelude::{AdwApplicationWindowExt, AdwWindowExt};
+use libadwaita::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashSet};
 use std::env;
@@ -34,8 +39,20 @@ use std::thread;
 const APP_ID: &str = "org.caramos.AppCenter";
 const FLATHUB_REPO_URL: &str = "https://dl.flathub.org/repo/flathub.flatpakrepo";
 
+const SKIP_DOC_HANDLERS: &[&str] = &[
+    "caramos-open-document.desktop",
+    "caramos-app-center.desktop",
+    "nemo.desktop",
+    "org.gnome.Nautilus.desktop",
+    "org.gnome.FileRoller.desktop",
+    "file-roller.desktop",
+    "engrampa.desktop",
+    "org.kde.ark.desktop",
+];
+
 type WorkerJob = Box<dyn FnOnce(async_channel::Sender<WorkerEvent>) + Send>;
 type WorkerLauncher = Rc<dyn Fn(&str, WorkerJob)>;
+type RebuildSlot = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FlatpakStatus {
@@ -75,14 +92,22 @@ enum LinkLookupResult {
     },
 }
 
+#[derive(Debug, Clone)]
+struct PendingDocPrompt {
+    files: Vec<gio::File>,
+    file_names: Vec<String>,
+    kind_label: &'static str,
+}
+
 struct AppState {
     installed_ids: HashSet<String>,
     selected_ids: BTreeSet<String>,
+    expanded_categories: HashSet<AppCategory>,
     flatpak_status: FlatpakStatus,
-    active_category_idx: usize,
     search_query: String,
     is_busy: bool,
     hold_guard: Option<gio::ApplicationHoldGuard>,
+    last_worker_log: String,
 }
 
 impl AppState {
@@ -90,11 +115,12 @@ impl AppState {
         Self {
             installed_ids: HashSet::new(),
             selected_ids: BTreeSet::new(),
+            expanded_categories: HashSet::new(),
             flatpak_status: FlatpakStatus::Ready,
-            active_category_idx: 0,
             search_query: String::new(),
             is_busy: false,
             hold_guard: None,
+            last_worker_log: String::new(),
         }
     }
 
@@ -102,7 +128,15 @@ impl AppState {
         self.installed_ids = installed;
         self.flatpak_status = fp_status;
         self.selected_ids.clear();
+
+        let office_already_installed = CARAMOS_APP_CATALOG
+            .iter()
+            .any(|e| e.category == AppCategory::Office && self.installed_ids.contains(e.id));
+
         for entry in CARAMOS_APP_CATALOG {
+            if entry.category == AppCategory::Office && office_already_installed {
+                continue;
+            }
             if entry.default_selected
                 && !entry.is_preinstalled()
                 && !self.installed_ids.contains(entry.id)
@@ -175,6 +209,90 @@ fn add_user_flathub_remote() -> Result<(), String> {
     }
 }
 
+fn guess_file_mime(file: &gio::File) -> String {
+    if let Ok(info) = file.query_info(
+        "standard::content-type,standard::fast-content-type",
+        gio::FileQueryInfoFlags::NONE,
+        gio::Cancellable::NONE,
+    ) {
+        if let Some(ct) = info.content_type() {
+            if !ct.is_empty() && ct != "application/octet-stream" && ct != "application/zip" {
+                return ct.to_string();
+            }
+        }
+    }
+    let name = file
+        .basename()
+        .map(|b| b.to_string_lossy().to_string())
+        .unwrap_or_else(|| file.uri().to_string());
+    let (guessed, _) = gio::content_type_guess(Some(&name), &[]);
+    guessed.to_string()
+}
+
+fn classify_office_kind(mimes: &[String]) -> &'static str {
+    for m in mimes {
+        let low = m.to_ascii_lowercase();
+        if low.contains("spreadsheet") || low.contains("excel") || low.ends_with("csv") {
+            return "bảng tính (Excel / Calc)";
+        }
+        if low.contains("presentation") || low.contains("powerpoint") {
+            return "bài trình chiếu (PowerPoint / Impress)";
+        }
+    }
+    "văn bản (Word / Writer)"
+}
+
+fn is_valid_office_handler(app: &gio::AppInfo) -> bool {
+    let Some(id) = app.id() else {
+        return true;
+    };
+    !SKIP_DOC_HANDLERS
+        .iter()
+        .any(|skip| id.as_str().eq_ignore_ascii_case(skip))
+}
+
+/// Thử mở tài liệu bằng bộ văn phòng đã cài trên máy; trả về `None` nếu đã mở thành công,
+/// hoặc `Some(PendingDocPrompt)` nếu máy chưa có bộ văn phòng nào để mở.
+fn try_open_documents_or_prompt(raw_args: &[String]) -> Option<PendingDocPrompt> {
+    let mut left_files = Vec::new();
+    let mut left_names = Vec::new();
+    let mut left_mimes = Vec::new();
+
+    for raw in raw_args {
+        let file = gio::File::for_commandline_arg(raw);
+        let mime = guess_file_mime(&file);
+        let candidates = gio::AppInfo::recommended_for_type(&mime);
+        let chosen = candidates.into_iter().find(is_valid_office_handler);
+
+        let launched = chosen
+            .and_then(|app| {
+                app.launch(std::slice::from_ref(&file), gio::AppLaunchContext::NONE)
+                    .ok()
+            })
+            .is_some();
+
+        if !launched {
+            let display = file
+                .basename()
+                .map(|b| b.to_string_lossy().to_string())
+                .unwrap_or_else(|| raw.clone());
+            left_files.push(file);
+            left_names.push(display);
+            left_mimes.push(mime);
+        }
+    }
+
+    if left_files.is_empty() {
+        None
+    } else {
+        Some(PendingDocPrompt {
+            files: left_files,
+            file_names: left_names,
+            kind_label: classify_office_kind(&left_mimes),
+        })
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().collect();
 
@@ -198,8 +316,17 @@ fn main() -> ExitCode {
             }
         };
     }
+    if matches!(args.get(1).map(String::as_str), Some("--help") | Some("-h")) {
+        println!(
+            "caramos-app-center [--first-boot] [--open-document TỆP...] [caramos-app://install/ID]"
+        );
+        return ExitCode::SUCCESS;
+    }
 
     if args.iter().any(|a| a == "--first-boot") {
+        if is_live_environment() {
+            return ExitCode::SUCCESS;
+        }
         if let Some(home) = env::var_os("HOME") {
             let marker = PathBuf::from(home).join(".config/caramos/app-center-first-boot-done");
             if marker.exists() {
@@ -212,21 +339,46 @@ fn main() -> ExitCode {
         }
     }
 
-    let gtk_args: Vec<String> = args.into_iter().filter(|a| a != "--first-boot").collect();
+    let mut doc_prompt: Option<PendingDocPrompt> = None;
+    if let Some(pos) = args.iter().position(|a| a == "--open-document") {
+        let file_args: Vec<String> = args.iter().skip(pos.saturating_add(1)).cloned().collect();
+        if file_args.is_empty() {
+            return ExitCode::SUCCESS;
+        }
+        match try_open_documents_or_prompt(&file_args) {
+            None => return ExitCode::SUCCESS,
+            Some(prompt) => doc_prompt = Some(prompt),
+        }
+    }
+
+    let mut initial_links = Vec::new();
+    for arg in args.iter().skip(1) {
+        if arg.starts_with(CARAMOS_LINK_PREFIX) {
+            initial_links.push(arg.clone());
+        }
+    }
+
     let app = adw::Application::builder()
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_OPEN)
         .build();
 
     let (link_tx, link_rx) = async_channel::unbounded::<String>();
+    for link in initial_links {
+        let _ = link_tx.send_blocking(link);
+    }
     let link_rx_slot = Rc::new(RefCell::new(Some(link_rx)));
+    let doc_prompt_slot = Rc::new(RefCell::new(doc_prompt));
     let window_built = Rc::new(Cell::new(false));
 
     {
         let link_tx_open = link_tx.clone();
         app.connect_open(move |application, files, _hint| {
             for file in files {
-                let _ = link_tx_open.send_blocking(file.uri().to_string());
+                let uri = file.uri().to_string();
+                if uri.starts_with(CARAMOS_LINK_PREFIX) {
+                    let _ = link_tx_open.send_blocking(uri);
+                }
             }
             application.activate();
         });
@@ -242,25 +394,198 @@ fn main() -> ExitCode {
         window_built.set(true);
         install_caramos_css();
         if let Some(rx) = link_rx_slot.borrow_mut().take() {
-            build_main_window(application, rx);
+            let prompt = doc_prompt_slot.borrow_mut().take();
+            build_main_window(application, rx, prompt);
         }
     });
 
-    if app.run_with_args(&gtk_args) == glib::ExitCode::SUCCESS {
+    if app.run_with_args(&["caramos-app-center"]) == glib::ExitCode::SUCCESS {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
     }
 }
 
-fn build_main_window(app: &adw::Application, link_rx: async_channel::Receiver<String>) {
+fn text_label(text: &str, classes: &[&str]) -> gtk4::Label {
+    let lbl = gtk4::Label::new(Some(text));
+    lbl.set_xalign(0.0);
+    lbl.set_wrap(true);
+    lbl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+    for c in classes {
+        lbl.add_css_class(c);
+    }
+    lbl
+}
+
+fn badge(text: &str, extra_class: &str) -> gtk4::Label {
+    let lbl = gtk4::Label::new(Some(text));
+    lbl.add_css_class("badge");
+    lbl.add_css_class(extra_class);
+    lbl.set_valign(gtk4::Align::Center);
+    lbl
+}
+
+fn bullet_line(mark: &str, mark_class: &str, body: &str, dim: bool) -> gtk4::Box {
+    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    let m = gtk4::Label::new(Some(mark));
+    m.add_css_class(mark_class);
+    m.set_valign(gtk4::Align::Start);
+    row.append(&m);
+
+    let mut classes = vec!["pro-line"];
+    if dim {
+        classes.push("dim-label");
+    }
+    let lbl = text_label(body, &classes);
+    lbl.set_hexpand(true);
+    row.append(&lbl);
+    row
+}
+
+fn build_three_col_flow() -> gtk4::FlowBox {
+    let flow = gtk4::FlowBox::new();
+    flow.set_selection_mode(gtk4::SelectionMode::None);
+    flow.set_max_children_per_line(3);
+    flow.set_min_children_per_line(1);
+    flow.set_homogeneous(true);
+    flow.set_row_spacing(12);
+    flow.set_column_spacing(12);
+    flow
+}
+
+fn show_open_document_dialog(window: &adw::ApplicationWindow, prompt: PendingDocPrompt) {
+    let joined = prompt.file_names.join(", ");
+    let body = format!(
+        "Tệp \"{}\" là {}. Máy chưa cài bộ ứng dụng văn phòng nào để mở.\n\n\
+         Ngay ở mục 1 bên dưới, bạn có thể chọn ONLYOFFICE (khuyên dùng cho .docx/.xlsx/.pptx), \
+         WPS Office hoặc LibreOffice rồi bấm nút Cài ở góc dưới.",
+        joined, prompt.kind_label
+    );
+    let dlg = adw::MessageDialog::new(
+        Some(window),
+        Some("Chọn bộ ứng dụng văn phòng để mở tệp"),
+        Some(&body),
+    );
+    dlg.add_response("other", "Mở bằng ứng dụng khác...");
+    dlg.add_response("choose", "Chọn bộ văn phòng ngay");
+    dlg.set_response_appearance("choose", adw::ResponseAppearance::Suggested);
+    dlg.set_default_response(Some("choose"));
+    dlg.set_close_response("choose");
+
+    let win_other = window.clone();
+    let files = prompt.files;
+    dlg.connect_response(None, move |_, resp| {
+        if resp == "other" {
+            show_other_app_chooser(&win_other, &files);
+        }
+    });
+    dlg.present();
+}
+
+fn show_other_app_chooser(parent: &adw::ApplicationWindow, files: &[gio::File]) {
+    let apps: Vec<gio::AppInfo> = gio::AppInfo::all()
+        .into_iter()
+        .filter(|a| a.should_show() && is_valid_office_handler(a))
+        .collect();
+
+    let dlg = adw::Window::builder()
+        .transient_for(parent)
+        .modal(true)
+        .title("Chọn ứng dụng để mở")
+        .default_width(440)
+        .default_height(460)
+        .build();
+
+    let vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    vbox.append(&adw::HeaderBar::new());
+
+    let scroll = gtk4::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .vexpand(true)
+        .margin_start(16)
+        .margin_end(16)
+        .margin_top(12)
+        .margin_bottom(12)
+        .build();
+    let list = gtk4::ListBox::new();
+    list.add_css_class("boxed-list");
+    list.set_selection_mode(gtk4::SelectionMode::Single);
+
+    for app in &apps {
+        let row_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+        let icon = match app.icon() {
+            Some(gicon) => gtk4::Image::from_gicon(&gicon),
+            None => gtk4::Image::from_icon_name("application-x-executable"),
+        };
+        icon.set_pixel_size(24);
+        row_box.append(&icon);
+        row_box.append(&text_label(&app.display_name(), &["row-title"]));
+        let row = gtk4::ListBoxRow::new();
+        row.add_css_class("app-row");
+        row.set_child(Some(&row_box));
+        list.append(&row);
+    }
+    scroll.set_child(Some(&list));
+    vbox.append(&scroll);
+
+    let bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    bar.add_css_class("install-bar");
+    let cancel = gtk4::Button::with_label("Hủy");
+    cancel.add_css_class("pill-outline");
+    let open_btn = gtk4::Button::with_label("Mở");
+    open_btn.add_css_class("pill");
+    open_btn.add_css_class("suggested-action");
+    open_btn.set_sensitive(false);
+    let spacer = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+    spacer.set_hexpand(true);
+    bar.append(&spacer);
+    bar.append(&cancel);
+    bar.append(&open_btn);
+    vbox.append(&bar);
+
+    {
+        let open_c = open_btn.clone();
+        list.connect_row_selected(move |_, row| {
+            open_c.set_sensitive(row.is_some());
+        });
+    }
+    {
+        let dlg_c = dlg.clone();
+        cancel.connect_clicked(move |_| dlg_c.close());
+    }
+    {
+        let dlg_o = dlg.clone();
+        let list_o = list.clone();
+        let files_vec: Vec<gio::File> = files.to_vec();
+        open_btn.connect_clicked(move |_| {
+            if let Some(row) = list_o.selected_row() {
+                if let Ok(idx) = usize::try_from(row.index()) {
+                    if let Some(chosen) = apps.get(idx) {
+                        let _ = chosen.launch(&files_vec, gio::AppLaunchContext::NONE);
+                        dlg_o.close();
+                    }
+                }
+            }
+        });
+    }
+
+    dlg.set_content(Some(&vbox));
+    dlg.present();
+}
+
+fn build_main_window(
+    app: &adw::Application,
+    link_rx: async_channel::Receiver<String>,
+    doc_prompt: Option<PendingDocPrompt>,
+) {
     let state = Rc::new(RefCell::new(AppState::new()));
 
     let window = adw::ApplicationWindow::builder()
         .application(app)
-        .title("Ứng dụng")
-        .default_width(720)
-        .default_height(660)
+        .title("Chọn ứng dụng cho máy")
+        .default_width(980)
+        .default_height(740)
+        .icon_name("caramos-logo")
         .build();
 
     let toast_overlay = adw::ToastOverlay::new();
@@ -268,120 +593,116 @@ fn build_main_window(app: &adw::Application, link_rx: async_channel::Receiver<St
 
     let header = adw::HeaderBar::new();
     header.set_title_widget(Some(&adw::WindowTitle::new(
-        "Ứng dụng",
-        "Chọn phần mềm quen thuộc cho CaramOS",
+        "Chọn ứng dụng cho máy",
+        "App Center CaramOS",
     )));
+    header.pack_start(&build_caramos_logo_image(24));
+    let header_later_btn = gtk4::Button::with_label("Để sau");
+    header_later_btn.add_css_class("flat");
+    header.pack_end(&header_later_btn);
     root_vbox.append(&header);
 
     let main_stack = gtk4::Stack::new();
     main_stack.set_vexpand(true);
     main_stack.set_transition_type(gtk4::StackTransitionType::Crossfade);
 
-    // Trang 1: Đang quét
+    // Trang 1: Đang kiểm tra ứng dụng đã cài
     let loading_box = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
     loading_box.set_valign(gtk4::Align::Center);
     loading_box.set_halign(gtk4::Align::Center);
     let loading_spinner = gtk4::Spinner::new();
-    loading_spinner.set_size_request(36, 36);
+    loading_spinner.set_size_request(38, 38);
     loading_spinner.start();
-    let loading_label = gtk4::Label::new(Some(
-        "Đang kiểm tra ứng dụng và trạng thái Flatpak/Flathub...",
-    ));
-    loading_label.add_css_class("dim-label");
     loading_box.append(&loading_spinner);
-    loading_box.append(&loading_label);
+    loading_box.append(&text_label(
+        "Đang kiểm tra các ứng dụng đã có trên máy...",
+        &["dim-label"],
+    ));
     main_stack.add_named(&loading_box, Some("loading"));
 
-    // Trang 2: Ngoại tuyến
-    let offline_page = adw::StatusPage::builder()
-        .icon_name("network-offline-symbolic")
-        .title("Không có kết nối mạng")
-        .description("Hãy kết nối Wi-Fi hoặc mạng dây để tải và cài ứng dụng.")
-        .build();
-    let retry_net_btn = gtk4::Button::with_label("Thử lại");
-    retry_net_btn.add_css_class("pill");
-    retry_net_btn.add_css_class("suggested-action");
-    retry_net_btn.set_halign(gtk4::Align::Center);
-    offline_page.set_child(Some(&retry_net_btn));
-    main_stack.add_named(&offline_page, Some("offline"));
-
-    // Trang 3: Duyệt 6 nhóm ứng dụng
+    // Trang 2: Giao diện chính 1 trang cuộn (chuẩn `app-center.webp`)
     let browse_vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    browse_vbox.add_css_class("welcome-surface");
     let browse_scroll = gtk4::ScrolledWindow::builder()
         .hscrollbar_policy(gtk4::PolicyType::Never)
         .vexpand(true)
         .build();
     let browse_clamp = adw::Clamp::builder()
-        .maximum_size(660)
-        .margin_start(16)
-        .margin_end(16)
-        .margin_top(16)
-        .margin_bottom(24)
+        .maximum_size(960)
+        .margin_start(20)
+        .margin_end(20)
+        .margin_top(20)
+        .margin_bottom(28)
         .build();
-    let browse_inner = gtk4::Box::new(gtk4::Orientation::Vertical, 14);
+    let browse_inner = gtk4::Box::new(gtk4::Orientation::Vertical, 18);
 
-    // Khung tự động hiện khi chưa có Flatpak hoặc chưa kích hoạt kho Flathub
+    // Thẻ chào mừng
+    let hero = gtk4::Box::new(gtk4::Orientation::Horizontal, 18);
+    hero.add_css_class("hero-card");
+    hero.append(&build_caramos_logo_image(56));
+    let hero_texts = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+    hero_texts.set_hexpand(true);
+    hero_texts.append(&text_label("Chào mừng đến với CaramOS", &["hero-title"]));
+    hero_texts.append(&text_label(
+        "Đánh dấu các phần mềm bạn cần dùng hằng ngày rồi bấm nút Cài một lần ở dưới. \
+         CaramOS tự tải từ kho chính thức và chỉ hỏi mật khẩu quản trị đúng một lần.",
+        &["hero-subtitle", "dim-label"],
+    ));
+    let search_entry = gtk4::SearchEntry::new();
+    search_entry.set_placeholder_text(Some(
+        "Tìm nhanh ứng dụng (hỗ trợ cả tiếng Việt không dấu: coc coc, van phong, zalo, scratch...)",
+    ));
+    search_entry.set_margin_top(6);
+    hero_texts.append(&search_entry);
+    hero.append(&hero_texts);
+    browse_inner.append(&hero);
+
+    // Cảnh báo ngoại tuyến (vẫn cho phép xem danh mục & gỡ ứng dụng đã cài)
+    let offline_banner = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+    offline_banner.add_css_class("hw-card");
+    offline_banner.add_css_class("hero-card-warning");
+    offline_banner.set_visible(false);
+    offline_banner.append(&gtk4::Image::from_icon_name("network-offline-symbolic"));
+    offline_banner.append(&text_label(
+        "Máy chưa kết nối Internet. Hãy kết nối Wi-Fi hoặc dây mạng trước khi bấm Cài ứng dụng.",
+        &["secondary"],
+    ));
+    browse_inner.append(&offline_banner);
+
+    // Khung tự động hiện khi chưa có Flatpak hoặc chưa bật Flathub
     let flatpak_banner = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
-    flatpak_banner.add_css_class("card");
-    flatpak_banner.add_css_class("summary-card");
+    flatpak_banner.add_css_class("hw-card");
     flatpak_banner.set_visible(false);
     let fp_text_vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
     fp_text_vbox.set_hexpand(true);
-    let fp_title_lbl = gtk4::Label::new(Some("Chưa cấu hình Flatpak / Flathub"));
-    fp_title_lbl.set_xalign(0.0);
-    fp_title_lbl.add_css_class("row-title");
-    let fp_desc_lbl = gtk4::Label::new(Some(
-        "Các ứng dụng như ONLYOFFICE, Chrome, OBS, Scratch 3 cần Flatpak và kho Flathub để cài đặt.",
-    ));
-    fp_desc_lbl.set_xalign(0.0);
-    fp_desc_lbl.set_wrap(true);
-    fp_desc_lbl.add_css_class("dim-label");
-    fp_desc_lbl.add_css_class("secondary");
+    let fp_title_lbl = text_label("Chưa kích hoạt kho ứng dụng Flathub", &["row-title"]);
+    let fp_desc_lbl = text_label(
+        "CaramOS sẽ tự động bật Flathub ngay khi bạn bấm Cài ứng dụng, hoặc bạn có thể bật trước tại đây.",
+        &["dim-label", "secondary"],
+    );
     fp_text_vbox.append(&fp_title_lbl);
     fp_text_vbox.append(&fp_desc_lbl);
-    let fp_setup_btn = gtk4::Button::with_label("Cài Flatpak & Flathub ngay");
-    fp_setup_btn.add_css_class("suggested-action");
+    let fp_setup_btn = gtk4::Button::with_label("Bật Flathub ngay");
+    fp_setup_btn.add_css_class("pill-outline");
     fp_setup_btn.set_valign(gtk4::Align::Center);
     flatpak_banner.append(&fp_text_vbox);
     flatpak_banner.append(&fp_setup_btn);
     browse_inner.append(&flatpak_banner);
 
-    let search_entry = gtk4::SearchEntry::new();
-    search_entry.set_placeholder_text(Some("Tìm ứng dụng theo tên hoặc công dụng..."));
-    browse_inner.append(&search_entry);
+    // Vùng chứa toàn bộ 6 nhóm ứng dụng trên 1 trang
+    let sections_box = gtk4::Box::new(gtk4::Orientation::Vertical, 22);
+    browse_inner.append(&sections_box);
 
-    let cat_flow = gtk4::FlowBox::new();
-    cat_flow.set_selection_mode(gtk4::SelectionMode::None);
-    cat_flow.set_row_spacing(6);
-    cat_flow.set_column_spacing(6);
-    browse_inner.append(&cat_flow);
-
-    let page_title_lbl = gtk4::Label::new(None);
-    page_title_lbl.set_xalign(0.0);
-    page_title_lbl.add_css_class("page-title");
-    browse_inner.append(&page_title_lbl);
-
-    let page_sub_lbl = gtk4::Label::new(None);
-    page_sub_lbl.set_xalign(0.0);
-    page_sub_lbl.set_wrap(true);
-    page_sub_lbl.add_css_class("dim-label");
-    browse_inner.append(&page_sub_lbl);
-
-    let app_listbox = gtk4::ListBox::new();
-    app_listbox.set_selection_mode(gtk4::SelectionMode::None);
-    app_listbox.add_css_class("boxed-list");
-    browse_inner.append(&app_listbox);
-
+    // Thanh mở kho ứng dụng web VNLF
     let more_btn = gtk4::Button::new();
     more_btn.add_css_class("flat");
     more_btn.add_css_class("more-apps-bar");
     let more_hbox = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
-    let more_lbl = gtk4::Label::new(Some(
-        "Tìm thêm ứng dụng khác trên apps.vietnamlinuxfamily.net",
-    ));
-    more_lbl.set_xalign(0.0);
+    let more_lbl = text_label(
+        "Cần ứng dụng khác? Duyệt thêm hàng nghìn phần mềm Linux trên apps.vietnamlinuxfamily.net",
+        &["row-title", "secondary"],
+    );
     more_lbl.set_hexpand(true);
-    more_lbl.set_wrap(true);
     more_hbox.append(&more_lbl);
     more_hbox.append(&gtk4::Image::from_icon_name("adw-external-link-symbolic"));
     more_btn.set_child(Some(&more_hbox));
@@ -392,49 +713,39 @@ fn build_main_window(app: &adw::Application, link_rx: async_channel::Receiver<St
     browse_scroll.set_child(Some(&browse_clamp));
     browse_vbox.append(&browse_scroll);
 
+    // Thanh cài đặt cố định ở đáy
     let footer_bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
-    footer_bar.add_css_class("wizard-bar");
-    let prev_btn = gtk4::Button::with_label("Quay lại");
-    let summary_lbl = gtk4::Label::new(Some("Chưa chọn ứng dụng nào"));
+    footer_bar.add_css_class("install-bar");
+    let summary_lbl = text_label("Chưa chọn ứng dụng nào", &["bar-total"]);
     summary_lbl.set_hexpand(true);
-    summary_lbl.set_xalign(0.0);
-    summary_lbl.add_css_class("secondary");
-    let next_btn = gtk4::Button::with_label("Nhóm tiếp");
-    let install_btn = gtk4::Button::with_label("Cài đặt ngay");
+    let footer_later_btn = gtk4::Button::with_label("Để sau");
+    footer_later_btn.add_css_class("pill-outline");
+    let install_btn = gtk4::Button::with_label("Cài ứng dụng");
+    install_btn.add_css_class("pill");
     install_btn.add_css_class("suggested-action");
-
-    footer_bar.append(&prev_btn);
     footer_bar.append(&summary_lbl);
-    footer_bar.append(&next_btn);
+    footer_bar.append(&footer_later_btn);
     footer_bar.append(&install_btn);
     browse_vbox.append(&footer_bar);
     main_stack.add_named(&browse_vbox, Some("browse"));
 
-    // Trang 4: Tiến trình
+    // Trang 3: Tiến trình cài đặt / gỡ
     let prog_clamp = adw::Clamp::builder()
-        .maximum_size(640)
-        .margin_start(16)
-        .margin_end(16)
-        .margin_top(28)
+        .maximum_size(680)
+        .margin_start(20)
+        .margin_end(20)
+        .margin_top(32)
         .margin_bottom(24)
         .build();
     let prog_vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 14);
-    let prog_title = gtk4::Label::new(Some("Đang thực hiện cài đặt"));
-    prog_title.set_xalign(0.0);
-    prog_title.add_css_class("page-title");
-    let prog_status = gtk4::Label::new(Some("Đang chuẩn bị..."));
-    prog_status.set_xalign(0.0);
-    prog_status.set_wrap(true);
+    let prog_title = text_label("Đang cài đặt ứng dụng", &["page-title"]);
+    let prog_status = text_label("Đang chuẩn bị...", &[]);
     let prog_bar = gtk4::ProgressBar::new();
     prog_bar.set_show_text(true);
-    let bg_hint = gtk4::Label::new(Some(
-        "Bạn có thể đóng cửa sổ này; cài đặt sẽ tiếp tục chạy nền và gửi thông báo khi xong.",
-    ));
-    bg_hint.set_xalign(0.0);
-    bg_hint.set_wrap(true);
-    bg_hint.add_css_class("dim-label");
-    bg_hint.add_css_class("secondary");
-
+    let bg_hint = text_label(
+        "Bạn có thể đóng cửa sổ này để làm việc khác; CaramOS vẫn tiếp tục cài ở nền và báo khi xong.",
+        &["dim-label", "secondary"],
+    );
     let log_buffer = gtk4::TextBuffer::new(None);
     let log_view = gtk4::TextView::with_buffer(&log_buffer);
     log_view.set_editable(false);
@@ -446,7 +757,6 @@ fn build_main_window(app: &adw::Application, link_rx: async_channel::Receiver<St
         .build();
     let log_expander = gtk4::Expander::new(Some("Xem chi tiết nhật ký"));
     log_expander.set_child(Some(&log_scroll));
-
     prog_vbox.append(&prog_title);
     prog_vbox.append(&prog_status);
     prog_vbox.append(&prog_bar);
@@ -455,69 +765,59 @@ fn build_main_window(app: &adw::Application, link_rx: async_channel::Receiver<St
     prog_clamp.set_child(Some(&prog_vbox));
     main_stack.add_named(&prog_clamp, Some("progress"));
 
-    // Trang 5: Hoàn tất
+    // Trang 4: Hoàn tất
     let done_page = adw::StatusPage::builder()
         .icon_name("emblem-ok-symbolic")
         .title("Hoàn tất")
         .build();
     let done_actions = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
     done_actions.set_halign(gtk4::Align::Center);
-    let back_to_list_btn = gtk4::Button::with_label("Quay lại danh sách");
+    let done_help_btn = gtk4::Button::with_label("Nhờ giúp đỡ");
+    done_help_btn.add_css_class("pill-outline");
+    done_help_btn.set_visible(false);
+    let back_to_list_btn = gtk4::Button::with_label("Quay lại App Center");
+    back_to_list_btn.add_css_class("pill-outline");
     let close_done_btn = gtk4::Button::with_label("Đóng");
+    close_done_btn.add_css_class("pill");
     close_done_btn.add_css_class("suggested-action");
+    done_actions.append(&done_help_btn);
     done_actions.append(&back_to_list_btn);
     done_actions.append(&close_done_btn);
     done_page.set_child(Some(&done_actions));
     main_stack.add_named(&done_page, Some("done"));
 
-    // Trang 6: Liên kết sâu `caramos-app://install/<Flathub-id>`
+    // Trang 5: Xác nhận liên kết sâu `caramos-app://install/<Flathub-id>`
     let link_clamp = adw::Clamp::builder()
-        .maximum_size(600)
-        .margin_start(16)
-        .margin_end(16)
-        .margin_top(28)
+        .maximum_size(620)
+        .margin_start(20)
+        .margin_end(20)
+        .margin_top(32)
         .margin_bottom(24)
         .build();
-    let link_vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 14);
-    let link_title = gtk4::Label::new(Some("Đang tra cứu ứng dụng trên Flathub..."));
-    link_title.set_xalign(0.0);
-    link_title.add_css_class("page-title");
-    let link_desc = gtk4::Label::new(None);
-    link_desc.set_xalign(0.0);
-    link_desc.set_wrap(true);
-    let link_meta = gtk4::Label::new(None);
-    link_meta.set_xalign(0.0);
-    link_meta.set_wrap(true);
-    link_meta.add_css_class("dim-label");
-    link_meta.add_css_class("secondary");
+    let link_card = gtk4::Box::new(gtk4::Orientation::Vertical, 14);
+    link_card.add_css_class("hero-card");
+    let link_title = text_label("Đang tra cứu ứng dụng trên Flathub...", &["page-title"]);
+    let link_desc = text_label("", &[]);
+    let link_meta = text_label("", &["dim-label", "secondary"]);
     let link_btn_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
-    let link_back_btn = gtk4::Button::with_label("Quay lại danh sách");
+    let link_back_btn = gtk4::Button::with_label("Quay lại App Center");
+    link_back_btn.add_css_class("pill-outline");
     let link_install_btn = gtk4::Button::with_label("Cài đặt từ Flathub");
+    link_install_btn.add_css_class("pill");
     link_install_btn.add_css_class("suggested-action");
     link_install_btn.set_sensitive(false);
     link_btn_box.append(&link_back_btn);
     link_btn_box.append(&link_install_btn);
-    link_vbox.append(&link_title);
-    link_vbox.append(&link_desc);
-    link_vbox.append(&link_meta);
-    link_vbox.append(&link_btn_box);
-    link_clamp.set_child(Some(&link_vbox));
+    link_card.append(&link_title);
+    link_card.append(&link_desc);
+    link_card.append(&link_meta);
+    link_card.append(&link_btn_box);
+    link_clamp.set_child(Some(&link_card));
     main_stack.add_named(&link_clamp, Some("link-confirm"));
 
     root_vbox.append(&main_stack);
     toast_overlay.set_child(Some(&root_vbox));
     window.set_content(Some(&toast_overlay));
-
-    let cat_buttons: Rc<Vec<gtk4::ToggleButton>> = Rc::new(
-        AppCategory::ALL
-            .iter()
-            .map(|cat| {
-                let btn = gtk4::ToggleButton::with_label(cat.title());
-                cat_flow.insert(&btn, -1);
-                btn
-            })
-            .collect(),
-    );
 
     let pending_link_flathub_id: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
 
@@ -532,21 +832,49 @@ fn build_main_window(app: &adw::Application, link_rx: async_channel::Receiver<St
             FlatpakStatus::MissingBinary => {
                 title_lbl.set_text("Chưa cài đặt Flatpak & kho Flathub");
                 desc_lbl.set_text(
-                    "Các ứng dụng như ONLYOFFICE, Chrome, OBS, Scratch 3 cần Flatpak để cài đặt.",
+                    "Khi bạn cài ONLYOFFICE, WPS, Telegram hay Scratch 3, CaramOS sẽ tự động cài Flatpak cùng lúc.",
                 );
-                setup_btn.set_label("Cài Flatpak & Flathub ngay");
+                setup_btn.set_label("Cài Flatpak & Flathub trước");
                 banner.set_visible(true);
             }
             FlatpakStatus::MissingFlathubRemote => {
-                title_lbl.set_text("Chưa kích hoạt kho ứng dụng Flathub");
+                title_lbl.set_text("Kho ứng dụng Flathub sẽ được bật tự động");
                 desc_lbl.set_text(
-                        "Flatpak đã có sẵn trên máy — bấm nút bên cạnh để thêm kho Flathub (không cần mật khẩu).",
-                    );
-                setup_btn.set_label("Kích hoạt Flathub ngay");
+                    "Flatpak đã có sẵn — bạn có thể bấm nút bên cạnh để bật kho Flathub ngay (không cần mật khẩu).",
+                );
+                setup_btn.set_label("Bật Flathub ngay");
                 banner.set_visible(true);
             }
         }
     });
+
+    let refresh_footer = Rc::new({
+        let state = Rc::clone(&state);
+        let summary_lbl = summary_lbl.clone();
+        let install_btn = install_btn.clone();
+        move || {
+            let st = state.borrow();
+            let selected = st.selected_entries();
+            let count = selected.len();
+            let total_mb: u32 = selected.iter().map(|e| e.size_mb).sum();
+            let online = gio::NetworkMonitor::default().is_network_available();
+            if count == 0 {
+                summary_lbl.set_text("Chưa chọn ứng dụng nào để cài thêm");
+                install_btn.set_label("Cài ứng dụng");
+                install_btn.set_sensitive(false);
+            } else {
+                summary_lbl.set_text(&format!(
+                    "{} ứng dụng · Khoảng {}",
+                    count,
+                    format_size_mb(total_mb)
+                ));
+                install_btn.set_label(&format!("Cài {} ứng dụng", count));
+                install_btn.set_sensitive(online);
+            }
+        }
+    });
+
+    let rebuild_slot: RebuildSlot = Rc::new(RefCell::new(None));
 
     let start_worker: WorkerLauncher = Rc::new({
         let app = app.clone();
@@ -557,6 +885,7 @@ fn build_main_window(app: &adw::Application, link_rx: async_channel::Receiver<St
         let prog_bar = prog_bar.clone();
         let log_buffer = log_buffer.clone();
         let done_page = done_page.clone();
+        let done_help_btn = done_help_btn.clone();
         let window = window.clone();
         let sync_banner = Rc::clone(&sync_flatpak_banner);
         move |headline: &str, job: WorkerJob| {
@@ -566,6 +895,7 @@ fn build_main_window(app: &adw::Application, link_rx: async_channel::Receiver<St
                     return;
                 }
                 st.is_busy = true;
+                st.last_worker_log.clear();
                 st.hold_guard = Some(app.hold());
             }
             prog_title.set_text(headline);
@@ -585,6 +915,7 @@ fn build_main_window(app: &adw::Application, link_rx: async_channel::Receiver<St
             let prog_bar_done = prog_bar.clone();
             let log_buffer_done = log_buffer.clone();
             let done_page_done = done_page.clone();
+            let done_help_done = done_help_btn.clone();
             let window_done = window.clone();
             let sync_banner_done = Rc::clone(&sync_banner);
 
@@ -601,8 +932,10 @@ fn build_main_window(app: &adw::Application, link_rx: async_channel::Receiver<St
                             prog_bar_done.set_fraction(clamped);
                             prog_bar_done
                                 .set_text(Some(&format!("{}%", (clamped * 100.0).round() as u32)));
+                            let line = format!("{}\n", log_line);
                             let mut end = log_buffer_done.end_iter();
-                            log_buffer_done.insert(&mut end, &format!("{}\n", log_line));
+                            log_buffer_done.insert(&mut end, &line);
+                            state_done.borrow_mut().last_worker_log.push_str(&line);
                         }
                         WorkerEvent::Finished {
                             succeeded,
@@ -610,22 +943,19 @@ fn build_main_window(app: &adw::Application, link_rx: async_channel::Receiver<St
                             installed_after,
                             flatpak_status_after,
                         } => {
-                            {
-                                let st = &mut *state_done.borrow_mut();
-                                st.is_busy = false;
-                                st.hold_guard = None;
-                                st.installed_ids = installed_after;
-                                st.flatpak_status = flatpak_status_after;
-                                let installed_ref = &st.installed_ids;
-                                st.selected_ids.retain(|id| !installed_ref.contains(id));
-                            }
-                            sync_banner_done();
-
-                            let (icon, title, desc) = if failed.is_empty() {
+                            let has_failures = !failed.is_empty();
+                            let (icon, title, desc) = if !has_failures {
                                 (
                                     "emblem-ok-symbolic",
-                                    "Hoàn tất thành công".to_string(),
-                                    format!("Đã xử lý: {}", succeeded.join(", ")),
+                                    "Đã cài đặt xong".to_string(),
+                                    if succeeded.is_empty() {
+                                        "Hoàn tất thao tác.".to_string()
+                                    } else {
+                                        format!(
+                                            "Sẵn sàng mở trong Trình đơn CaramOS: {}",
+                                            succeeded.join(", ")
+                                        )
+                                    },
                                 )
                             } else {
                                 let err_lines: Vec<String> = failed
@@ -634,11 +964,26 @@ fn build_main_window(app: &adw::Application, link_rx: async_channel::Receiver<St
                                     .collect();
                                 (
                                     "dialog-warning-symbolic",
-                                    "Hoàn tất với một số lỗi".to_string(),
+                                    "Chưa hoàn tất một số mục".to_string(),
                                     err_lines.join("\n"),
                                 )
                             };
 
+                            {
+                                let st = &mut *state_done.borrow_mut();
+                                st.is_busy = false;
+                                st.hold_guard = None;
+                                st.installed_ids = installed_after;
+                                st.flatpak_status = flatpak_status_after;
+                                let installed_ref = &st.installed_ids;
+                                st.selected_ids.retain(|id| !installed_ref.contains(id));
+                                if has_failures {
+                                    st.last_worker_log.push_str(&format!("\n{}\n", desc));
+                                }
+                            }
+                            sync_banner_done();
+
+                            done_help_done.set_visible(has_failures);
                             done_page_done.set_icon_name(Some(icon));
                             done_page_done.set_title(&title);
                             done_page_done.set_description(Some(&desc));
@@ -649,6 +994,7 @@ fn build_main_window(app: &adw::Application, link_rx: async_channel::Receiver<St
                                 notif.set_body(Some(&desc));
                                 app_done.send_notification(Some("caramos-app-center-done"), &notif);
                             }
+                            break;
                         }
                     }
                 }
@@ -656,7 +1002,320 @@ fn build_main_window(app: &adw::Application, link_rx: async_channel::Receiver<St
         }
     });
 
-    // Nút bấm cài Flatpak & kích hoạt Flathub 1 chạm ngay trên giao diện
+    let build_app_card = Rc::new({
+        let state = Rc::clone(&state);
+        let refresh_footer = Rc::clone(&refresh_footer);
+        let window = window.clone();
+        let start_worker = Rc::clone(&start_worker);
+        let rebuild_slot = Rc::clone(&rebuild_slot);
+        move |entry: &'static AppEntry,
+              is_installed: bool,
+              is_selected: bool,
+              radio_group: Option<&gtk4::CheckButton>|
+              -> (gtk4::Box, Option<gtk4::CheckButton>) {
+            let card = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+            card.add_css_class("app-card");
+            if is_selected && !is_installed {
+                card.add_css_class("app-card-selected");
+            }
+
+            // Hàng trên cùng: Icon + Tên + Nút thông tin + Gỡ / Hộp kiểm chọn
+            let top = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+            top.set_valign(gtk4::Align::Center);
+            top.append(&build_app_icon_widget(entry));
+
+            let title_lbl = text_label(entry.name, &["card-title"]);
+            title_lbl.set_hexpand(true);
+            top.append(&title_lbl);
+
+            let info_btn = gtk4::Button::from_icon_name("help-about-symbolic");
+            info_btn.add_css_class("flat");
+            info_btn.add_css_class("circular");
+            info_btn.set_tooltip_text(Some("Xem chi tiết giấy phép và trang chủ"));
+            let win_i = window.clone();
+            info_btn.connect_clicked(move |_| show_app_info_dialog(&win_i, entry));
+            top.append(&info_btn);
+
+            let mut created_check: Option<gtk4::CheckButton> = None;
+            if entry.is_preinstalled() {
+                top.append(&badge("Có sẵn", "badge-ok"));
+            } else if is_installed {
+                top.append(&badge("Đã cài", "badge-ok"));
+                let remove_btn = gtk4::Button::with_label("Gỡ");
+                remove_btn.add_css_class("flat");
+                remove_btn.add_css_class("destructive-action");
+                let win_u = window.clone();
+                let worker_u = Rc::clone(&start_worker);
+                remove_btn.connect_clicked(move |_| {
+                    show_confirm_uninstall_dialog(&win_u, entry, Rc::clone(&worker_u));
+                });
+                top.append(&remove_btn);
+            } else {
+                let check = gtk4::CheckButton::new();
+                if let Some(anchor) = radio_group {
+                    check.set_group(Some(anchor));
+                }
+                check.set_active(is_selected);
+
+                let state_c = Rc::clone(&state);
+                let refresh_c = Rc::clone(&refresh_footer);
+                let card_c = card.clone();
+                let rebuild_c = Rc::clone(&rebuild_slot);
+                let is_single =
+                    entry.category.selection_mode() == StepSelectionMode::SingleOptional;
+                let cat = entry.category;
+                let id_str = entry.id.to_string();
+
+                check.connect_toggled(move |btn| {
+                    let active = btn.is_active();
+                    if active {
+                        card_c.add_css_class("app-card-selected");
+                    } else {
+                        card_c.remove_css_class("app-card-selected");
+                    }
+                    {
+                        let mut st = state_c.borrow_mut();
+                        if active {
+                            if is_single {
+                                for other in
+                                    CARAMOS_APP_CATALOG.iter().filter(|o| o.category == cat)
+                                {
+                                    st.selected_ids.remove(other.id);
+                                }
+                            }
+                            st.selected_ids.insert(id_str.clone());
+                        } else {
+                            st.selected_ids.remove(&id_str);
+                        }
+                    }
+                    refresh_c();
+                    if is_single && active {
+                        if let Some(f) = rebuild_c.borrow().as_ref().map(Rc::clone) {
+                            glib::idle_add_local_once(move || f());
+                        }
+                    }
+                });
+                top.append(&check);
+                created_check = Some(check);
+            }
+            card.append(&top);
+
+            // Tóm tắt ngắn
+            card.append(&text_label(entry.summary, &["secondary", "dim-label"]));
+
+            // Ưu điểm (`✓`) & Lưu ý (`−`) hiển thị ngay trên thẻ như `app-center.webp`
+            let points = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+            points.set_vexpand(true);
+            for pro in entry.pros {
+                points.append(&bullet_line("✓", "pro-mark", pro, false));
+            }
+            for con in entry.cons {
+                points.append(&bullet_line("−", "con-mark", con, true));
+            }
+            card.append(&points);
+
+            // Nhãn nguồn & dung lượng dưới đáy thẻ
+            let badges = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+            badges.set_margin_top(4);
+            if entry.recommended {
+                badges.append(&badge("Đề xuất", "badge-rec"));
+            }
+            badges.append(&badge(entry.source.badge_label(), "badge-src"));
+            if !entry.is_preinstalled() {
+                badges.append(&badge(&format_size_mb(entry.size_mb), "badge-absent"));
+            }
+            card.append(&badges);
+
+            (card, created_check)
+        }
+    });
+
+    let rebuild_sections: Rc<dyn Fn()> = Rc::new({
+        let state = Rc::clone(&state);
+        let sections_box = sections_box.clone();
+        let build_card = Rc::clone(&build_app_card);
+        let refresh_footer = Rc::clone(&refresh_footer);
+        move || {
+            while let Some(child) = sections_box.first_child() {
+                sections_box.remove(&child);
+            }
+
+            let (query, installed_snap, selected_snap, expanded_snap) = {
+                let st = state.borrow();
+                (
+                    st.search_query.trim().to_string(),
+                    st.installed_ids.clone(),
+                    st.selected_ids.clone(),
+                    st.expanded_categories.clone(),
+                )
+            };
+            let searching = !query.is_empty();
+            let mut total_matches = 0usize;
+
+            for cat in AppCategory::ALL {
+                let entries: Vec<&'static AppEntry> = CARAMOS_APP_CATALOG
+                    .iter()
+                    .filter(|e| e.category == cat)
+                    .filter(|e| {
+                        !searching
+                            || matches_vietnamese_query(e.name, &query)
+                            || matches_vietnamese_query(e.summary, &query)
+                            || matches_vietnamese_query(cat.title(), &query)
+                    })
+                    .collect();
+
+                if entries.is_empty() {
+                    continue;
+                }
+                total_matches += entries.len();
+
+                let sec_vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+
+                // Tiêu đề nhóm đánh số 1..6 + nhãn gợi ý (`Chọn một` / `Chọn tùy ý`)
+                let hdr_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+                let num = gtk4::Label::new(Some(&cat.number().to_string()));
+                num.add_css_class("section-number");
+                num.set_valign(gtk4::Align::Center);
+                let title = text_label(cat.title(), &["section-title"]);
+                let hint = gtk4::Label::new(Some(cat.hint_badge()));
+                hint.add_css_class("section-hint");
+                hint.set_valign(gtk4::Align::Center);
+                hdr_row.append(&num);
+                hdr_row.append(&title);
+                hdr_row.append(&hint);
+                sec_vbox.append(&hdr_row);
+
+                sec_vbox.append(&text_label(cat.subtitle(), &["dim-label", "secondary"]));
+
+                let use_radio =
+                    !searching && cat.selection_mode() == StepSelectionMode::SingleOptional;
+                let mut radio_anchor: Option<gtk4::CheckButton> = None;
+
+                let (primary, extra): (Vec<&'static AppEntry>, Vec<&'static AppEntry>) =
+                    if searching {
+                        (entries, Vec::new())
+                    } else {
+                        entries.into_iter().partition(|e| e.featured)
+                    };
+
+                let primary_flow = build_three_col_flow();
+                for entry in primary {
+                    let is_inst = installed_snap.contains(entry.id) || entry.is_preinstalled();
+                    let is_sel = selected_snap.contains(entry.id);
+                    let group = if use_radio {
+                        radio_anchor.as_ref()
+                    } else {
+                        None
+                    };
+                    let (card, chk) = build_card(entry, is_inst, is_sel, group);
+                    if use_radio && radio_anchor.is_none() {
+                        radio_anchor = chk;
+                    }
+                    primary_flow.insert(&card, -1);
+                }
+                sec_vbox.append(&primary_flow);
+
+                // Tùy chọn "Chưa cần, tôi sẽ chọn sau" cho mục Văn phòng (Chọn một)
+                if use_radio {
+                    let any_office_installed = CARAMOS_APP_CATALOG
+                        .iter()
+                        .any(|e| e.category == cat && installed_snap.contains(e.id));
+                    if !any_office_installed {
+                        let any_office_selected = CARAMOS_APP_CATALOG
+                            .iter()
+                            .any(|e| e.category == cat && selected_snap.contains(e.id));
+                        let skip_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+                        skip_row.add_css_class("more-apps-bar");
+                        let none_radio = gtk4::CheckButton::new();
+                        if let Some(ref anchor) = radio_anchor {
+                            none_radio.set_group(Some(anchor));
+                        }
+                        none_radio.set_active(!any_office_selected);
+                        let state_n = Rc::clone(&state);
+                        let refresh_n = Rc::clone(&refresh_footer);
+                        none_radio.connect_toggled(move |btn| {
+                            if btn.is_active() {
+                                {
+                                    let mut st = state_n.borrow_mut();
+                                    for other in
+                                        CARAMOS_APP_CATALOG.iter().filter(|o| o.category == cat)
+                                    {
+                                        st.selected_ids.remove(other.id);
+                                    }
+                                }
+                                refresh_n();
+                            }
+                        });
+                        skip_row.append(&none_radio);
+                        skip_row.append(&text_label(
+                            "Chưa cần lúc này, tôi sẽ chọn bộ văn phòng sau",
+                            &["secondary", "dim-label"],
+                        ));
+                        sec_vbox.append(&skip_row);
+                    }
+                }
+
+                // Khối "Xem thêm ▸" cho các ứng dụng bổ sung trong nhóm
+                if !extra.is_empty() {
+                    let is_open = expanded_snap.contains(&cat);
+                    let extra_count = extra.len();
+                    let toggle_btn = gtk4::Button::with_label(&if is_open {
+                        format!("Thu gọn ({}) ▴", extra_count)
+                    } else {
+                        format!("Xem thêm {} ứng dụng khác ▸", extra_count)
+                    });
+                    toggle_btn.add_css_class("flat");
+                    toggle_btn.add_css_class("see-more");
+                    toggle_btn.set_halign(gtk4::Align::Start);
+
+                    let revealer = gtk4::Revealer::builder()
+                        .transition_type(gtk4::RevealerTransitionType::SlideDown)
+                        .reveal_child(is_open)
+                        .build();
+                    let extra_flow = build_three_col_flow();
+                    extra_flow.set_margin_top(6);
+                    for entry in extra {
+                        let is_inst = installed_snap.contains(entry.id) || entry.is_preinstalled();
+                        let is_sel = selected_snap.contains(entry.id);
+                        let (card, _) = build_card(entry, is_inst, is_sel, None);
+                        extra_flow.insert(&card, -1);
+                    }
+                    revealer.set_child(Some(&extra_flow));
+
+                    let rev_c = revealer.clone();
+                    let state_e = Rc::clone(&state);
+                    toggle_btn.connect_clicked(move |btn| {
+                        let next = !rev_c.reveals_child();
+                        rev_c.set_reveal_child(next);
+                        if next {
+                            state_e.borrow_mut().expanded_categories.insert(cat);
+                            btn.set_label(&format!("Thu gọn ({}) ▴", extra_count));
+                        } else {
+                            state_e.borrow_mut().expanded_categories.remove(&cat);
+                            btn.set_label(&format!("Xem thêm {} ứng dụng khác ▸", extra_count));
+                        }
+                    });
+
+                    sec_vbox.append(&toggle_btn);
+                    sec_vbox.append(&revealer);
+                }
+
+                sections_box.append(&sec_vbox);
+            }
+
+            if total_matches == 0 {
+                sections_box.append(&text_label(
+                    "Không tìm thấy ứng dụng phù hợp trong danh mục chọn sẵn. Bạn có thể bấm thanh dưới để tìm trên apps.vietnamlinuxfamily.net.",
+                    &["dim-label"],
+                ));
+            }
+
+            refresh_footer();
+        }
+    });
+    *rebuild_slot.borrow_mut() = Some(Rc::clone(&rebuild_sections));
+
+    // Nút bật Flatpak & Flathub 1 chạm
     {
         let state_fp = Rc::clone(&state);
         let worker_fp = Rc::clone(&start_worker);
@@ -711,276 +1370,17 @@ fn build_main_window(app: &adw::Application, link_rx: async_channel::Receiver<St
         });
     }
 
-    let refresh_footer = Rc::new({
-        let state = Rc::clone(&state);
-        let summary_lbl = summary_lbl.clone();
-        let install_btn = install_btn.clone();
-        let prev_btn = prev_btn.clone();
-        let next_btn = next_btn.clone();
-        move || {
-            let st = state.borrow();
-            let selected = st.selected_entries();
-            let count = selected.len();
-            let total_mb: u32 = selected.iter().map(|e| e.size_mb).sum();
-            if count == 0 {
-                summary_lbl.set_text("Chưa chọn ứng dụng nào để cài thêm");
-                install_btn.set_sensitive(false);
-            } else {
-                summary_lbl.set_text(&format!(
-                    "Đã chọn {} ứng dụng ({})",
-                    count,
-                    format_size_mb(total_mb)
-                ));
-                install_btn.set_sensitive(true);
-            }
-            prev_btn.set_sensitive(st.active_category_idx > 0 && st.search_query.is_empty());
-            next_btn.set_sensitive(
-                st.active_category_idx + 1 < AppCategory::ALL.len() && st.search_query.is_empty(),
-            );
-        }
-    });
-
-    let rebuild_rows = Rc::new({
-        let state = Rc::clone(&state);
-        let app_listbox = app_listbox.clone();
-        let page_title_lbl = page_title_lbl.clone();
-        let page_sub_lbl = page_sub_lbl.clone();
-        let cat_buttons = Rc::clone(&cat_buttons);
-        let refresh_footer = Rc::clone(&refresh_footer);
-        let window = window.clone();
-        let start_worker = Rc::clone(&start_worker);
-        move || {
-            while let Some(child) = app_listbox.first_child() {
-                app_listbox.remove(&child);
-            }
-
-            let (cat_idx, query, installed_snap, selected_snap) = {
-                let st = state.borrow();
-                (
-                    st.active_category_idx,
-                    st.search_query.trim().to_ascii_lowercase(),
-                    st.installed_ids.clone(),
-                    st.selected_ids.clone(),
-                )
-            };
-
-            for (idx, btn) in cat_buttons.iter().enumerate() {
-                btn.set_active(query.is_empty() && idx == cat_idx);
-            }
-
-            let active_cat = AppCategory::ALL
-                .get(cat_idx)
-                .copied()
-                .unwrap_or(AppCategory::Office);
-            let filtered: Vec<&'static AppEntry> = if query.is_empty() {
-                page_title_lbl.set_text(active_cat.title());
-                page_sub_lbl.set_text(active_cat.subtitle());
-                CARAMOS_APP_CATALOG
-                    .iter()
-                    .filter(|e| e.category == active_cat)
-                    .collect()
-            } else {
-                page_title_lbl.set_text("Kết quả tìm kiếm");
-                page_sub_lbl.set_text(&format!("Đang lọc theo từ khóa \"{}\"", query));
-                CARAMOS_APP_CATALOG
-                    .iter()
-                    .filter(|e| {
-                        e.name.to_ascii_lowercase().contains(&query)
-                            || e.summary.to_ascii_lowercase().contains(&query)
-                    })
-                    .collect()
-            };
-
-            let use_radio = query.is_empty()
-                && active_cat.selection_mode() == StepSelectionMode::SingleOptional;
-            let mut radio_anchor: Option<gtk4::CheckButton> = None;
-
-            for entry in filtered {
-                let is_installed = installed_snap.contains(entry.id) || entry.is_preinstalled();
-                let row_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
-                row_box.set_valign(gtk4::Align::Center);
-
-                if !is_installed {
-                    let check = gtk4::CheckButton::new();
-                    if use_radio {
-                        if let Some(ref anchor) = radio_anchor {
-                            check.set_group(Some(anchor));
-                        } else {
-                            radio_anchor = Some(check.clone());
-                        }
-                    }
-                    check.set_active(selected_snap.contains(entry.id));
-
-                    let state_c = Rc::clone(&state);
-                    let refresh_c = Rc::clone(&refresh_footer);
-                    let id_str = entry.id.to_string();
-                    check.connect_toggled(move |btn| {
-                        {
-                            let mut st = state_c.borrow_mut();
-                            if btn.is_active() {
-                                if use_radio {
-                                    for other in CARAMOS_APP_CATALOG
-                                        .iter()
-                                        .filter(|o| o.category == active_cat)
-                                    {
-                                        st.selected_ids.remove(other.id);
-                                    }
-                                }
-                                st.selected_ids.insert(id_str.clone());
-                            } else {
-                                st.selected_ids.remove(&id_str);
-                            }
-                        }
-                        refresh_c();
-                    });
-                    row_box.append(&check);
-                }
-
-                row_box.append(&build_app_icon_widget(entry));
-
-                let text_vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 3);
-                text_vbox.set_hexpand(true);
-                let title_suffix = if entry.is_preinstalled() {
-                    " — Có sẵn"
-                } else if is_installed {
-                    " — Đã cài"
-                } else if entry.recommended {
-                    " — Khuyên dùng"
-                } else {
-                    ""
-                };
-                let title_lbl = gtk4::Label::new(Some(&format!("{}{}", entry.name, title_suffix)));
-                title_lbl.set_xalign(0.0);
-                title_lbl.add_css_class("row-title");
-                let sub_lbl = gtk4::Label::new(Some(entry.summary));
-                sub_lbl.set_xalign(0.0);
-                sub_lbl.set_wrap(true);
-                sub_lbl.add_css_class("dim-label");
-                sub_lbl.add_css_class("secondary");
-                text_vbox.append(&title_lbl);
-                text_vbox.append(&sub_lbl);
-                row_box.append(&text_vbox);
-
-                if is_installed && !entry.is_preinstalled() {
-                    let remove_btn = gtk4::Button::with_label("Gỡ");
-                    remove_btn.add_css_class("flat");
-                    remove_btn.add_css_class("destructive-action");
-                    let win_u = window.clone();
-                    let worker_u = Rc::clone(&start_worker);
-                    remove_btn.connect_clicked(move |_| {
-                        show_confirm_uninstall_dialog(&win_u, entry, Rc::clone(&worker_u));
-                    });
-                    row_box.append(&remove_btn);
-                }
-
-                let info_btn = gtk4::Button::from_icon_name("help-about-symbolic");
-                info_btn.add_css_class("flat");
-                info_btn.add_css_class("circular");
-                info_btn.add_css_class("row-info");
-                info_btn.set_tooltip_text(Some("Xem ưu, nhược điểm và giấy phép"));
-                let win_i = window.clone();
-                info_btn.connect_clicked(move |_| show_app_info_dialog(&win_i, entry));
-                row_box.append(&info_btn);
-
-                let row = gtk4::ListBoxRow::new();
-                row.add_css_class("app-row");
-                row.set_child(Some(&row_box));
-                app_listbox.append(&row);
-            }
-
-            if use_radio {
-                let any_office_selected = CARAMOS_APP_CATALOG
-                    .iter()
-                    .any(|e| e.category == active_cat && selected_snap.contains(e.id));
-                let none_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
-                let none_radio = gtk4::CheckButton::new();
-                if let Some(ref anchor) = radio_anchor {
-                    none_radio.set_group(Some(anchor));
-                }
-                none_radio.set_active(!any_office_selected);
-                let state_n = Rc::clone(&state);
-                let refresh_n = Rc::clone(&refresh_footer);
-                none_radio.connect_toggled(move |btn| {
-                    if btn.is_active() {
-                        {
-                            let mut st = state_n.borrow_mut();
-                            for other in CARAMOS_APP_CATALOG
-                                .iter()
-                                .filter(|o| o.category == active_cat)
-                            {
-                                st.selected_ids.remove(other.id);
-                            }
-                        }
-                        refresh_n();
-                    }
-                });
-                let none_lbl = gtk4::Label::new(Some("Không cài lúc này"));
-                none_lbl.add_css_class("dim-label");
-                none_box.append(&none_radio);
-                none_box.append(&none_lbl);
-
-                let none_row = gtk4::ListBoxRow::new();
-                none_row.add_css_class("text-row");
-                none_row.set_child(Some(&none_box));
-                app_listbox.append(&none_row);
-            }
-
-            refresh_footer();
-        }
-    });
-
-    for (idx, btn) in cat_buttons.iter().enumerate() {
-        let state_c = Rc::clone(&state);
-        let rebuild_c = Rc::clone(&rebuild_rows);
-        let search_c = search_entry.clone();
-        btn.connect_clicked(move |_| {
-            if !search_c.text().is_empty() {
-                search_c.set_text("");
-            }
-            {
-                let mut st = state_c.borrow_mut();
-                if st.active_category_idx == idx && st.search_query.is_empty() {
-                    return;
-                }
-                st.active_category_idx = idx;
-                st.search_query.clear();
-            }
-            rebuild_c();
-        });
-    }
-
+    // Tìm kiếm tiếng Việt có dấu / không dấu
     {
         let state_s = Rc::clone(&state);
-        let rebuild_s = Rc::clone(&rebuild_rows);
+        let rebuild_s = Rc::clone(&rebuild_sections);
         search_entry.connect_search_changed(move |entry| {
             state_s.borrow_mut().search_query = entry.text().to_string();
             rebuild_s();
         });
     }
-    {
-        let state_p = Rc::clone(&state);
-        let rebuild_p = Rc::clone(&rebuild_rows);
-        prev_btn.connect_clicked(move |_| {
-            {
-                let mut st = state_p.borrow_mut();
-                st.active_category_idx = st.active_category_idx.saturating_sub(1);
-            }
-            rebuild_p();
-        });
-    }
-    {
-        let state_n = Rc::clone(&state);
-        let rebuild_n = Rc::clone(&rebuild_rows);
-        next_btn.connect_clicked(move |_| {
-            {
-                let mut st = state_n.borrow_mut();
-                if st.active_category_idx + 1 < AppCategory::ALL.len() {
-                    st.active_category_idx += 1;
-                }
-            }
-            rebuild_n();
-        });
-    }
+
+    // Nút Cài N ứng dụng
     {
         let state_i = Rc::clone(&state);
         let worker_i = Rc::clone(&start_worker);
@@ -995,21 +1395,42 @@ fn build_main_window(app: &adw::Application, link_rx: async_channel::Receiver<St
             );
         });
     }
+
+    // Các nút đóng / quay lại / nhờ giúp đỡ
+    {
+        let win_h = window.clone();
+        header_later_btn.connect_clicked(move |_| win_h.close());
+    }
+    {
+        let win_f = window.clone();
+        footer_later_btn.connect_clicked(move |_| win_f.close());
+    }
+    {
+        let win_d = window.clone();
+        close_done_btn.connect_clicked(move |_| win_d.close());
+    }
     {
         let main_stack_b = main_stack.clone();
-        let rebuild_b = Rc::clone(&rebuild_rows);
+        let rebuild_b = Rc::clone(&rebuild_sections);
         back_to_list_btn.connect_clicked(move |_| {
             rebuild_b();
             main_stack_b.set_visible_child_name("browse");
         });
     }
     {
-        let win_c = window.clone();
-        close_done_btn.connect_clicked(move |_| win_c.close());
+        let state_h = Rc::clone(&state);
+        done_help_btn.connect_clicked(move |_| {
+            let log_text = state_h.borrow().last_worker_log.clone();
+            launch_caramos_help_bug(
+                "App Center gặp lỗi khi cài hoặc gỡ ứng dụng.",
+                "app-center.log",
+                &log_text,
+            );
+        });
     }
     {
         let main_stack_lb = main_stack.clone();
-        let rebuild_lb = Rc::clone(&rebuild_rows);
+        let rebuild_lb = Rc::clone(&rebuild_sections);
         link_back_btn.connect_clicked(move |_| {
             rebuild_lb();
             main_stack_lb.set_visible_child_name("browse");
@@ -1081,30 +1502,14 @@ fn build_main_window(app: &adw::Application, link_rx: async_channel::Receiver<St
     }
 
     let net_mon = gio::NetworkMonitor::default();
-    let check_network_and_route = Rc::new({
-        let net_mon = net_mon.clone();
-        let main_stack = main_stack.clone();
-        let state = Rc::clone(&state);
-        move || {
-            if state.borrow().is_busy {
-                return;
-            }
-            if net_mon.is_network_available() {
-                if main_stack.visible_child_name().as_deref() == Some("offline") {
-                    main_stack.set_visible_child_name("browse");
-                }
-            } else {
-                main_stack.set_visible_child_name("offline");
-            }
-        }
-    });
     {
-        let route = Rc::clone(&check_network_and_route);
-        retry_net_btn.connect_clicked(move |_| route());
-    }
-    {
-        let route = Rc::clone(&check_network_and_route);
-        net_mon.connect_network_changed(move |_, _| route());
+        let offline_b = offline_banner.clone();
+        let refresh_n = Rc::clone(&refresh_footer);
+        offline_b.set_visible(!net_mon.is_network_available());
+        net_mon.connect_network_changed(move |mon, _| {
+            offline_b.set_visible(!mon.is_network_available());
+            refresh_n();
+        });
     }
 
     // Quét danh mục đã cài + kiểm tra Flatpak/Flathub trên luồng nền
@@ -1116,10 +1521,10 @@ fn build_main_window(app: &adw::Application, link_rx: async_channel::Receiver<St
             let _ = scan_tx.send_blocking((installed, fp_status));
         });
         let state_init = Rc::clone(&state);
-        let rebuild_init = Rc::clone(&rebuild_rows);
+        let rebuild_init = Rc::clone(&rebuild_sections);
         let sync_banner_init = Rc::clone(&sync_flatpak_banner);
         let stack_init = main_stack.clone();
-        let net_init = net_mon.clone();
+        let win_prompt = window.clone();
         glib::spawn_future_local(async move {
             if let Ok((installed, fp_status)) = scan_rx.recv().await {
                 state_init
@@ -1128,16 +1533,16 @@ fn build_main_window(app: &adw::Application, link_rx: async_channel::Receiver<St
                 sync_banner_init();
                 rebuild_init();
                 if stack_init.visible_child_name().as_deref() == Some("loading") {
-                    if net_init.is_network_available() {
-                        stack_init.set_visible_child_name("browse");
-                    } else {
-                        stack_init.set_visible_child_name("offline");
-                    }
+                    stack_init.set_visible_child_name("browse");
+                }
+                if let Some(prompt) = doc_prompt {
+                    show_open_document_dialog(&win_prompt, prompt);
                 }
             }
         });
     }
 
+    // Lắng nghe liên kết sâu `caramos-app://install/<Flathub-id>`
     {
         let stack_l = main_stack.clone();
         let title_l = link_title.clone();
@@ -1281,6 +1686,7 @@ fn build_app_icon_widget(entry: &AppEntry) -> gtk4::Image {
         "gcompris" => &["gcompris"],
         "tuxpaint" => &["tuxpaint"],
         "kolourpaint" => &["kolourpaint"],
+        "kturtle" => &["kturtle"],
         "klavaro" => &["klavaro"],
         "turbowarp" => &["turbowarp", "scratch"],
         "thonny" => &["thonny"],
@@ -1293,13 +1699,13 @@ fn build_app_icon_widget(entry: &AppEntry) -> gtk4::Image {
             let candidate = icon_dir.join(format!("{}.{}", stem, ext));
             if candidate.is_file() {
                 let img = gtk4::Image::from_file(&candidate);
-                img.set_pixel_size(40);
+                img.set_pixel_size(36);
                 return img;
             }
         }
     }
     let img = gtk4::Image::from_icon_name(entry.icon_name);
-    img.set_pixel_size(40);
+    img.set_pixel_size(36);
     img
 }
 
@@ -1356,7 +1762,6 @@ fn execute_batch_install(entries: Vec<&'static AppEntry>, tx: async_channel::Sen
         }
     }
 
-    // Nếu có chọn app Flatpak mà máy chưa cài `flatpak`, tự gộp cài `flatpak` trong cùng 1 lần pkexec
     if !flatpak_entries.is_empty() && detect_flatpak_status() == FlatpakStatus::MissingBinary {
         apt_targets.push("flatpak".to_string());
         apt_names.push("Flatpak".to_string());
@@ -1366,7 +1771,7 @@ fn execute_batch_install(entries: Vec<&'static AppEntry>, tx: async_channel::Sen
         let _ = tx.send_blocking(WorkerEvent::Progress {
             fraction: 0.5,
             headline: format!(
-                "Đang cài {} qua APT (chỉ hỏi mật khẩu 1 lần)...",
+                "Đang cài {} (chỉ hỏi mật khẩu quản trị một lần)...",
                 apt_names.join(", ")
             ),
             log_line: format!("pkexec apt-get install {}", apt_targets.join(" ")),
@@ -1394,7 +1799,7 @@ fn execute_batch_install(entries: Vec<&'static AppEntry>, tx: async_channel::Sen
         if let Err(e) = add_user_flathub_remote() {
             let _ = tx.send_blocking(WorkerEvent::Progress {
                 fraction: 0.54,
-                headline: "Cảnh báo khi thêm kho Flathub...".to_string(),
+                headline: "Đang kiểm tra kho ứng dụng Flathub...".to_string(),
                 log_line: e,
             });
         }
@@ -1429,7 +1834,7 @@ fn show_app_info_dialog(parent: &adw::ApplicationWindow, entry: &'static AppEntr
         .transient_for(parent)
         .modal(true)
         .title(entry.name)
-        .default_width(480)
+        .default_width(500)
         .build();
 
     let vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
@@ -1441,54 +1846,37 @@ fn show_app_info_dialog(parent: &adw::ApplicationWindow, entry: &'static AppEntr
     body.set_margin_top(16);
     body.set_margin_bottom(20);
 
-    let sum = gtk4::Label::new(Some(entry.summary));
-    sum.set_xalign(0.0);
-    sum.set_wrap(true);
-    body.append(&sum);
-
-    let pros_hdr = gtk4::Label::new(Some("Ưu điểm"));
-    pros_hdr.set_xalign(0.0);
-    pros_hdr.add_css_class("section-heading");
-    body.append(&pros_hdr);
+    body.append(&text_label(entry.summary, &[]));
+    body.append(&text_label("Ưu điểm", &["section-heading"]));
     for p in entry.pros {
-        let lbl = gtk4::Label::new(Some(&format!("• {}", p)));
-        lbl.set_xalign(0.0);
-        lbl.set_wrap(true);
-        lbl.add_css_class("details-text");
-        body.append(&lbl);
+        body.append(&bullet_line("✓", "pro-mark", p, false));
     }
 
     if !entry.cons.is_empty() {
-        let cons_hdr = gtk4::Label::new(Some("Lưu ý"));
-        cons_hdr.set_xalign(0.0);
-        cons_hdr.add_css_class("section-heading");
-        body.append(&cons_hdr);
+        body.append(&text_label("Lưu ý", &["section-heading"]));
         for c in entry.cons {
-            let lbl = gtk4::Label::new(Some(&format!("• {}", c)));
-            lbl.set_xalign(0.0);
-            lbl.set_wrap(true);
-            lbl.add_css_class("details-text");
-            body.append(&lbl);
+            body.append(&bullet_line("−", "con-mark", c, true));
         }
     }
 
-    let meta = gtk4::Label::new(Some(&format!(
-        "Giấy phép: {}\nDung lượng ước tính: {}",
-        entry.licence_note,
-        format_size_mb(entry.size_mb)
-    )));
-    meta.set_xalign(0.0);
-    meta.set_wrap(true);
-    meta.add_css_class("dim-label");
-    meta.add_css_class("secondary");
-    body.append(&meta);
+    body.append(&text_label(
+        &format!(
+            "Nguồn cài đặt: {}\nGiấy phép: {}\nDung lượng ước tính: {}",
+            entry.source.badge_label(),
+            entry.licence_note,
+            format_size_mb(entry.size_mb)
+        ),
+        &["dim-label", "secondary"],
+    ));
 
     let btn_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     btn_row.set_halign(gtk4::Align::End);
     let web_btn = gtk4::Button::with_label("Trang chủ");
+    web_btn.add_css_class("pill-outline");
     let url = entry.website;
     web_btn.connect_clicked(move |_| open_external_url(url));
     let close_btn = gtk4::Button::with_label("Đóng");
+    close_btn.add_css_class("pill");
     close_btn.add_css_class("suggested-action");
     let dlg_close = dialog.clone();
     close_btn.connect_clicked(move |_| dlg_close.close());
@@ -1506,41 +1894,24 @@ fn show_confirm_uninstall_dialog(
     entry: &'static AppEntry,
     start_worker: WorkerLauncher,
 ) {
-    let dialog = adw::Window::builder()
-        .transient_for(parent)
-        .modal(true)
-        .title(format!("Gỡ {}?", entry.name))
-        .default_width(420)
-        .build();
-
-    let vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-    vbox.append(&adw::HeaderBar::new());
-
-    let body = gtk4::Box::new(gtk4::Orientation::Vertical, 14);
-    body.set_margin_start(20);
-    body.set_margin_end(20);
-    body.set_margin_top(16);
-    body.set_margin_bottom(20);
-
-    let msg = gtk4::Label::new(Some(&format!(
-        "Ứng dụng {} sẽ được gỡ khỏi máy. Các tệp dữ liệu cá nhân của bạn không bị xóa.",
+    let body = format!(
+        "Ứng dụng {} sẽ được gỡ khỏi máy. Các tệp tài liệu và dữ liệu cá nhân của bạn vẫn được giữ nguyên.",
         entry.name
-    )));
-    msg.set_xalign(0.0);
-    msg.set_wrap(true);
-    body.append(&msg);
+    );
+    let dlg = adw::MessageDialog::new(
+        Some(parent),
+        Some(&format!("Gỡ {}?", entry.name)),
+        Some(&body),
+    );
+    dlg.add_response("cancel", "Hủy");
+    dlg.add_response("remove", "Gỡ cài đặt");
+    dlg.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
+    dlg.set_close_response("cancel");
 
-    let btn_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-    btn_row.set_halign(gtk4::Align::End);
-    let cancel_btn = gtk4::Button::with_label("Hủy");
-    let dlg_c = dialog.clone();
-    cancel_btn.connect_clicked(move |_| dlg_c.close());
-
-    let confirm_btn = gtk4::Button::with_label("Gỡ cài đặt");
-    confirm_btn.add_css_class("destructive-action");
-    let dlg_ok = dialog.clone();
-    confirm_btn.connect_clicked(move |_| {
-        dlg_ok.close();
+    dlg.connect_response(None, move |_, resp| {
+        if resp != "remove" {
+            return;
+        }
         start_worker(
             &format!("Đang gỡ {}", entry.name),
             Box::new(move |tx| {
@@ -1564,7 +1935,7 @@ fn show_confirm_uninstall_dialog(
                     }
                 };
                 let (ok, err) = match result {
-                    Ok(()) => (vec![format!("Đã gỡ {}", entry.name)], Vec::new()),
+                    Ok(()) => (vec![entry.name.to_string()], Vec::new()),
                     Err(e) => (Vec::new(), vec![(entry.name.to_string(), e.to_string())]),
                 };
                 let _ = tx.send_blocking(WorkerEvent::Finished {
@@ -1576,11 +1947,44 @@ fn show_confirm_uninstall_dialog(
             }),
         );
     });
+    dlg.present();
+}
 
-    btn_row.append(&cancel_btn);
-    btn_row.append(&confirm_btn);
-    body.append(&btn_row);
-    vbox.append(&body);
-    dialog.set_content(Some(&vbox));
-    dialog.present();
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn initial_scan_skips_default_office_when_any_office_installed() {
+        let mut st = AppState::new();
+        let mut installed = HashSet::new();
+        installed.insert("libreoffice".to_string());
+        st.apply_initial_scan(installed, FlatpakStatus::Ready);
+
+        assert!(!st.selected_ids.contains("onlyoffice"));
+        assert!(st.selected_ids.contains("google-chrome"));
+        assert!(st.selected_ids.contains("zalo-full"));
+    }
+
+    #[test]
+    fn classify_office_kind_distinguishes_sheets_slides_and_docs() {
+        assert_eq!(
+            classify_office_kind(&[
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".to_string()
+            ]),
+            "bảng tính (Excel / Calc)"
+        );
+        assert_eq!(
+            classify_office_kind(&[
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+                    .to_string()
+            ]),
+            "bài trình chiếu (PowerPoint / Impress)"
+        );
+        assert_eq!(
+            classify_office_kind(&["application/msword".to_string()]),
+            "văn bản (Word / Writer)"
+        );
+    }
 }

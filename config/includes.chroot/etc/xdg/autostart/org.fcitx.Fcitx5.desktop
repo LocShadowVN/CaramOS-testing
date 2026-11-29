@@ -1,12 +1,15 @@
 [Desktop Entry]
-Type=Application
 Name=Fcitx 5
-Name[vi]=Fcitx 5
-Comment=Start Fcitx 5 input method framework
-Comment[vi]=Khởi động bộ gõ Fcitx 5
-Exec=fcitx5 -d
-Icon=org.fcitx.Fcitx5
+GenericName=Input Method
+Comment=Start Input Method
+Exec=/usr/bin/fcitx5 -d --replace
+Icon=fcitx
 Terminal=false
+Type=Application
 Categories=System;Utility;
-X-GNOME-Autostart-enabled=true
-OnlyShowIn=X-Cinnamon;GNOME;MATE;XFCE;LXQt;KDE;
+StartupNotify=false
+X-GNOME-Autostart-Phase=Applications
+X-GNOME-AutoRestart=false
+X-GNOME-Autostart-Notify=false
+X-KDE-autostart-after=panel
+NoDisplay=true

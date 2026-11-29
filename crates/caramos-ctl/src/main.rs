@@ -14,6 +14,8 @@ mod caramos_assets;
 
 use clap::{Args, Parser, Subcommand};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::env;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -48,7 +50,7 @@ pub enum CaramCtlError {
 #[command(
     name = "caramos-ctl",
     version,
-    about = "CaramOS 0.1 Debian 13 ISO Builder & Pruner"
+    about = "CaramOS Debian 13 Hybrid ISO Orchestrator, Chroot RAII & Legacy Pruner"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -64,8 +66,12 @@ struct BuildConfig {
     #[arg(long, default_value = "http://deb.debian.org/debian")]
     mirror: String,
     #[arg(long)]
-    keyring: Option<PathBuf>,
+    version_str: Option<String>,
     #[arg(long)]
+    channel: Option<String>,
+    #[arg(long)]
+    keyring: Option<PathBuf>,
+    #[arg(long, default_value = "./build")]
     work_dir: PathBuf,
     #[arg(long)]
     includes_dir: Option<PathBuf>,
@@ -73,12 +79,65 @@ struct BuildConfig {
     extra_overlays: Vec<PathBuf>,
     #[arg(long = "stage-bin")]
     stage_bins: Vec<PathBuf>,
-    #[arg(long)]
+    #[arg(long, default_value = "config/packages.txt")]
     packages_file: PathBuf,
     #[arg(long)]
-    output_iso: PathBuf,
+    output_iso: Option<PathBuf>,
+    #[arg(long)]
+    release: bool,
     #[arg(long)]
     dry_run: bool,
+}
+
+impl BuildConfig {
+    fn effective_version(&self) -> String {
+        if let Some(ref v) = self.version_str {
+            let trimmed = v.trim().trim_start_matches(['v', 'V']);
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+        if let Ok(env_v) = env::var("CARAMOS_VERSION") {
+            let trimmed = env_v.trim().trim_start_matches(['v', 'V']);
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+        env!("CARGO_PKG_VERSION").to_string()
+    }
+
+    fn effective_channel(&self) -> String {
+        if let Some(ref ch) = self.channel {
+            let low = ch.trim().to_ascii_lowercase();
+            if matches!(low.as_str(), "stable" | "testing") {
+                return low;
+            }
+        }
+        if self.effective_version().contains('-') {
+            "testing".to_string()
+        } else {
+            "stable".to_string()
+        }
+    }
+
+    fn effective_includes_dir(&self) -> Option<PathBuf> {
+        if let Some(ref inc) = self.includes_dir {
+            return Some(inc.clone());
+        }
+        let default_inc = PathBuf::from("config/includes.chroot");
+        default_inc.is_dir().then_some(default_inc)
+    }
+
+    fn effective_output_iso(&self) -> PathBuf {
+        if let Some(ref out) = self.output_iso {
+            return out.clone();
+        }
+        let ver = self.effective_version();
+        self.work_dir.join(format!(
+            "CaramOS-{}-debian-{}-{}.iso",
+            ver, self.suite, self.arch
+        ))
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -90,7 +149,7 @@ enum Commands {
         #[arg(long)]
         execute: bool,
     },
-    /// Dựng ISO CaramOS 0.1 trên nền Debian 13 (Trixie) boot hybrid BIOS + UEFI
+    /// Dựng ISO CaramOS trên nền Debian 13 (Trixie) boot hybrid BIOS + UEFI
     Build(Box<BuildConfig>),
 }
 
@@ -98,7 +157,11 @@ pub fn atomic_write_file(dest: &Path, data: &[u8]) -> Result<(), CaramCtlError> 
     atomic_write_file_mode(dest, data, 0o644)
 }
 
-fn atomic_write_file_mode(dest: &Path, data: &[u8], mode: u32) -> Result<(), CaramCtlError> {
+pub(crate) fn atomic_write_file_mode(
+    dest: &Path,
+    data: &[u8],
+    mode: u32,
+) -> Result<(), CaramCtlError> {
     let parent = dest.parent().ok_or_else(|| {
         CaramCtlError::InvalidConfig(format!("Thiếu thư mục cha cho '{}'", dest.display()))
     })?;
@@ -106,6 +169,14 @@ fn atomic_write_file_mode(dest: &Path, data: &[u8], mode: u32) -> Result<(), Car
         context: format!("Tạo thư mục '{}'", parent.display()),
         source: e,
     })?;
+    // Nếu đích đang là symlink (ví dụ /etc/os-release), xóa symlink trước để persist không lỗi
+    if dest
+        .symlink_metadata()
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        let _ = fs::remove_file(dest);
+    }
     let mut tmp = NamedTempFile::new_in(parent).map_err(|e| CaramCtlError::Io {
         context: format!("Tạo tệp tạm trong '{}'", parent.display()),
         source: e,
@@ -177,6 +248,13 @@ pub fn copy_directory_tree_overlay(src: &Path, dst: &Path) -> Result<usize, Cara
                     source: e,
                 })?;
             }
+            if target
+                .symlink_metadata()
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false)
+            {
+                let _ = fs::remove_file(&target);
+            }
             fs::copy(entry.path(), &target).map_err(|e| CaramCtlError::Io {
                 context: format!(
                     "Chép '{}' -> '{}'",
@@ -230,12 +308,21 @@ const KNOWN_LEGACY_RELPATHS: &[&str] = &[
     "caramos_vietnam_banner.png",
     "packages/caramos-app-center",
     "packages/caram-os-demo",
-    "config/archives/linuxmint.key.binary",
-    "config/archives/linuxmint.key.chroot",
-    "config/archives/linuxmint.pref.chroot",
+    "config/archives",
+    "config/package-lists",
     "config/includes.chroot/etc/skel/.linuxmint",
+    "config/includes.chroot/etc/skel/Desktop/nemo.desktop",
+    "config/includes.chroot/etc/skel/.config/cinnamon/spices/sound@cinnamon.org",
     "config/includes.chroot/usr/share/applications/ubiquity.desktop",
+    "config/includes.chroot/usr/share/ubiquity-slideshow",
+    "config/includes.chroot/usr/share/themes/CaramOS-Light",
+    "config/includes.chroot/usr/share/pixmaps/mintubiquity.png",
+    "config/includes.chroot/usr/share/pixmaps/linuxmint-logo-ring-symbolic.png",
     "config/includes.chroot/etc/os-release",
+    "config/includes.chroot/etc/lsb-release",
+    "config/includes.chroot/etc/hostname",
+    "config/includes.chroot/etc/issue",
+    "config/includes.chroot/etc/issue.net",
 ];
 
 fn is_plymouth_bg_junk(name: &str) -> bool {
@@ -309,6 +396,94 @@ fn run_prune(repo_root: &Path, execute: bool) -> Result<(), CaramCtlError> {
     Ok(())
 }
 
+/// RAII Guard chặn tự khởi chạy daemon bên trong chroot khi cài đặt gói (`exit 101`).
+struct ChrootPolicyRcGuard {
+    path: PathBuf,
+    previous: Option<Vec<u8>>,
+}
+
+impl ChrootPolicyRcGuard {
+    fn activate(rootfs: &Path) -> Self {
+        let path = rootfs.join("usr/sbin/policy-rc.d");
+        let previous = fs::read(&path).ok();
+        let _ = atomic_write_file_mode(&path, b"#!/bin/sh\nexit 101\n", 0o755);
+        Self { path, previous }
+    }
+}
+
+impl Drop for ChrootPolicyRcGuard {
+    fn drop(&mut self) {
+        if let Some(ref prev) = self.previous {
+            let _ = atomic_write_file_mode(&self.path, prev, 0o755);
+        } else {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// RAII Guard gắn `/dev`, `/dev/pts`, `/proc`, `/sys` vào chroot và tự động gỡ theo thứ tự ngược.
+struct ChrootMountGuard {
+    mounted: Vec<PathBuf>,
+}
+
+impl ChrootMountGuard {
+    fn activate(rootfs: &Path) -> Self {
+        let mut mounted = Vec::new();
+        let specs: &[(&[&str], &str)] = &[
+            (&["--bind", "/dev"], "dev"),
+            (
+                &["-t", "devpts", "devpts", "-o", "gid=5,mode=620"],
+                "dev/pts",
+            ),
+            (&["-t", "proc", "proc"], "proc"),
+            (&["-t", "sysfs", "sysfs"], "sys"),
+        ];
+
+        for (mount_args, rel_target) in specs {
+            let target = rootfs.join(rel_target);
+            let _ = fs::create_dir_all(&target);
+            let target_str = target.to_string_lossy().to_string();
+            let mut cmd = Command::new("mount");
+            for &a in *mount_args {
+                cmd.arg(a);
+            }
+            cmd.arg(&target_str);
+            if cmd
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+            {
+                mounted.push(target);
+            }
+        }
+        Self { mounted }
+    }
+}
+
+impl Drop for ChrootMountGuard {
+    fn drop(&mut self) {
+        for target in self.mounted.iter().rev() {
+            let target_s = target.to_string_lossy();
+            let unmounted = Command::new("umount")
+                .arg(target_s.as_ref())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if !unmounted {
+                let _ = Command::new("umount")
+                    .args(["-lf", target_s.as_ref()])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+        }
+    }
+}
+
 struct ResolvConfGuard {
     target: PathBuf,
     backup: Option<Vec<u8>>,
@@ -329,6 +504,8 @@ impl Drop for ResolvConfGuard {
     fn drop(&mut self) {
         if let Some(ref prev) = self.backup {
             let _ = atomic_write_file(&self.target, prev);
+        } else {
+            let _ = fs::remove_file(&self.target);
         }
     }
 }
@@ -402,6 +579,43 @@ struct LotusRelease {
 struct LotusAsset {
     name: String,
     browser_download_url: String,
+    #[serde(default)]
+    digest: Option<String>,
+}
+
+fn sha256_bytes(data: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(data);
+    hex::encode(hasher.finalize())
+}
+
+fn write_file_sha256_sidecar(file_path: &Path) -> Result<(), CaramCtlError> {
+    let mut f = fs::File::open(file_path).map_err(|e| CaramCtlError::Io {
+        context: format!("Mở '{}' để băm SHA-256", file_path.display()),
+        source: e,
+    })?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 65_536];
+    loop {
+        let n = f.read(&mut buf).map_err(|e| CaramCtlError::Io {
+            context: format!("Đọc '{}'", file_path.display()),
+            source: e,
+        })?;
+        if n == 0 {
+            break;
+        }
+        if let Some(chunk) = buf.get(..n) {
+            hasher.update(chunk);
+        }
+    }
+    let digest = hex::encode(hasher.finalize());
+    let file_name = file_path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "CaramOS.iso".to_string());
+    let sidecar = PathBuf::from(format!("{}.sha256", file_path.display()));
+    let line = format!("{}  {}\n", digest, file_name);
+    atomic_write_file(&sidecar, line.as_bytes())
 }
 
 fn install_fcitx5_lotus_in_chroot<W: Write>(rootfs: &Path, suite: &str, writer: &mut W) -> bool {
@@ -518,32 +732,39 @@ fn install_fcitx5_lotus_in_chroot<W: Write>(rootfs: &Path, suite: &str, writer: 
                     .call()
                 {
                     let mut data = Vec::new();
-                    if dl.into_reader().read_to_end(&mut data).is_ok()
-                        && atomic_write_file(&tmp_deb, &data).is_ok()
-                    {
-                        let _ = Command::new("chroot")
-                            .args([rootfs_s.as_str(), "/usr/bin/apt-get", "update"])
-                            .env("DEBIAN_FRONTEND", "noninteractive")
-                            .stdout(Stdio::null())
-                            .stderr(Stdio::null())
-                            .status();
-                        let _ = Command::new("chroot")
-                            .args([
-                                rootfs_s.as_str(),
-                                "/usr/bin/apt-get",
-                                "install",
-                                "-y",
-                                "--no-install-recommends",
-                                "/tmp/fcitx5-lotus.deb",
-                            ])
-                            .env("DEBIAN_FRONTEND", "noninteractive")
-                            .stdout(Stdio::null())
-                            .stderr(Stdio::null())
-                            .status();
-                        let _ = fs::remove_file(&tmp_deb);
-                        if is_pkg_installed_in_chroot(rootfs, "fcitx5-lotus") {
-                            let _ = writeln!(writer, "  ✔ Đã cài Fcitx5 Lotus ({}).", asset.name);
-                            return true;
+                    if dl.into_reader().read_to_end(&mut data).is_ok() {
+                        let digest_ok = asset
+                            .digest
+                            .as_deref()
+                            .and_then(|d| d.trim().strip_prefix("sha256:"))
+                            .map(|exp| sha256_bytes(&data) == exp.to_ascii_lowercase())
+                            .unwrap_or(true);
+                        if digest_ok && atomic_write_file(&tmp_deb, &data).is_ok() {
+                            let _ = Command::new("chroot")
+                                .args([rootfs_s.as_str(), "/usr/bin/apt-get", "update"])
+                                .env("DEBIAN_FRONTEND", "noninteractive")
+                                .stdout(Stdio::null())
+                                .stderr(Stdio::null())
+                                .status();
+                            let _ = Command::new("chroot")
+                                .args([
+                                    rootfs_s.as_str(),
+                                    "/usr/bin/apt-get",
+                                    "install",
+                                    "-y",
+                                    "--no-install-recommends",
+                                    "/tmp/fcitx5-lotus.deb",
+                                ])
+                                .env("DEBIAN_FRONTEND", "noninteractive")
+                                .stdout(Stdio::null())
+                                .stderr(Stdio::null())
+                                .status();
+                            let _ = fs::remove_file(&tmp_deb);
+                            if is_pkg_installed_in_chroot(rootfs, "fcitx5-lotus") {
+                                let _ =
+                                    writeln!(writer, "  ✔ Đã cài Fcitx5 Lotus ({}).", asset.name);
+                                return true;
+                            }
                         }
                     }
                 }
@@ -565,15 +786,20 @@ fn install_local_captdriver_debs<W: Write>(rootfs: &Path, writer: &mut W) {
         return;
     }
     let rootfs_s = rootfs.to_string_lossy().to_string();
+    let cache_dir = rootfs.join("var/cache/caramos-debs");
+    let _ = fs::create_dir_all(&cache_dir);
+
     for entry in WalkDir::new(capt_dir)
-        .max_depth(2)
+        .max_depth(3)
         .into_iter()
         .filter_map(Result::ok)
     {
         if entry.file_type().is_file()
             && entry.path().extension().and_then(|e| e.to_str()) == Some("deb")
+            && !entry.file_name().to_string_lossy().contains("dbgsym")
         {
             if let Some(name) = entry.path().file_name() {
+                let _ = fs::copy(entry.path(), cache_dir.join(name));
                 let dst = rootfs.join("tmp").join(name);
                 if fs::copy(entry.path(), &dst).is_ok() {
                     let guest_deb = format!("/tmp/{}", name.to_string_lossy());
@@ -583,6 +809,7 @@ fn install_local_captdriver_debs<W: Write>(rootfs: &Path, writer: &mut W) {
                             "/usr/bin/apt-get",
                             "install",
                             "-y",
+                            "--no-install-recommends",
                             &guest_deb,
                         ])
                         .env("DEBIAN_FRONTEND", "noninteractive")
@@ -592,7 +819,7 @@ fn install_local_captdriver_debs<W: Write>(rootfs: &Path, writer: &mut W) {
                     let _ = fs::remove_file(&dst);
                     let _ = writeln!(
                         writer,
-                        "  ✔ Đã cài gói máy in Canon CAPT cục bộ ({}).",
+                        "  ✔ Đã cài sẵn driver máy in Canon CAPT mở ({}).",
                         name.to_string_lossy()
                     );
                 }
@@ -607,6 +834,7 @@ fn write_fcitx5_profile_and_config(
 ) -> Result<(), CaramCtlError> {
     let im_name = if lotus_installed { "lotus" } else { "bamboo" };
     let skel_fcitx = rootfs.join("etc/skel/.config/fcitx5");
+    // Bố cục bàn phím đứng trước Lotus để phiên đăng nhập mới gõ tiếng Việt ngay ("V" trên khay)
     let profile = format!(
         "[Groups/0]\nName=Default\nDefault Layout=us\nDefaultIM={im}\n\n\
          [Groups/0/Items/0]\nName=keyboard-us\nLayout=\n\n\
@@ -628,8 +856,8 @@ EnumerateSkipFirst=False
 
 [Behavior]
 ActiveByDefault=True
-ShareInputState=No
-PreeditEnabledByDefault=False
+ShareInputState=All
+PreeditEnabledByDefault=True
 ShowInputMethodInformation=True
 ShowInputMethodInformationWhenFocusIn=False
 CompactInputMethodInformation=True
@@ -637,7 +865,19 @@ ShowFirstInputMethodInformation=True
 DefaultPageSize=5
 "##;
     atomic_write_file(&skel_fcitx.join("config"), config.as_bytes())?;
-    let _ = fs::remove_file(skel_fcitx.join("conf/lotus.conf"));
+
+    // Bảo toàn cấu hình Lotus chuẩn CaramOS (Telex + phím ` dưới Esc mở menu chế độ)
+    let lotus_conf_path = skel_fcitx.join("conf/lotus.conf");
+    if !lotus_conf_path.is_file() {
+        let lotus_conf = r##"# CaramOS defaults for Lotus.
+InputMethod="Telex"
+Mode="Preedit"
+OutputCharset="Unicode"
+ModeMenuKey="grave"
+ShowModePreedit=True
+"##;
+        atomic_write_file(&lotus_conf_path, lotus_conf.as_bytes())?;
+    }
 
     let uinput_rule =
         "KERNEL==\"uinput\", MODE=\"0660\", GROUP=\"input\", OPTIONS+=\"static_node=uinput\"\n";
@@ -654,6 +894,7 @@ StartLimitIntervalSec=0
 [Service]
 Restart=on-failure
 RestartSec=2
+TimeoutStartSec=90
 "##;
     atomic_write_file(
         &rootfs
@@ -661,7 +902,14 @@ RestartSec=2
         lotus_dropin.as_bytes(),
     )?;
 
-    let autostart = r##"[Desktop Entry]
+    // Xóa bản sao autostart trùng lặp nếu đã có org.fcitx.Fcitx5.desktop chuẩn
+    if rootfs
+        .join("etc/xdg/autostart/org.fcitx.Fcitx5.desktop")
+        .is_file()
+    {
+        let _ = fs::remove_file(rootfs.join("etc/xdg/autostart/caramos-fcitx5.desktop"));
+    } else {
+        let autostart = r##"[Desktop Entry]
 Type=Application
 Name=Fcitx 5
 Exec=/usr/bin/fcitx5 -d --replace
@@ -669,10 +917,11 @@ X-GNOME-Autostart-enabled=true
 NoDisplay=true
 OnlyShowIn=X-Cinnamon;
 "##;
-    atomic_write_file(
-        &rootfs.join("etc/xdg/autostart/caramos-fcitx5.desktop"),
-        autostart.as_bytes(),
-    )?;
+        atomic_write_file(
+            &rootfs.join("etc/xdg/autostart/org.fcitx.Fcitx5.desktop"),
+            autostart.as_bytes(),
+        )?;
+    }
 
     if lotus_installed {
         let _ = run_chroot_if_present(rootfs, "/usr/bin/systemd-sysusers", &[], "systemd-sysusers");
@@ -692,7 +941,7 @@ OnlyShowIn=X-Cinnamon;
     Ok(())
 }
 
-fn render_caramos_fastfetch_logo() -> String {
+fn render_caramos_fastfetch_logo(version: &str) -> String {
     const W: usize = 30;
     const H: usize = 30;
     const GOLD: (u8, u8, u8) = (245, 166, 35);
@@ -737,12 +986,25 @@ fn render_caramos_fastfetch_logo() -> String {
         }
         out.push_str("\x1b[0m\n");
     }
-    out.push_str("\x1b[1;38;2;245;166;35m         CaramOS 0.1\x1b[0m\n");
+    out.push_str(&format!(
+        "\x1b[1;38;2;245;166;35m        CaramOS {}\x1b[0m\n",
+        version
+    ));
     out
 }
 
-fn configure_fastfetch_caramos_logo(rootfs: &Path) -> Result<(), CaramCtlError> {
-    let logo_ansi = render_caramos_fastfetch_logo();
+fn configure_fastfetch_caramos_logo(rootfs: &Path, version: &str) -> Result<(), CaramCtlError> {
+    let official_ansi = rootfs.join("usr/share/caramos/ascii-logo-color.ansi");
+    let logo_ansi = if let Ok(raw) = fs::read_to_string(&official_ansi) {
+        if raw.trim().is_empty() {
+            render_caramos_fastfetch_logo(version)
+        } else {
+            raw
+        }
+    } else {
+        render_caramos_fastfetch_logo(version)
+    };
+
     let fastfetch_cfg = r##"{
   "logo": {
     "type": "file-raw",
@@ -758,41 +1020,41 @@ fn configure_fastfetch_caramos_logo(rootfs: &Path) -> Result<(), CaramCtlError> 
         &rootfs.join("usr/share/fastfetch/logos/caramos.txt"),
         logo_ansi.as_bytes(),
     )?;
-    atomic_write_file(
-        &rootfs.join("etc/fastfetch/config.jsonc"),
-        fastfetch_cfg.as_bytes(),
-    )?;
-    atomic_write_file(
-        &rootfs.join("etc/xdg/fastfetch/config.jsonc"),
-        fastfetch_cfg.as_bytes(),
-    )?;
-    atomic_write_file(
-        &rootfs.join("etc/skel/.config/fastfetch/config.jsonc"),
-        fastfetch_cfg.as_bytes(),
-    )?;
+    for rel in [
+        "etc/fastfetch/config.jsonc",
+        "etc/xdg/fastfetch/config.jsonc",
+        "etc/skel/.config/fastfetch/config.jsonc",
+    ] {
+        atomic_write_file(&rootfs.join(rel), fastfetch_cfg.as_bytes())?;
+    }
+
+    // Tạo lệnh tương thích `neofetch` gọi thẳng `fastfetch` để người dùng quen lệnh cũ vẫn thấy logo khế vàng
+    let neofetch_shim = b"#!/bin/sh\nexec /usr/bin/fastfetch \"$@\"\n";
+    atomic_write_file_mode(&rootfs.join("usr/local/bin/neofetch"), neofetch_shim, 0o755)?;
     Ok(())
 }
 
-fn configure_calamares_post_install(rootfs: &Path) -> Result<(), CaramCtlError> {
-    let install_desktop = r##"[Desktop Entry]
-Type=Application
-Version=1.0
-Name=Cài đặt CaramOS 0.1
-Comment=Cài đặt CaramOS 0.1 (Debian 13) lên ổ cứng
-Exec=pkexec /usr/bin/calamares
-Icon=/usr/share/pixmaps/caramos-logo.png
-Terminal=false
-Categories=System;
-"##;
-    atomic_write_file_mode(
-        &rootfs.join("etc/skel/Desktop/install-caramos.desktop"),
-        install_desktop.as_bytes(),
-        0o755,
-    )?;
+fn configure_calamares_post_install(rootfs: &Path, version: &str) -> Result<(), CaramCtlError> {
+    let install_desktop = format!(
+        "[Desktop Entry]\nType=Application\nVersion=1.0\n\
+         Name=Cài đặt CaramOS {v}\n\
+         Comment=Cài đặt CaramOS {v} (Debian 13) lên ổ cứng\n\
+         Exec=pkexec /usr/bin/calamares\n\
+         Icon=caramos-logo\n\
+         Terminal=false\nCategories=System;\nStartupNotify=true\n",
+        v = version
+    );
+    for rel_dir in ["etc/skel/Desktop", "etc/skel/Màn hình nền"] {
+        atomic_write_file_mode(
+            &rootfs.join(rel_dir).join("install-caramos.desktop"),
+            install_desktop.as_bytes(),
+            0o755,
+        )?;
+    }
 
     let shellprocess = r##"---
 dontChroot: false
-timeout: 120
+timeout: 180
 script:
   - "-/usr/local/bin/caramos-ui post-install"
 "##;
@@ -860,9 +1122,11 @@ impl IsoBuildPipeline {
             source: e,
         })?;
 
+        let version = self.config.effective_version();
         let _ = writeln!(
             writer,
-            "▶ [STAGE 1] Bootstrap Debian {} ({}) với {} gói (dry_run={})",
+            "▶ [STAGE 1] Bootstrap CaramOS {} — Debian {} ({}) với {} gói (dry_run={})",
+            version,
             self.config.suite,
             self.config.arch,
             packages.len(),
@@ -899,14 +1163,22 @@ impl IsoBuildPipeline {
         &self,
         writer: &mut W,
     ) -> Result<(), CaramCtlError> {
+        let version = self.config.effective_version();
+        let channel = self.config.effective_channel();
         let _ = writeln!(
             writer,
-            "▶ [STAGE 2] Áp overlay, nhị phân Rust, Fcitx5 Lotus (Uinput) & tài nguyên CaramOS..."
+            "▶ [STAGE 2] Áp overlay, nhị phân Rust, Fcitx5 Lotus & tài nguyên CaramOS {} ({})...",
+            version, channel
         );
 
-        if let Some(ref inc) = self.config.includes_dir {
-            let count = copy_directory_tree_overlay(inc, &self.rootfs_dir)?;
-            let _ = writeln!(writer, "  ✔ Đã sao chép {} tệp từ includes_dir.", count);
+        if let Some(inc) = self.config.effective_includes_dir() {
+            let count = copy_directory_tree_overlay(&inc, &self.rootfs_dir)?;
+            let _ = writeln!(
+                writer,
+                "  ✔ Đã sao chép {} tệp từ '{}'.",
+                count,
+                inc.display()
+            );
         }
         for overlay in &self.config.extra_overlays {
             let count = copy_directory_tree_overlay(overlay, &self.rootfs_dir)?;
@@ -938,27 +1210,19 @@ impl IsoBuildPipeline {
             }
         }
 
-        let os_release = format!(
-            "PRETTY_NAME=\"CaramOS 0.1 (Debian 13 Trixie)\"\nNAME=\"CaramOS\"\nVERSION_ID=\"0.1\"\n\
-             VERSION=\"0.1 (Trixie)\"\nVERSION_CODENAME=\"{}\"\nID=caramos\nID_LIKE=debian\n\
-             HOME_URL=\"https://vietnamlinuxfamily.net/\"\n\
-             SUPPORT_URL=\"https://github.com/LocShadowVN/CaramOS-testing\"\n",
-            self.config.suite
-        );
-        atomic_write_file(
-            &self.rootfs_dir.join("etc/os-release"),
-            os_release.as_bytes(),
-        )?;
-
+        self.write_os_release_and_identity(&version, &channel)?;
         self.configure_vietnamese_caramos_defaults()?;
-        configure_fastfetch_caramos_logo(&self.rootfs_dir)?;
-        configure_calamares_post_install(&self.rootfs_dir)?;
+        configure_fastfetch_caramos_logo(&self.rootfs_dir, &version)?;
+        configure_calamares_post_install(&self.rootfs_dir, &version)?;
 
         let lotus_installed = if !self.config.dry_run {
+            let _mount_guard = ChrootMountGuard::activate(&self.rootfs_dir);
+            let _policy_guard = ChrootPolicyRcGuard::activate(&self.rootfs_dir);
             let _dns_guard = ResolvConfGuard::activate(&self.rootfs_dir);
+
             let ok = install_fcitx5_lotus_in_chroot(&self.rootfs_dir, &self.config.suite, writer);
             install_local_captdriver_debs(&self.rootfs_dir, writer);
-            caramos_assets::install_caramos_desktop_assets(&self.rootfs_dir, writer)?;
+            caramos_assets::install_caramos_desktop_assets(&self.rootfs_dir, &version, writer)?;
             let _ = run_chroot_if_present(
                 &self.rootfs_dir,
                 "/usr/bin/flatpak",
@@ -973,12 +1237,31 @@ impl IsoBuildPipeline {
             );
             run_chroot_if_present(&self.rootfs_dir, "/usr/bin/fc-cache", &["-f"], "fc-cache")?;
             run_chroot_if_present(&self.rootfs_dir, "/usr/sbin/locale-gen", &[], "locale-gen")?;
-            let _ = run_chroot_if_present(
-                &self.rootfs_dir,
-                "/usr/sbin/plymouth-set-default-theme",
-                &["-R", "caramos"],
-                "plymouth-set-default-theme",
-            );
+
+            // Cài đặt mặc định Plymouth CaramOS (two-step animation) và đóng vào initrd
+            let ply_default = self
+                .rootfs_dir
+                .join("usr/share/plymouth/themes/default.plymouth");
+            if self
+                .rootfs_dir
+                .join("usr/share/plymouth/themes/caramos/caramos.plymouth")
+                .is_file()
+            {
+                let _ = fs::remove_file(&ply_default);
+                #[cfg(unix)]
+                {
+                    let _ = symlink(
+                        "/usr/share/plymouth/themes/caramos/caramos.plymouth",
+                        &ply_default,
+                    );
+                }
+                let _ = run_chroot_if_present(
+                    &self.rootfs_dir,
+                    "/usr/sbin/plymouth-set-default-theme",
+                    &["-R", "caramos"],
+                    "plymouth-set-default-theme",
+                );
+            }
             ok
         } else {
             true
@@ -988,6 +1271,9 @@ impl IsoBuildPipeline {
         self.configure_cinnamon_caramos_desktop()?;
 
         if !self.config.dry_run {
+            let _mount_guard = ChrootMountGuard::activate(&self.rootfs_dir);
+            let _policy_guard = ChrootPolicyRcGuard::activate(&self.rootfs_dir);
+
             run_chroot_if_present(
                 &self.rootfs_dir,
                 "/usr/bin/dconf",
@@ -1008,16 +1294,116 @@ impl IsoBuildPipeline {
             )?;
             let _ = run_chroot_if_present(
                 &self.rootfs_dir,
+                "/usr/bin/gtk-update-icon-cache",
+                &["-f", "-t", "/usr/share/icons/hicolor"],
+                "gtk-update-icon-cache",
+            );
+            let _ = run_chroot_if_present(
+                &self.rootfs_dir,
                 "/usr/bin/systemctl",
-                &["enable", "lightdm", "NetworkManager", "earlyoom"],
+                &[
+                    "enable",
+                    "lightdm",
+                    "NetworkManager",
+                    "earlyoom",
+                    "power-profiles-daemon",
+                    "cups",
+                    "avahi-daemon",
+                    "bluetooth",
+                    "caramos-lotus-users.service",
+                    "caramos-apt-refresh.timer",
+                ],
                 "systemctl enable",
             );
         }
         Ok(())
     }
 
+    fn write_os_release_and_identity(
+        &self,
+        version: &str,
+        channel: &str,
+    ) -> Result<(), CaramCtlError> {
+        let os_release = format!(
+            "PRETTY_NAME=\"CaramOS {v} (Debian 13 Trixie)\"\n\
+             NAME=\"CaramOS\"\n\
+             VERSION_ID=\"{v}\"\n\
+             VERSION=\"{v} (Trixie)\"\n\
+             VERSION_CODENAME={s}\n\
+             ID=caramos\n\
+             ID_LIKE=debian\n\
+             HOME_URL=\"https://caramos.vietnamlinuxfamily.net/\"\n\
+             SUPPORT_URL=\"https://vietnamlinuxfamily.net/\"\n\
+             BUG_REPORT_URL=\"https://github.com/LocShadowVN/CaramOS-testing/issues\"\n",
+            v = version,
+            s = self.config.suite
+        );
+        // Chuẩn Debian 13: ghi tệp thật tại /usr/lib/os-release và trỏ symlink /etc/os-release -> ../usr/lib/os-release
+        atomic_write_file(
+            &self.rootfs_dir.join("usr/lib/os-release"),
+            os_release.as_bytes(),
+        )?;
+        let etc_os = self.rootfs_dir.join("etc/os-release");
+        let _ = fs::remove_file(&etc_os);
+        #[cfg(unix)]
+        {
+            if let Some(parent) = etc_os.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            symlink("../usr/lib/os-release", &etc_os).map_err(|e| CaramCtlError::Io {
+                context: "Tạo symlink /etc/os-release".to_string(),
+                source: e,
+            })?;
+        }
+        #[cfg(not(unix))]
+        atomic_write_file(&etc_os, os_release.as_bytes())?;
+
+        let lsb = format!(
+            "DISTRIB_ID=CaramOS\nDISTRIB_RELEASE={v}\nDISTRIB_CODENAME={s}\n\
+             DISTRIB_DESCRIPTION=\"CaramOS {v} Cinnamon (Debian 13)\"\n",
+            v = version,
+            s = self.config.suite
+        );
+        atomic_write_file(&self.rootfs_dir.join("etc/lsb-release"), lsb.as_bytes())?;
+        atomic_write_file(
+            &self.rootfs_dir.join("etc/issue"),
+            format!("CaramOS {} \\n \\l\n\n", version).as_bytes(),
+        )?;
+        atomic_write_file(
+            &self.rootfs_dir.join("etc/issue.net"),
+            format!("CaramOS {}\n", version).as_bytes(),
+        )?;
+
+        let ver_file = self.rootfs_dir.join("etc/caramos-version");
+        if !ver_file.is_file() {
+            atomic_write_file(&ver_file, format!("{}\n", version).as_bytes())?;
+        }
+        let rel_file = self.rootfs_dir.join("etc/caramos-release");
+        atomic_write_file(
+            &rel_file,
+            format!(
+                "VERSION=\"{}\"\nCODENAME=\"{}\"\n",
+                version, self.config.suite
+            )
+            .as_bytes(),
+        )?;
+        let ch_file = self.rootfs_dir.join("etc/caramos-channel");
+        if !ch_file.is_file() {
+            atomic_write_file(&ch_file, format!("{}\n", channel).as_bytes())?;
+        }
+        Ok(())
+    }
+
     fn configure_vietnamese_caramos_defaults(&self) -> Result<(), CaramCtlError> {
         let etc = self.rootfs_dir.join("etc");
+        let apt_sources = format!(
+            "deb {mirror} {suite} main contrib non-free non-free-firmware\n\
+             deb {mirror} {suite}-updates main contrib non-free non-free-firmware\n\
+             deb http://security.debian.org/debian-security {suite}-security main contrib non-free non-free-firmware\n",
+            mirror = self.config.mirror.trim_end_matches('/'),
+            suite = self.config.suite,
+        );
+        atomic_write_file(&etc.join("apt/sources.list"), apt_sources.as_bytes())?;
         atomic_write_file(&etc.join("hostname"), b"caramos\n")?;
         atomic_write_file(
             &etc.join("hosts"),
@@ -1026,45 +1412,20 @@ impl IsoBuildPipeline {
         let live_conf = r##"LIVE_HOSTNAME="caramos"
 LIVE_USERNAME="user"
 LIVE_USER_FULLNAME="CaramOS Live"
-LIVE_USER_DEFAULT_GROUPS="audio cdrom dip floppy video plugdev netdev powerdev scanner bluetooth input sudo"
+LIVE_USER_DEFAULT_GROUPS="audio cdrom dip floppy video plugdev netdev powerdev scanner bluetooth input i2c lpadmin sudo"
 "##;
         atomic_write_file(
             &etc.join("live/config.conf.d/10-caramos.conf"),
             live_conf.as_bytes(),
         )?;
 
-        // Hook dự phòng tuyệt đối: bảo đảm luôn có tài khoản `user` (mật khẩu `live`), đủ nhóm `input`+`lotus`+`sudo` và tự đăng nhập Cinnamon
-        let live_user_hook = r##"#!/bin/sh
-set -u
-modprobe uinput 2>/dev/null || true
-groupadd -f lotus 2>/dev/null || true
-groupadd -f autologin 2>/dev/null || true
-if ! id -u user >/dev/null 2>&1; then
-    useradd -m -s /bin/bash -c "CaramOS Live" user
-    echo "user:live" | chpasswd
-fi
-for g in sudo audio cdrom dip video plugdev netdev bluetooth input lotus autologin; do
-    if getent group "$g" >/dev/null 2>&1; then
-        usermod -aG "$g" user 2>/dev/null || true
-    fi
-done
-cat > /etc/sudoers.d/caramos-live <<'EOF'
-user ALL=(ALL) NOPASSWD: ALL
-EOF
-chmod 0440 /etc/sudoers.d/caramos-live
-mkdir -p /etc/lightdm/lightdm.conf.d
-cat > /etc/lightdm/lightdm.conf.d/60-caramos-live-autologin.conf <<'EOF'
-[Seat:*]
-autologin-user=user
-autologin-user-timeout=0
-autologin-session=cinnamon
-EOF
-"##;
+        // Hook 2 dòng gọi thẳng backend Rust `caramos-ui live-setup` để thiết lập phiên Live an toàn
+        let live_user_hook = b"#!/bin/sh\nexec /usr/local/bin/caramos-ui live-setup\n";
         atomic_write_file_mode(
             &self
                 .rootfs_dir
                 .join("usr/lib/live/config/0035-caramos-live-user"),
-            live_user_hook.as_bytes(),
+            live_user_hook,
             0o755,
         )?;
 
@@ -1080,7 +1441,7 @@ EOF
         atomic_write_file(&etc.join("skel/.xinputrc"), b"run_im fcitx5\n")?;
         atomic_write_file(
             &etc.join("environment.d/60-fcitx5.conf"),
-            b"GTK_IM_MODULE=fcitx\nQT_IM_MODULE=fcitx\nXMODIFIERS=@im=fcitx\nSDL_IM_MODULE=fcitx\n",
+            b"GTK_IM_MODULE=fcitx\nQT_IM_MODULE=fcitx\nXMODIFIERS=@im=fcitx\nCLUTTER_IM_MODULE=fcitx\nSDL_IM_MODULE=fcitx\nGLFW_IM_MODULE=ibus\n",
         )?;
         Ok(())
     }
@@ -1090,11 +1451,7 @@ EOF
         let icons = self.rootfs_dir.join("usr/share/icons");
         let applets = self.rootfs_dir.join("usr/share/cinnamon/applets");
 
-        let shell_theme = pick_existing_theme(
-            &themes,
-            &["Cinnamon-Delight", "CaramOS-Island", "Arc"],
-            "cinnamon",
-        );
+        let shell_theme = pick_existing_theme(&themes, &["Cinnamon-Delight", "Arc"], "cinnamon");
         let gtk_theme = pick_existing_theme(&themes, &["Cinnamon-Delight", "Arc"], "gtk-3.0");
         let icon_theme = pick_existing_theme(
             &icons,
@@ -1112,10 +1469,17 @@ EOF
             "menu@cinnamon.org"
         };
         let has_cc = applets.join("caramos-control-center@caramos").is_dir();
-        let right_applets = if has_cc {
-            "'panel1:right:0:systray@cinnamon.org:2', 'panel1:right:1:notifications@cinnamon.org:5', 'panel1:right:2:calendar@cinnamon.org:7', 'panel1:right:3:caramos-control-center@caramos:10'"
-        } else {
-            "'panel1:right:0:systray@cinnamon.org:2', 'panel1:right:1:notifications@cinnamon.org:5', 'panel1:right:2:calendar@cinnamon.org:7', 'panel1:right:3:network@cinnamon.org:4', 'panel1:right:4:sound@cinnamon.org:6', 'panel1:right:5:power@cinnamon.org:8', 'panel1:right:6:cornerbar@cinnamon.org:9'"
+        let has_help = applets.join("caramos-help@caramos").is_dir();
+        let right_applets = match (has_cc, has_help) {
+            (true, true) => {
+                "'panel1:right:0:systray@cinnamon.org:2', 'panel1:right:1:notifications@cinnamon.org:5', 'panel1:right:2:calendar@cinnamon.org:7', 'panel1:right:3:caramos-control-center@caramos:0', 'panel1:right:4:caramos-help@caramos:8'"
+            }
+            (true, false) => {
+                "'panel1:right:0:systray@cinnamon.org:2', 'panel1:right:1:notifications@cinnamon.org:5', 'panel1:right:2:calendar@cinnamon.org:7', 'panel1:right:3:caramos-control-center@caramos:0'"
+            }
+            _ => {
+                "'panel1:right:0:systray@cinnamon.org:2', 'panel1:right:1:notifications@cinnamon.org:5', 'panel1:right:2:calendar@cinnamon.org:7', 'panel1:right:3:network@cinnamon.org:4', 'panel1:right:4:sound@cinnamon.org:6', 'panel1:right:5:power@cinnamon.org:8'"
+            }
         };
         let (ui_font, title_font) = if self
             .rootfs_dir
@@ -1127,31 +1491,61 @@ EOF
             ("Noto Sans 10", "Noto Sans Semi-Bold 10")
         };
 
+        let light_wp = if self
+            .rootfs_dir
+            .join("usr/share/backgrounds/caramos/03-sage-mist-2k.jpg")
+            .is_file()
+        {
+            "file:///usr/share/backgrounds/caramos/03-sage-mist-2k.jpg"
+        } else {
+            "file:///usr/share/backgrounds/caramos/sage-mist.png"
+        };
+        let dark_wp = if self
+            .rootfs_dir
+            .join("usr/share/backgrounds/caramos/02-indigo-night-2k.jpg")
+            .is_file()
+        {
+            "file:///usr/share/backgrounds/caramos/02-indigo-night-2k.jpg"
+        } else {
+            "file:///usr/share/backgrounds/caramos/indigo-night.png"
+        };
+
         let dconf_island = format!(
-            "[org/cinnamon]\npanels-enabled=['1:0:bottom']\npanels-autohide=['1:false']\n\
-             panels-height=['1:48']\npanel-scale-text-icons=false\n\
+            "[org/cinnamon]\n\
+             app-menu-icon-name='/usr/share/pixmaps/caramos-logo.png'\n\
+             system-icon='/usr/share/pixmaps/caramos-logo.png'\n\
+             panels-enabled=['1:0:bottom']\n\
+             panels-autohide=['1:false']\n\
+             panels-height=['1:48']\n\
+             panel-scale-text-icons=false\n\
              panel-zone-icon-sizes='[{{\"panelId\": 1, \"left\": 32, \"center\": 32, \"right\": 18}}]'\n\
+             panel-zone-symbolic-icon-sizes='[{{\"panelId\": 1, \"left\": 20, \"center\": 20, \"right\": 16}}]'\n\
+             panel-zone-text-sizes='[{{\"panelId\": 1, \"left\": 0.0, \"center\": 0.0, \"right\": 0.0}}]'\n\
+             favorite-apps=@as []\n\
              enabled-applets=['panel1:left:0:{menu}:0', 'panel1:center:0:grouped-window-list@cinnamon.org:1', {right}]\n\n\
              [org/cinnamon/theme]\nname='{shell}'\n\n\
-             [org/cinnamon/desktop/interface]\ngtk-theme='{gtk}'\nicon-theme='{icon}'\ncursor-theme='{cursor}'\nfont-name='{font}'\n\n\
-             [org/cinnamon/desktop/background]\npicture-uri='file:///usr/share/backgrounds/caramos/sage-mist.png'\npicture-options='zoom'\n\n\
-             [org/gnome/desktop/background]\npicture-uri='file:///usr/share/backgrounds/caramos/sage-mist.png'\npicture-uri-dark='file:///usr/share/backgrounds/caramos/indigo-night.png'\npicture-options='zoom'\n\n\
-             [org/cinnamon/desktop/wm/preferences]\ntheme='{gtk}'\ntitlebar-font='{title_font}'\nbutton-layout=':minimize,maximize,close'\n\n\
-             [org/cinnamon/applets/grouped-window-list]\npinned-apps=['firefox-esr.desktop','nemo.desktop','caramos-app-center.desktop','caramos-driver-check.desktop','caramos-update-center.desktop','cinnamon-settings.desktop']\n",
-            menu = menu_applet, right = right_applets, shell = shell_theme, gtk = gtk_theme,
-            icon = icon_theme, cursor = cursor_theme, font = ui_font, title_font = title_font
+             [org/cinnamon/desktop/interface]\ngtk-theme='{gtk}'\nicon-theme='{icon}'\ncursor-theme='{cursor}'\nfont-name='{font}'\nclock-show-date=true\nclock-use-24h=true\n\n\
+             [org/cinnamon/desktop/background]\npicture-uri='{lwp}'\npicture-options='zoom'\n\n\
+             [org/gnome/desktop/interface]\ngtk-theme='{gtk}'\nicon-theme='{icon}'\ncursor-theme='{cursor}'\nfont-name='{font}'\ncolor-scheme='default'\n\n\
+             [org/gnome/desktop/background]\npicture-uri='{lwp}'\npicture-uri-dark='{dwp}'\npicture-options='zoom'\n\n\
+             [org/gnome/desktop/wm/preferences]\ntheme='{gtk}'\ntitlebar-font='{title_font}'\nbutton-layout=':minimize,maximize,close'\n\n\
+             [org/cinnamon/desktop/wm/preferences]\ntheme='{gtk}'\ntitlebar-font='{title_font}'\nbutton-layout=':minimize,maximize,close'\n",
+            menu = menu_applet,
+            right = right_applets,
+            shell = shell_theme,
+            gtk = gtk_theme,
+            icon = icon_theme,
+            cursor = cursor_theme,
+            font = ui_font,
+            title_font = title_font,
+            lwp = light_wp,
+            dwp = dark_wp,
         );
 
-        let gschema_override = format!(
-            "[org.cinnamon]\npanels-height=['1:48']\npanel-scale-text-icons=false\n\
-             panel-zone-icon-sizes='[{{\"panelId\": 1, \"left\": 32, \"center\": 32, \"right\": 18}}]'\n\n\
-             [org.cinnamon.theme]\nname='{shell}'\n\n\
-             [org.cinnamon.desktop.interface]\ngtk-theme='{gtk}'\nicon-theme='{icon}'\ncursor-theme='{cursor}'\nfont-name='{font}'\n\n\
-             [org.cinnamon.desktop.background]\npicture-uri='file:///usr/share/backgrounds/caramos/sage-mist.png'\npicture-options='zoom'\n\n\
-             [org.gnome.desktop.background]\npicture-uri='file:///usr/share/backgrounds/caramos/sage-mist.png'\npicture-uri-dark='file:///usr/share/backgrounds/caramos/indigo-night.png'\npicture-options='zoom'\n\n\
-             [org.cinnamon.desktop.wm.preferences]\ntheme='{gtk}'\ntitlebar-font='{title_font}'\n",
-            shell = shell_theme, gtk = gtk_theme, icon = icon_theme,
-            cursor = cursor_theme, font = ui_font, title_font = title_font
+        // Xóa tệp 99-caramos-island.gschema.override cũ tránh xung đột thứ tự ASCII với 99_caramos.gschema.override
+        let _ = fs::remove_file(
+            self.rootfs_dir
+                .join("usr/share/glib-2.0/schemas/99-caramos-island.gschema.override"),
         );
 
         atomic_write_file(
@@ -1159,12 +1553,6 @@ EOF
                 .rootfs_dir
                 .join("etc/dconf/db/local.d/99-caramos-island"),
             dconf_island.as_bytes(),
-        )?;
-        atomic_write_file(
-            &self
-                .rootfs_dir
-                .join("usr/share/glib-2.0/schemas/99-caramos-island.gschema.override"),
-            gschema_override.as_bytes(),
         )?;
         Ok(())
     }
@@ -1191,40 +1579,62 @@ EOF
                 break;
             }
         }
+        for pf2 in ["dejavu-sans-18.pf2", "dejavu-sans-bold-24.pf2"] {
+            for candidate in [
+                self.rootfs_dir.join("boot/grub/themes/caramos").join(pf2),
+                PathBuf::from("assets/grub").join(pf2),
+            ] {
+                if candidate.is_file() {
+                    let _ = fs::copy(&candidate, grub_fonts.join(pf2));
+                    break;
+                }
+            }
+        }
 
+        let version = self.config.effective_version();
+        let output_iso = self.config.effective_output_iso();
         let squashfs_path = live_dir.join("filesystem.squashfs");
-        let grub_cfg = r##"set default=0
-set timeout=8
-insmod font
-insmod all_video
-insmod gfxterm
-insmod png
-insmod jpeg
-if loadfont /boot/grub/fonts/unicode.pf2 ; then
-    set gfxmode=auto
-    terminal_output gfxterm
-fi
-if [ -f /boot/grub/themes/caramos/theme.txt ]; then
-    set theme=/boot/grub/themes/caramos/theme.txt
-fi
-
-menuentry "CaramOS 0.1 (Debian 13 — Dùng thử & Cài đặt)" {
-    linux /live/vmlinuz boot=live components locales=vi_VN.UTF-8 timezone=Asia/Ho_Chi_Minh quiet splash
-    initrd /live/initrd.img
-}
-
-menuentry "CaramOS 0.1 (Chế độ đồ họa an toàn — nomodeset)" {
-    linux /live/vmlinuz boot=live components locales=vi_VN.UTF-8 timezone=Asia/Ho_Chi_Minh nomodeset
-    initrd /live/initrd.img
-}
-"##;
+        let grub_cfg = format!(
+            "set default=0\n\
+             set timeout=8\n\
+             insmod font\n\
+             insmod all_video\n\
+             insmod gfxterm\n\
+             insmod png\n\
+             insmod jpeg\n\
+             if loadfont /boot/grub/fonts/unicode.pf2 ; then\n\
+                 loadfont /boot/grub/fonts/dejavu-sans-18.pf2\n\
+                 loadfont /boot/grub/fonts/dejavu-sans-bold-24.pf2\n\
+                 set gfxmode=auto\n\
+                 terminal_output gfxterm\n\
+             fi\n\
+             if [ -f /boot/grub/themes/caramos/theme.txt ]; then\n\
+                 set theme=/boot/grub/themes/caramos/theme.txt\n\
+                 export theme\n\
+             fi\n\n\
+             menuentry \"Bắt đầu CaramOS {v} Cinnamon 64-bit (Dùng thử & Cài đặt)\" {{\n\
+                 linux /live/vmlinuz boot=live components locales=vi_VN.UTF-8 timezone=Asia/Ho_Chi_Minh quiet splash\n\
+                 initrd /live/initrd.img\n\
+             }}\n\n\
+             menuentry \"Bắt đầu CaramOS {v} (Chế độ đồ họa tương thích — nomodeset)\" {{\n\
+                 linux /live/vmlinuz boot=live components locales=vi_VN.UTF-8 timezone=Asia/Ho_Chi_Minh nomodeset\n\
+                 initrd /live/initrd.img\n\
+             }}\n\n\
+             if [ \"${{grub_platform}}\" = \"efi\" ]; then\n\
+                 menuentry \"Cài đặt UEFI Firmware (BIOS/UEFI Settings)\" {{\n\
+                     fwsetup\n\
+                 }}\n\
+             fi\n",
+            v = version
+        );
         atomic_write_file(&grub_dir.join("grub.cfg"), grub_cfg.as_bytes())?;
 
         let _ = writeln!(
             writer,
-            "▶ [STAGE 3 & 4] Đóng gói '{}' -> '{}'",
+            "▶ [STAGE 3 & 4] Đóng gói '{}' -> '{}' (release={})",
             squashfs_path.display(),
-            self.config.output_iso.display()
+            output_iso.display(),
+            self.config.release
         );
         if self.config.dry_run {
             let _ = writeln!(
@@ -1253,26 +1663,63 @@ menuentry "CaramOS 0.1 (Chế độ đồ họa an toàn — nomodeset)" {
 
         let rootfs_s = self.rootfs_dir.to_string_lossy().to_string();
         let sq_s = squashfs_path.to_string_lossy().to_string();
-        run_cmd_checked(
-            "mksquashfs",
-            &[&rootfs_s, &sq_s, "-comp", "zstd", "-noappend"],
-            "mksquashfs",
-        )?;
+        if self.config.release {
+            run_cmd_checked(
+                "mksquashfs",
+                &[
+                    &rootfs_s,
+                    &sq_s,
+                    "-comp",
+                    "xz",
+                    "-b",
+                    "1M",
+                    "-Xbcj",
+                    "x86",
+                    "-noappend",
+                ],
+                "mksquashfs (xz release)",
+            )?;
+        } else {
+            run_cmd_checked(
+                "mksquashfs",
+                &[&rootfs_s, &sq_s, "-comp", "zstd", "-noappend"],
+                "mksquashfs (zstd dev)",
+            )?;
+        }
 
-        if let Some(parent) = self.config.output_iso.parent() {
+        if let Some(parent) = output_iso.parent() {
             fs::create_dir_all(parent).map_err(|e| CaramCtlError::Io {
                 context: format!("Tạo '{}'", parent.display()),
                 source: e,
             })?;
         }
 
-        let iso_out = self.config.output_iso.to_string_lossy().to_string();
+        let volid_raw: String = format!("CARAMOS_{}", version)
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_ascii_uppercase()
+                } else {
+                    '_'
+                }
+            })
+            .take(30)
+            .collect();
+        let iso_out = output_iso.to_string_lossy().to_string();
         let stage_s = self.iso_staging_dir.to_string_lossy().to_string();
         run_cmd_checked(
             "grub-mkrescue",
-            &["-o", &iso_out, &stage_s, "--", "-volid", "CARAMOS_0_1"],
+            &[
+                "-o", &iso_out, &stage_s, "--", "-volid", &volid_raw, "-joliet", "on",
+            ],
             "grub-mkrescue",
         )?;
+        write_file_sha256_sidecar(&output_iso)?;
+        let _ = writeln!(
+            writer,
+            "✔ Đã xuất ảnh ISO Hybrid + SHA-256 tại '{}'.",
+            output_iso.display()
+        );
         Ok(())
     }
 }
@@ -1318,7 +1765,7 @@ mod tests {
     }
 
     #[test]
-    fn dry_run_build_writes_live_hook_fastfetch_gold_logo_and_v01() {
+    fn dry_run_build_writes_os_release_symlink_lotus_conf_and_grub() {
         let dir = tempdir().unwrap();
         let pkg = dir.path().join("packages.txt");
         fs::write(&pkg, "cinnamon-core\n").unwrap();
@@ -1327,27 +1774,36 @@ mod tests {
             arch: "amd64".to_string(),
             suite: "trixie".to_string(),
             mirror: "http://deb.debian.org/debian".to_string(),
+            version_str: Some("0.1.0-testing.2".to_string()),
+            channel: None,
             keyring: None,
             work_dir: work.clone(),
-            includes_dir: None,
+            includes_dir: Some(dir.path().join("empty_inc")),
             extra_overlays: Vec::new(),
             stage_bins: Vec::new(),
             packages_file: pkg,
-            output_iso: work.join("out.iso"),
+            output_iso: Some(work.join("out.iso")),
+            release: false,
             dry_run: true,
         });
         let mut log = Vec::new();
         pipeline.run(&mut log).unwrap();
 
-        assert!(fs::read_to_string(work.join("rootfs/etc/os-release"))
-            .unwrap()
-            .contains("VERSION_ID=\"0.1\""));
+        let os_rel = fs::read_to_string(work.join("rootfs/etc/os-release")).unwrap();
+        assert!(os_rel.contains("VERSION_ID=\"0.1.0-testing.2\""));
+        assert_eq!(
+            fs::read_to_string(work.join("rootfs/etc/caramos-channel"))
+                .unwrap()
+                .trim(),
+            "testing"
+        );
         assert!(work
             .join("rootfs/usr/lib/live/config/0035-caramos-live-user")
             .is_file());
+        assert!(work
+            .join("rootfs/etc/skel/.config/fcitx5/conf/lotus.conf")
+            .is_file());
         assert!(work.join("rootfs/etc/fastfetch/config.jsonc").is_file());
-        let logo =
-            fs::read_to_string(work.join("rootfs/usr/share/fastfetch/logos/caramos.txt")).unwrap();
-        assert!(logo.contains("245;166;35") && logo.contains("255;255;255"));
+        assert!(work.join("rootfs/usr/local/bin/neofetch").is_file());
     }
 }

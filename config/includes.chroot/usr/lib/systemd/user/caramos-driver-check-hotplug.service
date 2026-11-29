@@ -1,0 +1,7 @@
+[Unit]
+Description=CaramOS Driver Check USB Printer Hotplug Prompt
+PartOf=graphical-session.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/caramos-driver-check --hotplug

@@ -1,0 +1,2 @@
+# Cho phép người dùng thuộc nhóm video điều chỉnh độ sáng màn hình laptop trực tiếp không cần root
+ACTION=="add", SUBSYSTEM=="backlight", RUN+="/bin/chgrp video /sys/class/backlight/%k/brightness", RUN+="/bin/chmod g+w /sys/class/backlight/%k/brightness"

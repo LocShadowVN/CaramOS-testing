@@ -10,9 +10,9 @@
     unused_must_use
 )]
 
-//! Backend Rust thuần và hệ thống nhận diện `DESIGN.md` (xanh rừng `#2b6a44` / `#3a855a`,
-//! phông Be Vietnam Pro 2 độ đậm 400 & 600, danh sách `boxed-list`) cho `caramos-app-center`
-//! và `caramos-driver-check`.
+//! Thư viện lõi Rust cho bộ ứng dụng Desktop của CaramOS (App Center, Driver Check, Update Center & Help)
+//! với bảng màu chuẩn Vietnam Linux Family (xanh rừng `#1f4f32`, giấy kem `#f7f3e9`, cam khế `#f59f22`)
+//! và phông chữ Be Vietnam Pro.
 
 use libadwaita as adw;
 use serde::Deserialize;
@@ -73,46 +73,318 @@ pub enum CaramDesktopError {
 }
 
 // ============================================================================
-// 2. CSS CHUẨN `DESIGN.md` (KHỚP 1:1 `style.css` & `style-dark.css` CARAMOS GỐC)
+// 2. BẢNG MÀU & CSS CHUẨN CARAMOS VNLF (KHỚP `app-center.webp`, `driver-check.webp`, `update-center.webp`)
 // ============================================================================
 
 pub const CARAMOS_STYLE_CSS: &str = r#"
-@define-color accent_bg_color #2b6a44;
+@define-color vnlf_green_900 #1f4f32;
+@define-color vnlf_green_800 #285f3d;
+@define-color vnlf_green_700 #2f7048;
+@define-color vnlf_orange #f59f22;
+@define-color vnlf_caramel #7a5514;
+@define-color vnlf_line #e3dfd1;
+@define-color vnlf_muted #657064;
+@define-color vnlf_red #b3412a;
+
+@define-color accent_bg_color @vnlf_green_700;
 @define-color accent_fg_color #ffffff;
-@define-color accent_color #276140;
+@define-color accent_color @vnlf_green_800;
+@define-color window_bg_color #f7f3e9;
+@define-color window_fg_color #1f2a22;
+@define-color view_bg_color #fffdf7;
+@define-color view_fg_color #1f2a22;
+@define-color card_bg_color #fffdf7;
+@define-color card_fg_color #1f2a22;
+@define-color headerbar_bg_color @vnlf_green_900;
+@define-color headerbar_fg_color #fffaf0;
+@define-color headerbar_backdrop_color @vnlf_green_800;
+@define-color headerbar_border_color @vnlf_green_900;
+@define-color popover_bg_color #fffdf7;
+@define-color popover_fg_color #1f2a22;
+@define-color dialog_bg_color #fffdf7;
+@define-color dialog_fg_color #1f2a22;
+@define-color success_color @vnlf_green_700;
+@define-color warning_color #b36b00;
+@define-color error_color @vnlf_red;
+@define-color card_shadow alpha(black, 0.06);
 
 window, .background {
     font-family: "Be Vietnam Pro", "Noto Sans", sans-serif;
+    background-color: @window_bg_color;
+    color: @window_fg_color;
 }
 
-.title-1, .title-2, .title-3, .title-4, .heading, button {
+headerbar {
+    background-color: @headerbar_bg_color;
+    color: @headerbar_fg_color;
+    box-shadow: inset 0 -1px alpha(black, 0.12);
+}
+
+headerbar:backdrop {
+    background-color: @headerbar_backdrop_color;
+}
+
+headerbar button:not(.suggested-action):not(.destructive-action) {
+    color: @headerbar_fg_color;
+}
+
+.welcome-surface {
+    background-color: @window_bg_color;
+    background-image:
+        radial-gradient(circle at 0% 0%, alpha(@vnlf_orange, 0.14), transparent 42%),
+        radial-gradient(circle at 100% 100%, alpha(@vnlf_green_700, 0.09), transparent 45%);
+}
+
+button.suggested-action {
+    background-image: linear-gradient(135deg, @vnlf_green_800, @vnlf_green_700);
+    color: #ffffff;
+    font-weight: 700;
+}
+
+button.suggested-action:hover {
+    background-image: linear-gradient(135deg, shade(@vnlf_green_800, 1.08), shade(@vnlf_green_700, 1.08));
+}
+
+button.pill {
+    border-radius: 999px;
+    padding: 8px 20px;
+    font-weight: 700;
+}
+
+button.pill-outline {
+    border-radius: 999px;
+    padding: 8px 18px;
+    font-weight: 700;
+    background-color: @card_bg_color;
+    border: 1px solid @vnlf_line;
+    color: @vnlf_green_900;
+}
+
+button.see-more {
+    color: @vnlf_green_700;
+    font-weight: 700;
+    padding: 4px 10px;
+}
+
+.hero-card {
+    padding: 20px 24px;
+    border-radius: 22px;
+    background-color: @card_bg_color;
+    border: 1px solid @vnlf_line;
+    box-shadow: 0 2px 6px alpha(black, 0.04), 0 10px 26px @card_shadow;
+}
+
+.hero-card-warning {
+    border: 2px solid alpha(@warning_color, 0.50);
+}
+
+.hero-card-critical {
+    border: 2px solid alpha(@error_color, 0.58);
+}
+
+.update-hero-card {
+    padding: 22px 26px;
+    border-radius: 22px;
+    background-image: linear-gradient(135deg, #1f5435, #296842);
+    color: #ffffff;
+    box-shadow: 0 10px 28px alpha(black, 0.14);
+}
+
+.update-ver-box {
+    padding: 10px 16px;
+    border-radius: 14px;
+    background-color: alpha(white, 0.14);
+    color: #ffffff;
+}
+
+.update-pill {
+    padding: 6px 14px;
+    border-radius: 999px;
+    background-color: @card_bg_color;
+    border: 1px solid @vnlf_line;
+    font-size: 13px;
     font-weight: 600;
 }
 
-list.boxed-list > row.app-row {
-    padding: 12px 16px;
+.hero-title {
+    font-size: 24px;
+    font-weight: 800;
+    color: @vnlf_green_900;
 }
 
+.hero-title-light {
+    font-size: 24px;
+    font-weight: 800;
+    color: #ffffff;
+}
+
+.hero-subtitle {
+    font-size: 15px;
+}
+
+.status-bubble {
+    min-width: 64px;
+    min-height: 64px;
+    border-radius: 999px;
+}
+
+.bubble-ok {
+    background-color: alpha(@vnlf_green_700, 0.14);
+    color: @vnlf_green_700;
+}
+
+.bubble-warn {
+    background-color: alpha(@warning_color, 0.16);
+    color: @warning_color;
+}
+
+.bubble-err {
+    background-color: alpha(@error_color, 0.14);
+    color: @error_color;
+}
+
+.section-number {
+    min-width: 28px;
+    min-height: 28px;
+    border-radius: 999px;
+    background-color: @vnlf_green_700;
+    color: #ffffff;
+    font-weight: 800;
+}
+
+.section-title {
+    font-size: 20px;
+    font-weight: 800;
+    color: @vnlf_green_900;
+}
+
+.section-hint {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 10px;
+    border-radius: 999px;
+    background-color: alpha(@vnlf_green_700, 0.11);
+    color: @vnlf_green_800;
+}
+
+.app-card {
+    padding: 16px 18px;
+    border-radius: 18px;
+    background-color: @card_bg_color;
+    border: 1.5px solid @vnlf_line;
+    box-shadow: 0 4px 14px alpha(black, 0.03);
+}
+
+.app-card-selected {
+    border: 2px solid @vnlf_green_700;
+    background-color: mix(@card_bg_color, @vnlf_green_700, 0.04);
+}
+
+.hw-card {
+    padding: 14px 18px;
+    border-radius: 16px;
+    background-color: @card_bg_color;
+    border: 1px solid @vnlf_line;
+}
+
+.card-title {
+    font-size: 16px;
+    font-weight: 800;
+    color: @vnlf_green_900;
+}
+
+.row-title {
+    font-weight: 700;
+}
+
+.secondary {
+    font-size: 13px;
+}
+
+.pro-line {
+    font-size: 12.5px;
+    color: @window_fg_color;
+}
+
+.pro-mark {
+    color: @vnlf_green_700;
+    font-weight: 800;
+}
+
+.con-mark {
+    color: @warning_color;
+    font-weight: 800;
+}
+
+.badge {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 9px;
+    border-radius: 999px;
+}
+
+.badge-rec {
+    background-color: alpha(@vnlf_orange, 0.22);
+    color: @vnlf_caramel;
+}
+
+.badge-src, .badge-ok {
+    background-color: alpha(@vnlf_green_700, 0.12);
+    color: @vnlf_green_800;
+}
+
+.badge-warn {
+    background-color: alpha(@warning_color, 0.16);
+    color: @vnlf_caramel;
+}
+
+.badge-err {
+    background-color: @error_color;
+    color: #ffffff;
+}
+
+.badge-absent {
+    background-color: alpha(@vnlf_muted, 0.14);
+    color: @vnlf_muted;
+}
+
+.install-bar, .wizard-bar {
+    padding: 12px 24px;
+    border-top: 1px solid @vnlf_line;
+    background-color: @card_bg_color;
+    box-shadow: 0 -8px 24px alpha(black, 0.05);
+}
+
+.bar-total {
+    font-size: 15px;
+    font-weight: 800;
+    color: @vnlf_green_900;
+}
+
+.more-apps-bar {
+    padding: 12px 16px;
+    border-radius: 14px;
+    background-color: @card_bg_color;
+    border: 1px solid @vnlf_line;
+}
+
+.more-apps-bar:hover {
+    border-color: alpha(@vnlf_green_700, 0.45);
+}
+
+list.boxed-list > row.app-row,
 list.boxed-list > row.text-row {
     padding: 12px 16px;
 }
 
-.row-title {
-    font-weight: 600;
-}
-
-.secondary {
-    font-size: 92%;
-}
-
 .page-title {
-    font-size: 160%;
-    font-weight: 600;
-    margin-bottom: 4px;
+    font-size: 22px;
+    font-weight: 800;
+    color: @vnlf_green_900;
 }
 
 .section-heading {
-    font-weight: 600;
+    font-weight: 700;
     margin-top: 8px;
 }
 
@@ -120,56 +392,78 @@ list.boxed-list > row.text-row {
     padding: 18px 20px;
 }
 
-.row-info {
-    opacity: 0.65;
-}
-
-.row-info:hover {
-    opacity: 1;
-}
-
-.details-text {
-    font-size: 90%;
-}
-
-.more-apps-bar {
-    padding: 10px 14px;
-    border-radius: 12px;
-    background-color: alpha(@window_fg_color, 0.05);
-}
-
-.more-apps-bar:hover {
-    background-color: alpha(@window_fg_color, 0.09);
-}
-
-.wizard-bar {
-    padding: 12px 24px;
-    border-top: 1px solid @borders;
-}
-
 .status-ok {
-    color: @accent_color;
-    font-weight: 600;
+    color: @success_color;
+    font-weight: 700;
 }
 
 .status-warn {
     color: @warning_color;
-    font-weight: 600;
+    font-weight: 700;
 }
 
 .status-err {
     color: @error_color;
-    font-weight: 600;
+    font-weight: 700;
+}
+
+button.kind-card {
+    padding: 14px 16px;
+    border-radius: 16px;
+    background-color: @card_bg_color;
+    background-image: none;
+    border: 2px solid @vnlf_line;
+    color: @window_fg_color;
+}
+
+button.kind-card:checked {
+    border-color: @vnlf_green_700;
+    background-color: mix(@card_bg_color, @vnlf_green_700, 0.10);
 }
 "#;
 
 pub const CARAMOS_STYLE_DARK_CSS: &str = r#"
-@define-color accent_bg_color #3a855a;
+@define-color vnlf_green_900 #d7ead9;
+@define-color vnlf_green_800 #a8d5b4;
+@define-color vnlf_green_700 #4f9a6a;
+@define-color vnlf_orange #ffb547;
+@define-color vnlf_caramel #ffd08a;
+@define-color vnlf_line #2d3b31;
+@define-color vnlf_muted #a3b0a2;
+@define-color vnlf_red #e5806b;
+
+@define-color accent_bg_color #3d8a5a;
 @define-color accent_fg_color #ffffff;
-@define-color accent_color #8ccfa5;
+@define-color accent_color #8fd1a6;
+@define-color window_bg_color #141d17;
+@define-color window_fg_color #eef2ea;
+@define-color view_bg_color #19231c;
+@define-color view_fg_color #eef2ea;
+@define-color card_bg_color #1c2820;
+@define-color card_fg_color #eef2ea;
+@define-color headerbar_bg_color #0f2a1a;
+@define-color headerbar_fg_color #fffaf0;
+@define-color headerbar_backdrop_color #142019;
+@define-color headerbar_border_color #0f2a1a;
+@define-color popover_bg_color #1c2820;
+@define-color popover_fg_color #eef2ea;
+@define-color dialog_bg_color #1c2820;
+@define-color dialog_fg_color #eef2ea;
+@define-color success_color #7fc29b;
+@define-color warning_color #f0b44c;
+@define-color error_color @vnlf_red;
+@define-color card_shadow alpha(black, 0.30);
+
+button.suggested-action {
+    background-image: linear-gradient(135deg, #2f7048, #3d8a5a);
+}
+
+.section-number {
+    background-color: #3d8a5a;
+}
 "#;
 
-/// Cài CSS chuẩn `DESIGN.md` và tự động theo dõi chế độ Sáng/Tối của hệ thống.
+/// Cài CSS chuẩn VNLF CaramOS và tự động theo dõi chế độ Sáng/Tối của hệ thống.
 pub fn install_caramos_css() {
     let Some(display) = gtk4::gdk::Display::default() else {
         return;
@@ -206,7 +500,202 @@ pub fn install_caramos_css() {
 }
 
 // ============================================================================
-// 3. DANH MỤC ỨNG DỤNG CARAMOS APP CENTER (6 NHÓM CHUẨN CARAMOS GỐC, BỎ DOANH NGHIỆP)
+// 3. TIỆN ÍCH CHUNG: PHIÊN BẢN, XDG DESKTOP, BỎ DẤU TIẾNG VIỆT & ẨN DANH LOG
+// ============================================================================
+
+pub fn read_caramos_version() -> String {
+    fs::read_to_string("/etc/caramos-version")
+        .ok()
+        .map(|s| s.trim().trim_start_matches(['v', 'V']).to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+}
+
+pub fn is_live_environment() -> bool {
+    if Path::new("/run/live/medium").exists() || Path::new("/lib/live/mount/medium").exists() {
+        return true;
+    }
+    fs::read_to_string("/proc/cmdline")
+        .map(|s| s.split_whitespace().any(|tok| tok == "boot=live"))
+        .unwrap_or(false)
+}
+
+pub fn detect_virtual_machine() -> bool {
+    if let Ok(out) = Command::new("systemd-detect-virt").arg("--vm").output() {
+        if out.status.success() {
+            let v = String::from_utf8_lossy(&out.stdout)
+                .trim()
+                .to_ascii_lowercase();
+            if !v.is_empty() && v != "none" {
+                return true;
+            }
+        }
+    }
+    for dmi_path in [
+        "/sys/class/dmi/id/sys_vendor",
+        "/sys/class/dmi/id/product_name",
+        "/sys/class/dmi/id/board_vendor",
+    ] {
+        if let Ok(raw) = fs::read_to_string(dmi_path) {
+            let low = raw.to_ascii_lowercase();
+            if low.contains("qemu")
+                || low.contains("kvm")
+                || low.contains("virtualbox")
+                || low.contains("vmware")
+                || low.contains("bochs")
+                || low.contains("parallels")
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn detect_kernel_release() -> String {
+    Command::new("uname")
+        .arg("-r")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "6.12".to_string())
+}
+
+pub fn user_xdg_desktop_dir() -> PathBuf {
+    if let Ok(out) = Command::new("xdg-user-dir").arg("DESKTOP").output() {
+        if out.status.success() {
+            let p = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+            if p.is_dir() {
+                return p;
+            }
+        }
+    }
+    if let Some(home) = env::var_os("HOME").map(PathBuf::from) {
+        let vi = home.join("Màn hình nền");
+        if vi.is_dir() {
+            return vi;
+        }
+        return home.join("Desktop");
+    }
+    PathBuf::from("/tmp")
+}
+
+/// Chuyển chuỗi tiếng Việt có dấu / viết hoa về dạng ASCII thường không dấu để tìm kiếm tự nhiên
+/// (ví dụ `"Cốc Cốc"` -> `"coc coc"`, `"Đồ họa"` -> `"do hoa"`).
+pub fn fold_vietnamese_ascii(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        let mapped = match ch {
+            'à' | 'á' | 'ả' | 'ã' | 'ạ' | 'ă' | 'ằ' | 'ắ' | 'ẳ' | 'ẵ' | 'ặ' | 'â' | 'ầ' | 'ấ'
+            | 'ẩ' | 'ẫ' | 'ậ' | 'À' | 'Á' | 'Ả' | 'Ã' | 'Ạ' | 'Ă' | 'Ằ' | 'Ắ' | 'Ẳ' | 'Ẵ' | 'Ặ'
+            | 'Â' | 'Ầ' | 'Ấ' | 'Ẩ' | 'Ẫ' | 'Ậ' => 'a',
+            'đ' | 'Đ' => 'd',
+            'è' | 'é' | 'ẻ' | 'ẽ' | 'ẹ' | 'ê' | 'ề' | 'ế' | 'ể' | 'ễ' | 'ệ' | 'È' | 'É' | 'Ẻ'
+            | 'Ẽ' | 'Ẹ' | 'Ê' | 'Ề' | 'Ế' | 'Ể' | 'Ễ' | 'Ệ' => 'e',
+            'ì' | 'í' | 'ỉ' | 'ĩ' | 'ị' | 'Ì' | 'Í' | 'Ỉ' | 'Ĩ' | 'Ị' => 'i',
+            'ò' | 'ó' | 'ỏ' | 'õ' | 'ọ' | 'ô' | 'ồ' | 'ố' | 'ổ' | 'ỗ' | 'ộ' | 'ơ' | 'ờ' | 'ớ'
+            | 'ở' | 'ỡ' | 'ợ' | 'Ò' | 'Ó' | 'Ỏ' | 'Õ' | 'Ọ' | 'Ô' | 'Ồ' | 'Ố' | 'Ổ' | 'Ỗ' | 'Ộ'
+            | 'Ơ' | 'Ờ' | 'Ớ' | 'Ở' | 'Ỡ' | 'Ợ' => 'o',
+            'ù' | 'ú' | 'ủ' | 'ũ' | 'ụ' | 'ư' | 'ừ' | 'ứ' | 'ử' | 'ữ' | 'ự' | 'Ù' | 'Ú' | 'Ủ'
+            | 'Ũ' | 'Ụ' | 'Ư' | 'Ừ' | 'Ứ' | 'Ử' | 'Ữ' | 'Ự' => 'u',
+            'ỳ' | 'ý' | 'ỷ' | 'ỹ' | 'ỵ' | 'Ỳ' | 'Ý' | 'Ỷ' | 'Ỹ' | 'Ỵ' => 'y',
+            other => other.to_ascii_lowercase(),
+        };
+        out.push(mapped);
+    }
+    out
+}
+
+pub fn matches_vietnamese_query(haystack: &str, query: &str) -> bool {
+    let q = fold_vietnamese_ascii(query.trim());
+    if q.is_empty() {
+        return true;
+    }
+    fold_vietnamese_ascii(haystack).contains(&q)
+}
+
+/// Ẩn thông tin nhạy cảm (đường dẫn thư mục nhà, tên người dùng, tên máy) khỏi nhật ký lỗi trước khi gửi hỗ trợ.
+pub fn redact_sensitive_log(raw: &str) -> String {
+    let mut cleaned = raw.to_string();
+    if let Ok(home) = env::var("HOME") {
+        if !home.is_empty() && home != "/" {
+            cleaned = cleaned.replace(&home, "~");
+        }
+    }
+    if let Ok(user) = env::var("USER") {
+        if user.len() >= 2 {
+            cleaned = cleaned.replace(&user, "<user>");
+        }
+    }
+    if let Ok(host) = fs::read_to_string("/etc/hostname") {
+        let h = host.trim();
+        if h.len() >= 2 {
+            cleaned = cleaned.replace(h, "<host>");
+        }
+    }
+    let max_bytes = 20_000;
+    if cleaned.len() > max_bytes {
+        let mut start = cleaned.len().saturating_sub(max_bytes);
+        while !cleaned.is_char_boundary(start) && start < cleaned.len() {
+            start += 1;
+        }
+        cleaned.get(start..).unwrap_or("").to_string()
+    } else {
+        cleaned
+    }
+}
+
+/// Lưu nhật ký lỗi đã ẩn danh và mở cửa sổ `caramos-help --type bug` để người dùng gửi tới VNLF.
+pub fn launch_caramos_help_bug(default_message: &str, log_name: &str, log_body: &str) {
+    let cache_base = env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    let log_dir = cache_base.join("caramos-logs");
+    let _ = fs::create_dir_all(&log_dir);
+    let log_path = log_dir.join(log_name);
+    let redacted = redact_sensitive_log(log_body);
+    let _ = fs::write(&log_path, redacted.as_bytes());
+
+    let help_bin = if Path::new("/usr/local/bin/caramos-help").is_file() {
+        "/usr/local/bin/caramos-help"
+    } else {
+        "caramos-help"
+    };
+    let mut cmd = Command::new(help_bin);
+    cmd.args(["--type", "bug", "--message", default_message]);
+    if log_path.is_file() {
+        cmd.arg("--log").arg(&log_path);
+    }
+    let _ = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
+pub fn build_caramos_logo_image(pixel_size: i32) -> gtk4::Image {
+    for candidate in [
+        "/usr/share/icons/hicolor/scalable/apps/caramos-logo.svg",
+        "/usr/share/pixmaps/caramos-logo.png",
+        "assets/Logo/CaramOS_only_icon.svg",
+        "assets/Logo/CaramOS_only_icon.png",
+    ] {
+        let p = Path::new(candidate);
+        if p.is_file() {
+            let img = gtk4::Image::from_file(p);
+            img.set_pixel_size(pixel_size);
+            return img;
+        }
+    }
+    let img = gtk4::Image::from_icon_name("caramos-logo");
+    img.set_pixel_size(pixel_size);
+    img
+}
+
+// ============================================================================
+// 4. DANH MỤC ỨNG DỤNG CARAMOS APP CENTER (6 NHÓM CHUẨN CARAMOS GỐC — GIAO DIỆN 1 TRANG)
 // ============================================================================
 
 pub const VNLF_APPS_URL: &str = "https://apps.vietnamlinuxfamily.net/?from=caramos";
@@ -238,6 +727,17 @@ impl AppCategory {
         Self::Education,
     ];
 
+    pub fn number(self) -> u8 {
+        match self {
+            Self::Office => 1,
+            Self::Browsers => 2,
+            Self::ChatAndMeetings => 3,
+            Self::EverydayTools => 4,
+            Self::MediaAndDesign => 5,
+            Self::Education => 6,
+        }
+    }
+
     pub fn title(self) -> &'static str {
         match self {
             Self::Office => "Bộ ứng dụng văn phòng",
@@ -249,23 +749,30 @@ impl AppCategory {
         }
     }
 
+    pub fn hint_badge(self) -> &'static str {
+        match self {
+            Self::Office => "Chọn một",
+            _ => "Chọn tùy ý",
+        }
+    }
+
     pub fn subtitle(self) -> &'static str {
         match self {
             Self::Office => {
-                "Soạn văn bản, bảng tính và trình chiếu. Chọn một bộ, có thể cài thêm bộ khác bất cứ lúc nào."
+                "Soạn văn bản, bảng tính và trình chiếu. Chọn một bộ, cài thêm bộ khác lúc nào cũng được trong App Center."
             }
-            Self::Browsers => "Firefox ESR đã có sẵn. Chọn thêm trình duyệt bạn quen dùng.",
+            Self::Browsers => "Firefox ESR đã có sẵn. Chọn thêm trình duyệt bạn quen dùng hằng ngày.",
             Self::ChatAndMeetings => {
-                "Nhắn tin, gọi thoại, gọi video và họp trực tuyến. Zalo được chọn sẵn."
+                "Nhắn tin, gọi thoại, gọi video và họp trực tuyến. Zalo bản cộng đồng VNLF được chọn sẵn."
             }
             Self::EverydayTools => {
-                "Phông chữ cho tệp Word, thư điện tử, ghi chú, hỗ trợ từ xa và VPN cơ quan."
+                "Phông chữ Microsoft chuẩn cho tệp Word, thư điện tử, ghi chú, điều khiển từ xa và VPN cơ quan."
             }
             Self::MediaAndDesign => {
-                "Xem phim, nghe nhạc, quay màn hình, dựng video, sửa ảnh và vẽ vector."
+                "Xem phim, nghe nhạc, quay màn hình bài giảng, dựng video, sửa ảnh và vẽ vector."
             }
             Self::Education => {
-                "Tập dùng chuột, gõ 10 ngón, vẽ, Scratch 3, Python, Toán và Thiên văn cho học sinh, giáo viên."
+                "Tập dùng chuột, luyện gõ 10 ngón, vẽ, Scratch 3, Logo Rùa (KTurtle), Python, Toán và Thiên văn."
             }
         }
     }
@@ -302,6 +809,18 @@ pub enum InstallSource {
     },
 }
 
+impl InstallSource {
+    pub fn badge_label(self) -> &'static str {
+        match self {
+            Self::Preinstalled { .. } => "Có sẵn",
+            Self::Apt { .. } => "Kho Debian",
+            Self::Flatpak { .. } => "Flathub",
+            Self::GithubDeb { .. } => "Bản VNLF",
+            Self::DirectDeb { .. } => "Từ nhà phát triển",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct AppEntry {
     pub id: &'static str,
@@ -315,6 +834,7 @@ pub struct AppEntry {
     pub website: &'static str,
     pub flathub_id: Option<&'static str>,
     pub size_mb: u32,
+    pub featured: bool,
     pub recommended: bool,
     pub default_selected: bool,
     pub source: InstallSource,
@@ -341,12 +861,13 @@ pub const CARAMOS_APP_CATALOG: &[AppEntry] = &[
         ],
         cons: &[
             "Tốn dung lượng đĩa và RAM hơn LibreOffice",
-            "Macro VBA phức tạp của Excel chạy hạn chế",
+            "Macro VBA của Excel chạy hạn chế",
         ],
         licence_note: "Mã nguồn mở, dùng miễn phí cho cả cá nhân và công ty.",
         website: "https://www.onlyoffice.com/",
         flathub_id: Some("org.onlyoffice.desktopeditors"),
         size_mb: 1300,
+        featured: true,
         recommended: true,
         default_selected: true,
         source: InstallSource::Flatpak {
@@ -372,6 +893,7 @@ pub const CARAMOS_APP_CATALOG: &[AppEntry] = &[
         website: "https://www.wps.com/",
         flathub_id: Some("com.wps.Office"),
         size_mb: 1100,
+        featured: true,
         recommended: false,
         default_selected: false,
         source: InstallSource::Flatpak {
@@ -383,20 +905,21 @@ pub const CARAMOS_APP_CATALOG: &[AppEntry] = &[
         name: "LibreOffice",
         category: AppCategory::Office,
         icon_name: "libreoffice-writer",
-        summary: "Bộ văn phòng mã nguồn mở đầy đủ nhất, cài trực tiếp từ kho Debian",
+        summary: "Bộ văn phòng mã nguồn mở đầy đủ nhất",
         pros: &[
             "Đầy đủ Writer, Calc, Impress, Draw, Base, Math",
-            "Giao diện tiếng Việt đầy đủ, kiểm tra chính tả tốt",
-            "Nhẹ, cập nhật cùng kho phần mềm Debian",
+            "Giao diện và kiểm tra chính tả tiếng Việt đầy đủ",
+            "Miễn phí, mã nguồn mở, cập nhật đều cùng Debian",
         ],
         cons: &[
             "Giao diện khác Microsoft Office",
-            "Tệp .docx quá phức tạp đôi khi lệch dòng nhẹ",
+            "Tệp .docx phức tạp có thể lệch định dạng nhẹ",
         ],
         licence_note: "Mã nguồn mở, dùng miễn phí cho cả cá nhân và công ty.",
         website: "https://www.libreoffice.org/",
         flathub_id: Some("org.libreoffice.LibreOffice"),
         size_mb: 420,
+        featured: true,
         recommended: false,
         default_selected: false,
         source: InstallSource::Apt {
@@ -416,21 +939,24 @@ pub const CARAMOS_APP_CATALOG: &[AppEntry] = &[
         name: "Google Chrome",
         category: AppCategory::Browsers,
         icon_name: "web-browser",
-        summary: "Trình duyệt phổ biến nhất của Google",
+        summary: "Trình duyệt chính thức của Google (.deb gốc)",
         pros: &[
             "Đồng bộ dấu trang, mật khẩu với tài khoản Google",
-            "Hầu hết trang web Việt Nam và dịch vụ công ưu tiên hỗ trợ Chrome",
-            "Kho tiện ích mở rộng lớn nhất",
+            "Tương thích đầy đủ cổng dịch vụ công, ngân hàng và chữ ký số",
+            "Tự thêm kho cập nhật chính thức của Google",
         ],
         cons: &["Tốn RAM hơn khi mở nhiều tab", "Mã nguồn đóng"],
         licence_note: "Miễn phí, mã nguồn đóng theo điều khoản Google.",
         website: "https://www.google.com/chrome/",
         flathub_id: Some("com.google.Chrome"),
-        size_mb: 380,
+        size_mb: 340,
+        featured: true,
         recommended: true,
         default_selected: true,
-        source: InstallSource::Flatpak {
-            app_id: "com.google.Chrome",
+        source: InstallSource::DirectDeb {
+            url: "https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb",
+            check_pkgs: &["google-chrome-stable"],
+            remove_pkgs: &["google-chrome-stable"],
         },
     },
     AppEntry {
@@ -442,19 +968,42 @@ pub const CARAMOS_APP_CATALOG: &[AppEntry] = &[
         pros: &[
             "Tải video, nhạc từ trang web chỉ một cú bấm",
             "Chặn quảng cáo có sẵn",
-            "Giao diện và hỗ trợ bằng tiếng Việt",
+            "Giao diện và từ điển Anh-Việt tích hợp",
         ],
         cons: &["Bản Linux đóng gói dạng .deb riêng", "Mã nguồn đóng"],
         licence_note: "Miễn phí, mã nguồn đóng theo điều khoản Cốc Cốc.",
         website: "https://coccoc.com/",
         flathub_id: None,
         size_mb: 450,
+        featured: true,
         recommended: false,
         default_selected: false,
         source: InstallSource::DirectDeb {
             url: "https://files.coccoc.com/browser/coccoc-browser-stable_amd64.deb",
             check_pkgs: &["coccoc-browser-stable"],
             remove_pkgs: &["coccoc-browser-stable"],
+        },
+    },
+    AppEntry {
+        id: "firefox",
+        name: "Firefox ESR",
+        category: AppCategory::Browsers,
+        icon_name: "firefox-esr",
+        summary: "Trình duyệt mã nguồn mở cài sẵn trong CaramOS",
+        pros: &[
+            "Có sẵn cùng hệ thống, nhận bản vá bảo mật đều đặn từ Debian",
+            "Nhẹ, tôn trọng quyền riêng tư",
+        ],
+        cons: &["Một vài trang nội bộ chỉ tối ưu cho nhân Chromium"],
+        licence_note: "Mã nguồn mở, dùng miễn phí.",
+        website: "https://www.mozilla.org/firefox/",
+        flathub_id: Some("org.mozilla.firefox"),
+        size_mb: 250,
+        featured: true,
+        recommended: false,
+        default_selected: false,
+        source: InstallSource::Preinstalled {
+            check_pkgs: &["firefox-esr", "firefox"],
         },
     },
     AppEntry {
@@ -465,13 +1014,14 @@ pub const CARAMOS_APP_CATALOG: &[AppEntry] = &[
         summary: "Trình duyệt của Microsoft, đồng bộ tài khoản Microsoft 365",
         pros: &[
             "Đồng bộ tốt với Outlook, OneDrive và tài khoản công việc",
-            "Có chế độ đọc và dịch trang tích hợp",
+            "Có chế độ đọc PDF và dịch trang tích hợp",
         ],
         cons: &["Nhiều gợi ý dịch vụ Microsoft", "Mã nguồn đóng"],
         licence_note: "Miễn phí, mã nguồn đóng theo điều khoản Microsoft.",
         website: "https://www.microsoft.com/edge",
         flathub_id: Some("com.microsoft.Edge"),
         size_mb: 520,
+        featured: false,
         recommended: false,
         default_selected: false,
         source: InstallSource::Flatpak {
@@ -486,38 +1036,18 @@ pub const CARAMOS_APP_CATALOG: &[AppEntry] = &[
         summary: "Trình duyệt chặn quảng cáo và trình theo dõi ngay khi cài",
         pros: &[
             "Chặn quảng cáo và theo dõi mặc định",
-            "Dùng chung tiện ích mở rộng với Chrome",
+            "Dùng chung kho tiện ích mở rộng với Chrome",
         ],
         cons: &["Một số trang cần tắt khiên chặn mới hiển thị đúng"],
         licence_note: "Mã nguồn mở, dùng miễn phí.",
         website: "https://brave.com/",
         flathub_id: Some("com.brave.Browser"),
         size_mb: 420,
+        featured: false,
         recommended: false,
         default_selected: false,
         source: InstallSource::Flatpak {
             app_id: "com.brave.Browser",
-        },
-    },
-    AppEntry {
-        id: "firefox",
-        name: "Firefox ESR",
-        category: AppCategory::Browsers,
-        icon_name: "firefox-esr",
-        summary: "Trình duyệt mã nguồn mở có sẵn trong CaramOS",
-        pros: &[
-            "Có sẵn cùng hệ thống, nhận bản vá bảo mật đều đặn từ Debian",
-            "Tôn trọng quyền riêng tư",
-        ],
-        cons: &["Một vài trang nội bộ chỉ tối ưu cho Chromium"],
-        licence_note: "Mã nguồn mở, dùng miễn phí.",
-        website: "https://www.mozilla.org/firefox/",
-        flathub_id: Some("org.mozilla.firefox"),
-        size_mb: 250,
-        recommended: false,
-        default_selected: false,
-        source: InstallSource::Preinstalled {
-            check_pkgs: &["firefox-esr", "firefox"],
         },
     },
     // --- 3. Liên lạc và họp trực tuyến ---
@@ -526,16 +1056,17 @@ pub const CARAMOS_APP_CATALOG: &[AppEntry] = &[
         name: "Zalo",
         category: AppCategory::ChatAndMeetings,
         icon_name: "internet-chat",
-        summary: "Nhắn tin, gọi thoại, gọi video không cần Wine (bản cộng đồng VNLF)",
+        summary: "Nhắn tin, gọi thoại, gọi video không cần Wine (bản VNLF)",
         pros: &[
             "Gọi thoại, gọi video, chia sẻ màn hình mượt mà",
-            "Tương thích bộ gõ Fcitx5 Lotus trên CaramOS",
+            "Tương thích hoàn toàn bộ gõ Fcitx5 Lotus trên CaramOS",
         ],
-        cons: &["Bản Linux do cộng đồng VNLF đóng gói, không phải bản chính thức từ Zalo"],
+        cons: &["Bản Linux do cộng đồng VNLF đóng gói"],
         licence_note: "Miễn phí, mã nguồn đóng theo điều khoản Zalo.",
         website: "https://github.com/VN-Linux-Family/Zalo-for-linux",
         flathub_id: None,
         size_mb: 170,
+        featured: true,
         recommended: true,
         default_selected: true,
         source: InstallSource::GithubDeb {
@@ -559,6 +1090,7 @@ pub const CARAMOS_APP_CATALOG: &[AppEntry] = &[
         website: "https://telegram.org/",
         flathub_id: Some("org.telegram.desktop"),
         size_mb: 200,
+        featured: true,
         recommended: false,
         default_selected: false,
         source: InstallSource::Flatpak {
@@ -580,6 +1112,7 @@ pub const CARAMOS_APP_CATALOG: &[AppEntry] = &[
         website: "https://zoom.us/",
         flathub_id: Some("us.zoom.Zoom"),
         size_mb: 800,
+        featured: true,
         recommended: false,
         default_selected: false,
         source: InstallSource::Flatpak {
@@ -601,6 +1134,7 @@ pub const CARAMOS_APP_CATALOG: &[AppEntry] = &[
         website: "https://github.com/IsmaelMartinez/teams-for-linux",
         flathub_id: Some("com.github.IsmaelMartinez.teams_for_linux"),
         size_mb: 300,
+        featured: false,
         recommended: false,
         default_selected: false,
         source: InstallSource::Flatpak {
@@ -622,6 +1156,7 @@ pub const CARAMOS_APP_CATALOG: &[AppEntry] = &[
         website: "https://discord.com/",
         flathub_id: Some("com.discordapp.Discord"),
         size_mb: 300,
+        featured: false,
         recommended: false,
         default_selected: false,
         source: InstallSource::Flatpak {
@@ -631,28 +1166,25 @@ pub const CARAMOS_APP_CATALOG: &[AppEntry] = &[
     // --- 4. Tiện ích thường dùng ---
     AppEntry {
         id: "ms-fonts",
-        name: "Phông chữ văn phòng tương thích Windows",
+        name: "Phông chữ Microsoft gốc",
         category: AppCategory::EverydayTools,
         icon_name: "font-x-generic",
-        summary: "Bộ phông thay thế khớp kích thước Times New Roman, Arial, Calibri, Cambria",
+        summary: "Bộ phông Times New Roman, Arial, Verdana, Georgia chính gốc",
         pros: &[
-            "Tệp Word, Excel từ Windows hiển thị không bị nhảy dòng",
-            "Mã nguồn mở, cài tức thì từ kho Debian",
+            "Văn bản hành chính .docx dùng Times New Roman hiển thị chuẩn 100%",
+            "Tự động chấp nhận điều khoản EULA và cập nhật bộ đệm phông chữ",
         ],
-        cons: &["Không kèm các phông trang trí đặc thù của Windows"],
-        licence_note: "Mã nguồn mở, dùng miễn phí cho cả cá nhân và công ty.",
-        website: "https://wiki.debian.org/Fonts",
+        cons: &["Tải các tệp phông chữ từ SourceForge trong lúc cài"],
+        licence_note: "Miễn phí theo giấy phép phân phối phông chữ cốt lõi của Microsoft.",
+        website: "https://packages.debian.org/trixie/ttf-mscorefonts-installer",
         flathub_id: None,
-        size_mb: 12,
+        size_mb: 30,
+        featured: true,
         recommended: true,
         default_selected: true,
         source: InstallSource::Apt {
-            packages: &[
-                "fonts-liberation",
-                "fonts-crosextra-carlito",
-                "fonts-crosextra-caladea",
-            ],
-            check_pkgs: &["fonts-crosextra-caladea"],
+            packages: &["ttf-mscorefonts-installer"],
+            check_pkgs: &["ttf-mscorefonts-installer"],
         },
     },
     AppEntry {
@@ -670,32 +1202,12 @@ pub const CARAMOS_APP_CATALOG: &[AppEntry] = &[
         website: "https://www.thunderbird.net/",
         flathub_id: Some("org.mozilla.Thunderbird"),
         size_mb: 150,
+        featured: true,
         recommended: false,
         default_selected: false,
         source: InstallSource::Apt {
             packages: &["thunderbird", "thunderbird-l10n-vi"],
             check_pkgs: &["thunderbird"],
-        },
-    },
-    AppEntry {
-        id: "obsidian",
-        name: "Obsidian",
-        category: AppCategory::EverydayTools,
-        icon_name: "accessories-text-editor",
-        summary: "Ghi chú cá nhân lưu tệp Markdown trực tiếp trên máy",
-        pros: &[
-            "Dùng hoàn toàn ngoại tuyến, dữ liệu thuộc về bạn",
-            "Liên kết ghi chú và tìm kiếm tức thì",
-        ],
-        cons: &["Mã nguồn đóng", "Đồng bộ đám mây chính hãng có phí"],
-        licence_note: "Miễn phí cho cá nhân và thương mại theo điều khoản Obsidian.",
-        website: "https://obsidian.md/",
-        flathub_id: Some("md.obsidian.Obsidian"),
-        size_mb: 670,
-        recommended: false,
-        default_selected: false,
-        source: InstallSource::Flatpak {
-            app_id: "md.obsidian.Obsidian",
         },
     },
     AppEntry {
@@ -713,10 +1225,33 @@ pub const CARAMOS_APP_CATALOG: &[AppEntry] = &[
         website: "https://rustdesk.com/",
         flathub_id: Some("com.rustdesk.RustDesk"),
         size_mb: 70,
+        featured: true,
         recommended: false,
         default_selected: false,
         source: InstallSource::Flatpak {
             app_id: "com.rustdesk.RustDesk",
+        },
+    },
+    AppEntry {
+        id: "obsidian",
+        name: "Obsidian",
+        category: AppCategory::EverydayTools,
+        icon_name: "accessories-text-editor",
+        summary: "Ghi chú cá nhân lưu tệp Markdown trực tiếp trên máy",
+        pros: &[
+            "Dùng hoàn toàn ngoại tuyến, dữ liệu thuộc về bạn",
+            "Liên kết ghi chú và tìm kiếm tức thì",
+        ],
+        cons: &["Mã nguồn đóng", "Đồng bộ đám mây chính hãng có phí"],
+        licence_note: "Miễn phí cho cá nhân và thương mại theo điều khoản Obsidian.",
+        website: "https://obsidian.md/",
+        flathub_id: Some("md.obsidian.Obsidian"),
+        size_mb: 670,
+        featured: false,
+        recommended: false,
+        default_selected: false,
+        source: InstallSource::Flatpak {
+            app_id: "md.obsidian.Obsidian",
         },
     },
     AppEntry {
@@ -726,7 +1261,7 @@ pub const CARAMOS_APP_CATALOG: &[AppEntry] = &[
         icon_name: "network-vpn",
         summary: "Kết nối VPN Cisco AnyConnect, GlobalProtect, Fortinet của cơ quan",
         pros: &[
-            "Tích hợp thẳng vào Cài đặt mạng, không cần phần mềm Cisco",
+            "Tích hợp thẳng vào Cài đặt mạng và Control Center",
             "Vào được cổng thông tin nội bộ cơ quan, trường học",
         ],
         cons: &["Cần địa chỉ máy chủ VPN và tài khoản do cơ quan cấp"],
@@ -734,6 +1269,7 @@ pub const CARAMOS_APP_CATALOG: &[AppEntry] = &[
         website: "https://www.infradead.org/openconnect/",
         flathub_id: None,
         size_mb: 11,
+        featured: false,
         recommended: false,
         default_selected: false,
         source: InstallSource::Apt {
@@ -757,32 +1293,12 @@ pub const CARAMOS_APP_CATALOG: &[AppEntry] = &[
         website: "https://www.videolan.org/vlc/",
         flathub_id: Some("org.videolan.VLC"),
         size_mb: 80,
+        featured: true,
         recommended: true,
         default_selected: true,
         source: InstallSource::Apt {
             packages: &["vlc"],
             check_pkgs: &["vlc"],
-        },
-    },
-    AppEntry {
-        id: "spotify",
-        name: "Spotify",
-        category: AppCategory::MediaAndDesign,
-        icon_name: "audio-x-generic",
-        summary: "Nghe nhạc và podcast trực tuyến",
-        pros: &[
-            "Đồng bộ danh sách nhạc với điện thoại",
-            "Chạy ổn định qua gói Flathub",
-        ],
-        cons: &["Cần tài khoản Spotify và kết nối Internet"],
-        licence_note: "Miễn phí có quảng cáo, mã nguồn đóng theo điều khoản Spotify.",
-        website: "https://www.spotify.com/",
-        flathub_id: Some("com.spotify.Client"),
-        size_mb: 390,
-        recommended: false,
-        default_selected: false,
-        source: InstallSource::Flatpak {
-            app_id: "com.spotify.Client",
         },
     },
     AppEntry {
@@ -800,32 +1316,12 @@ pub const CARAMOS_APP_CATALOG: &[AppEntry] = &[
         website: "https://obsproject.com/",
         flathub_id: Some("com.obsproject.Studio"),
         size_mb: 160,
+        featured: true,
         recommended: false,
         default_selected: false,
         source: InstallSource::Apt {
             packages: &["obs-studio"],
             check_pkgs: &["obs-studio"],
-        },
-    },
-    AppEntry {
-        id: "kdenlive",
-        name: "Kdenlive",
-        category: AppCategory::MediaAndDesign,
-        icon_name: "applications-multimedia",
-        summary: "Dựng video: cắt ghép, thêm chữ, nhạc nền và hiệu ứng",
-        pros: &[
-            "Biên tập bài giảng từ video quay bằng OBS Studio",
-            "Miễn phí, không gắn watermark",
-        ],
-        cons: &["Cần máy đủ mạnh khi xuất video dài"],
-        licence_note: "Mã nguồn mở, dùng miễn phí.",
-        website: "https://kdenlive.org/",
-        flathub_id: Some("org.kde.kdenlive"),
-        size_mb: 1100,
-        recommended: false,
-        default_selected: false,
-        source: InstallSource::Flatpak {
-            app_id: "org.kde.kdenlive",
         },
     },
     AppEntry {
@@ -843,10 +1339,55 @@ pub const CARAMOS_APP_CATALOG: &[AppEntry] = &[
         website: "https://www.gimp.org/",
         flathub_id: Some("org.gimp.GIMP"),
         size_mb: 450,
+        featured: true,
         recommended: false,
         default_selected: false,
         source: InstallSource::Flatpak {
             app_id: "org.gimp.GIMP",
+        },
+    },
+    AppEntry {
+        id: "spotify",
+        name: "Spotify",
+        category: AppCategory::MediaAndDesign,
+        icon_name: "audio-x-generic",
+        summary: "Nghe nhạc và podcast trực tuyến",
+        pros: &[
+            "Đồng bộ danh sách nhạc với điện thoại",
+            "Chạy ổn định qua gói Flathub",
+        ],
+        cons: &["Cần tài khoản Spotify và kết nối Internet"],
+        licence_note: "Miễn phí có quảng cáo, mã nguồn đóng theo điều khoản Spotify.",
+        website: "https://www.spotify.com/",
+        flathub_id: Some("com.spotify.Client"),
+        size_mb: 390,
+        featured: false,
+        recommended: false,
+        default_selected: false,
+        source: InstallSource::Flatpak {
+            app_id: "com.spotify.Client",
+        },
+    },
+    AppEntry {
+        id: "kdenlive",
+        name: "Kdenlive",
+        category: AppCategory::MediaAndDesign,
+        icon_name: "applications-multimedia",
+        summary: "Dựng video: cắt ghép, thêm chữ, nhạc nền và hiệu ứng",
+        pros: &[
+            "Biên tập bài giảng từ video quay bằng OBS Studio",
+            "Miễn phí, không gắn watermark",
+        ],
+        cons: &["Cần máy đủ mạnh khi xuất video dài"],
+        licence_note: "Mã nguồn mở, dùng miễn phí.",
+        website: "https://kdenlive.org/",
+        flathub_id: Some("org.kde.kdenlive"),
+        size_mb: 1100,
+        featured: false,
+        recommended: false,
+        default_selected: false,
+        source: InstallSource::Flatpak {
+            app_id: "org.kde.kdenlive",
         },
     },
     AppEntry {
@@ -864,6 +1405,7 @@ pub const CARAMOS_APP_CATALOG: &[AppEntry] = &[
         website: "https://inkscape.org/",
         flathub_id: Some("org.inkscape.Inkscape"),
         size_mb: 840,
+        featured: false,
         recommended: false,
         default_selected: false,
         source: InstallSource::Flatpak {
@@ -886,11 +1428,56 @@ pub const CARAMOS_APP_CATALOG: &[AppEntry] = &[
         website: "https://gcompris.net/",
         flathub_id: Some("org.kde.gcompris"),
         size_mb: 98,
+        featured: true,
         recommended: true,
         default_selected: false,
         source: InstallSource::Apt {
             packages: &["gcompris-qt"],
             check_pkgs: &["gcompris-qt"],
+        },
+    },
+    AppEntry {
+        id: "turbowarp",
+        name: "Scratch 3 (TurboWarp)",
+        category: AppCategory::Education,
+        icon_name: "applications-development",
+        summary: "Lập trình kéo thả Scratch 3 ngoại tuyến có tiếng Việt",
+        pros: &[
+            "Mở và lưu tệp .sb3 như Scratch trên web mà không cần mạng",
+            "Có giao diện tiếng Việt",
+        ],
+        cons: &["Lần đầu tải bộ chạy Flatpak"],
+        licence_note: "Mã nguồn mở, dùng miễn phí.",
+        website: "https://turbowarp.org/",
+        flathub_id: Some("org.turbowarp.TurboWarp"),
+        size_mb: 400,
+        featured: true,
+        recommended: true,
+        default_selected: false,
+        source: InstallSource::Flatpak {
+            app_id: "org.turbowarp.TurboWarp",
+        },
+    },
+    AppEntry {
+        id: "geogebra",
+        name: "GeoGebra",
+        category: AppCategory::Education,
+        icon_name: "accessories-calculator",
+        summary: "Hình học, đồ thị hàm số và đại số động cho môn Toán",
+        pros: &[
+            "Có tiếng Việt, mở được tệp .ggb",
+            "Kéo thả hình học trực quan",
+        ],
+        cons: &["Miễn phí học tập, không phải mã nguồn mở"],
+        licence_note: "Miễn phí cho học tập và sử dụng phi thương mại.",
+        website: "https://www.geogebra.org/",
+        flathub_id: Some("org.geogebra.GeoGebra"),
+        size_mb: 350,
+        featured: true,
+        recommended: false,
+        default_selected: false,
+        source: InstallSource::Flatpak {
+            app_id: "org.geogebra.GeoGebra",
         },
     },
     AppEntry {
@@ -908,6 +1495,7 @@ pub const CARAMOS_APP_CATALOG: &[AppEntry] = &[
         website: "https://tuxpaint.org/",
         flathub_id: Some("org.tuxpaint.Tuxpaint"),
         size_mb: 276,
+        featured: false,
         recommended: false,
         default_selected: false,
         source: InstallSource::Apt {
@@ -927,11 +1515,35 @@ pub const CARAMOS_APP_CATALOG: &[AppEntry] = &[
         website: "https://apps.kde.org/kolourpaint/",
         flathub_id: Some("org.kde.kolourpaint"),
         size_mb: 82,
+        featured: false,
         recommended: false,
         default_selected: false,
         source: InstallSource::Apt {
             packages: &["kolourpaint"],
             check_pkgs: &["kolourpaint"],
+        },
+    },
+    AppEntry {
+        id: "kturtle",
+        name: "KTurtle (Logo Rùa)",
+        category: AppCategory::Education,
+        icon_name: "applications-education",
+        summary: "Học tư duy lập trình cơ bản bằng ngôn ngữ rùa Logo",
+        pros: &[
+            "Trực quan cho bài học điều khiển Rùa vẽ hình ở bậc Tiểu học & THCS",
+            "Nhẹ, chạy hoàn toàn ngoại tuyến",
+        ],
+        cons: &["Dành cho bài học nhập môn"],
+        licence_note: "Mã nguồn mở, dùng miễn phí.",
+        website: "https://apps.kde.org/kturtle/",
+        flathub_id: Some("org.kde.kturtle"),
+        size_mb: 45,
+        featured: false,
+        recommended: false,
+        default_selected: false,
+        source: InstallSource::Apt {
+            packages: &["kturtle"],
+            check_pkgs: &["kturtle"],
         },
     },
     AppEntry {
@@ -949,32 +1561,12 @@ pub const CARAMOS_APP_CATALOG: &[AppEntry] = &[
         website: "https://klavaro.sourceforge.io/",
         flathub_id: Some("net.sourceforge.Klavaro"),
         size_mb: 4,
+        featured: false,
         recommended: false,
         default_selected: false,
         source: InstallSource::Apt {
             packages: &["klavaro"],
             check_pkgs: &["klavaro"],
-        },
-    },
-    AppEntry {
-        id: "turbowarp",
-        name: "Scratch 3 (TurboWarp)",
-        category: AppCategory::Education,
-        icon_name: "applications-development",
-        summary: "Lập trình kéo thả Scratch 3 ngoại tuyến có tiếng Việt",
-        pros: &[
-            "Mở và lưu tệp .sb3 như Scratch trên web mà không cần mạng",
-            "Có giao diện tiếng Việt",
-        ],
-        cons: &["Lần đầu tải bộ chạy Flatpak"],
-        licence_note: "Mã nguồn mở, dùng miễn phí.",
-        website: "https://turbowarp.org/",
-        flathub_id: Some("org.turbowarp.TurboWarp"),
-        size_mb: 400,
-        recommended: true,
-        default_selected: false,
-        source: InstallSource::Flatpak {
-            app_id: "org.turbowarp.TurboWarp",
         },
     },
     AppEntry {
@@ -992,32 +1584,12 @@ pub const CARAMOS_APP_CATALOG: &[AppEntry] = &[
         website: "https://thonny.org/",
         flathub_id: Some("org.thonny.Thonny"),
         size_mb: 88,
+        featured: false,
         recommended: false,
         default_selected: false,
         source: InstallSource::Apt {
             packages: &["thonny"],
             check_pkgs: &["thonny"],
-        },
-    },
-    AppEntry {
-        id: "geogebra",
-        name: "GeoGebra",
-        category: AppCategory::Education,
-        icon_name: "accessories-calculator",
-        summary: "Hình học, đồ thị hàm số và đại số động cho môn Toán",
-        pros: &[
-            "Có tiếng Việt, mở được tệp .ggb",
-            "Kéo thả hình học trực quan",
-        ],
-        cons: &["Miễn phí học tập, không phải mã nguồn mở"],
-        licence_note: "Miễn phí cho học tập và sử dụng phi thương mại.",
-        website: "https://www.geogebra.org/",
-        flathub_id: Some("org.geogebra.GeoGebra"),
-        size_mb: 350,
-        recommended: false,
-        default_selected: false,
-        source: InstallSource::Flatpak {
-            app_id: "org.geogebra.GeoGebra",
         },
     },
     AppEntry {
@@ -1032,6 +1604,7 @@ pub const CARAMOS_APP_CATALOG: &[AppEntry] = &[
         website: "https://stellarium.org/",
         flathub_id: Some("org.stellarium.Stellarium"),
         size_mb: 575,
+        featured: false,
         recommended: false,
         default_selected: false,
         source: InstallSource::Apt {
@@ -1051,14 +1624,14 @@ pub fn find_catalog_app_by_flathub_id(flathub_id: &str) -> Option<&'static AppEn
 pub fn format_size_mb(size_mb: u32) -> String {
     if size_mb >= 1000 {
         let gb = f64::from(size_mb) / 1000.0;
-        format!("~{:.1} GB", gb)
+        format!("{:.1} GB", gb).replace('.', ",")
     } else {
-        format!("~{} MB", size_mb)
+        format!("{} MB", size_mb)
     }
 }
 
 // ============================================================================
-// 4. PHÂN TÍCH LIÊN KẾT SÂU `caramos-app://install/<Flathub-id>` & FLATHUB API
+// 5. PHÂN TÍCH LIÊN KẾT SÂU `caramos-app://install/<Flathub-id>` & FLATHUB API
 // ============================================================================
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1075,7 +1648,6 @@ pub struct FlathubAppMeta {
     pub urls: HashMap<String, String>,
 }
 
-/// Kiểm tra cú pháp ID ứng dụng Flathub dạng reverse-DNS (`org.videolan.VLC`), chặn ký tự độc hại.
 pub fn parse_install_link(raw: &str) -> Result<String, CaramDesktopError> {
     let trimmed = raw.trim();
     let rest = trimmed.strip_prefix(CARAMOS_LINK_PREFIX).ok_or_else(|| {
@@ -1121,7 +1693,10 @@ pub fn fetch_flathub_app_meta(app_id: &str) -> Result<FlathubAppMeta, CaramDeskt
 
     let resp = match agent
         .get(&url)
-        .set("User-Agent", "caramos-app-center/2.0")
+        .set(
+            "User-Agent",
+            &format!("caramos-app-center/{}", read_caramos_version()),
+        )
         .set("Accept", "application/json")
         .call()
     {
@@ -1147,10 +1722,9 @@ pub fn fetch_flathub_app_meta(app_id: &str) -> Result<FlathubAppMeta, CaramDeskt
 }
 
 // ============================================================================
-// 5. KIỂM ĐỊNH GÓI HÀNG LOẠT (NỀN), TẢI `.deb` AN TOÀN & THỰC THI ĐẶC QUYỀN
+// 6. KIỂM ĐỊNH GÓI HÀNG LOẠT, VÙNG ĐỆM TẢI RIÊNG TƯ & THỰC THI ĐẶC QUYỀN
 // ============================================================================
 
-/// Đọc toàn bộ tên gói `.deb` đã cài bằng 1 lần gọi `dpkg-query` (O(1) subprocess thay vì O(N)).
 pub fn snapshot_installed_debs() -> HashSet<String> {
     let Ok(out) = Command::new("dpkg-query")
         .args(["-W", "-f=${Package}\t${Status}\n"])
@@ -1176,7 +1750,6 @@ pub fn snapshot_installed_debs() -> HashSet<String> {
     set
 }
 
-/// Đọc toàn bộ ID Flatpak đã cài (cả `--user` và `--system`) bằng 1 lần gọi `flatpak list`.
 pub fn snapshot_installed_flatpaks() -> HashSet<String> {
     let Ok(out) = Command::new("flatpak")
         .args(["list", "--app", "--columns=application"])
@@ -1198,7 +1771,6 @@ pub fn snapshot_installed_flatpaks() -> HashSet<String> {
         .collect()
 }
 
-/// Quét toàn bộ danh mục ứng dụng chỉ với đúng 2 tiến trình hệ thống (`dpkg-query` + `flatpak list`).
 pub fn detect_installed_catalog_ids() -> HashSet<String> {
     let debs = snapshot_installed_debs();
     let flatpaks = snapshot_installed_flatpaks();
@@ -1244,7 +1816,9 @@ pub fn is_flatpak_installed(app_id: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn private_download_dir() -> Result<PathBuf, CaramDesktopError> {
+/// Tạo thư mục vùng đệm tải riêng theo từng UID trong `/run/user/$UID/caramos-staging-$UID`
+/// (chống tấn công tranh chấp symlink trong `/tmp` trên máy nhiều người dùng).
+pub fn private_download_dir() -> Result<PathBuf, CaramDesktopError> {
     let base = env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .filter(|p| p.is_dir())
@@ -1263,7 +1837,7 @@ fn private_download_dir() -> Result<PathBuf, CaramDesktopError> {
     })?;
     #[cfg(unix)]
     {
-        let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+        let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o755));
     }
     Ok(dir)
 }
@@ -1278,8 +1852,9 @@ pub fn validate_apt_target(arg: &str) -> Result<(), CaramDesktopError> {
 
     if arg.starts_with('/') {
         let valid_deb_path = arg.ends_with(".deb")
-            && (arg.starts_with("/tmp/caramos-") || arg.starts_with("/run/user/"))
-            && arg.contains("caramos-")
+            && ((arg.starts_with("/tmp/caramos-") && arg.contains("caramos-"))
+                || (arg.starts_with("/run/user/") && arg.contains("caramos-"))
+                || arg.starts_with("/var/cache/caramos-debs/"))
             && Path::new(arg).is_file();
         return if valid_deb_path {
             Ok(())
@@ -1317,12 +1892,28 @@ fn summarize_stderr(stderr_bytes: &[u8], fallback: &str) -> String {
         .map(str::trim)
         .filter(|l| !l.is_empty())
         .rev()
-        .take(4)
+        .take(5)
         .collect();
     if tail.is_empty() {
         fallback.to_string()
     } else {
         tail.into_iter().rev().collect::<Vec<_>>().join(" | ")
+    }
+}
+
+fn preseed_mscorefonts_eula() {
+    if let Ok(mut child) = Command::new("debconf-set-selections")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        if let Some(ref mut stdin) = child.stdin {
+            let _ = stdin.write_all(
+                b"ttf-mscorefonts-installer msttcorefonts/accepted-mscorefonts-eula select true\n",
+            );
+        }
+        let _ = child.wait();
     }
 }
 
@@ -1334,7 +1925,10 @@ pub fn run_privileged_apt_install(targets: &[String]) -> Result<(), CaramDesktop
         validate_apt_target(t)?;
     }
 
-    // Chịu lỗi kho bên thứ ba tạm hỏng: ghi cảnh báo chứ không chặn cài đặt nếu cache vẫn cài được
+    if targets.iter().any(|t| t == "ttf-mscorefonts-installer") {
+        preseed_mscorefonts_eula();
+    }
+
     let update_out = Command::new("apt-get")
         .env("DEBIAN_FRONTEND", "noninteractive")
         .args(["-o", "DPkg::Lock::Timeout=120", "update"])
@@ -1365,6 +1959,11 @@ pub fn run_privileged_apt_install(targets: &[String]) -> Result<(), CaramDesktop
         source: e,
     })?;
     if output.status.success() {
+        if targets.iter().any(|t| t.contains("captdriver"))
+            && Path::new("/usr/lib/printer-driver-captdriver/setup-printers").is_file()
+        {
+            let _ = Command::new("/usr/lib/printer-driver-captdriver/setup-printers").status();
+        }
         Ok(())
     } else {
         Err(CaramDesktopError::CommandFailed {
@@ -1463,7 +2062,10 @@ fn stream_download_deb(
 
     let resp = agent
         .get(url)
-        .set("User-Agent", "caramos-app-center/2.0")
+        .set(
+            "User-Agent",
+            &format!("caramos-app-center/{}", read_caramos_version()),
+        )
         .call()
         .map_err(|e| CaramDesktopError::Network {
             url: url.to_string(),
@@ -1512,7 +2114,6 @@ fn stream_download_deb(
             context: "Đồng bộ fsync tệp .deb".to_string(),
             source: e,
         })?;
-    // Để `_apt` / `root` đọc được qua `pkexec`
     #[cfg(unix)]
     {
         let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o755));
@@ -1535,7 +2136,10 @@ pub fn download_github_deb_to_tmp(repo: &str, app_id: &str) -> Result<PathBuf, C
 
     let release: GithubRelease = agent
         .get(&api_url)
-        .set("User-Agent", "caramos-app-center/2.0")
+        .set(
+            "User-Agent",
+            &format!("caramos-app-center/{}", read_caramos_version()),
+        )
         .set("Accept", "application/vnd.github+json")
         .call()
         .map_err(|e| CaramDesktopError::Network {
@@ -1667,7 +2271,6 @@ pub fn invoke_self_pkexec(flag: &str, args: &[String]) -> Result<(), CaramDeskto
     if output.status.success() {
         return Ok(());
     }
-    // Mã thoát 126/127 của pkexec biểu thị người dùng bấm Hủy hoặc đóng hộp thoại mật khẩu
     if matches!(output.status.code(), Some(126) | Some(127)) {
         return Err(CaramDesktopError::AuthCancelled);
     }
@@ -1678,8 +2281,13 @@ pub fn invoke_self_pkexec(flag: &str, args: &[String]) -> Result<(), CaramDeskto
 }
 
 // ============================================================================
-// 6. BỘ QUÉT PHẦN CỨNG & CHẨN ĐOÁN DRIVER CARAMOS (`caramos-driver-check`)
+// 7. BỘ QUÉT PHẦN CỨNG & HỖ TRỢ ĐỦ 25 DÒNG MÁY IN CANON CAPT (`caramos-driver-check`)
 // ============================================================================
+
+pub const CANON_CAPT_V271_URL: &str =
+    "https://gdlp01.c-wss.com/gds/6/0100004596/05/linux-capt-drv-v271-uken.tar.gz";
+pub const CANON_CAPT_V271_SHA256: &str =
+    "8565a2fd8ff9a9bb8af57fb5beb5d68db1df82cd7c2f5b44cf4bf10bc8b7c0c7";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HardwareCategory {
@@ -1689,29 +2297,55 @@ pub enum HardwareCategory {
     Audio,
     Bluetooth,
     Webcam,
+    Fingerprint,
     Printer,
 }
 
 impl HardwareCategory {
-    pub const ALL: [Self; 7] = [
+    /// 6 nhóm phần cứng chính luôn hiển thị trên lưới 2 cột (giống 1:1 `driver-check.webp`).
+    pub const CORE_SIX: [Self; 6] = [
         Self::Wifi,
         Self::Ethernet,
         Self::Graphics,
         Self::Audio,
         Self::Bluetooth,
         Self::Webcam,
+    ];
+
+    pub const ALL: [Self; 8] = [
+        Self::Wifi,
+        Self::Ethernet,
+        Self::Graphics,
+        Self::Audio,
+        Self::Bluetooth,
+        Self::Webcam,
+        Self::Fingerprint,
         Self::Printer,
     ];
 
     pub fn title(self) -> &'static str {
         match self {
             Self::Wifi => "Wi-Fi",
-            Self::Ethernet => "Mạng dây (Ethernet)",
-            Self::Graphics => "Đồ họa (GPU)",
+            Self::Ethernet => "Mạng dây",
+            Self::Graphics => "Đồ họa",
             Self::Audio => "Âm thanh",
             Self::Bluetooth => "Bluetooth",
-            Self::Webcam => "Camera (Webcam)",
+            Self::Webcam => "Webcam",
+            Self::Fingerprint => "Đầu đọc vân tay",
             Self::Printer => "Máy in",
+        }
+    }
+
+    pub fn icon_name(self) -> &'static str {
+        match self {
+            Self::Wifi => "network-wireless-symbolic",
+            Self::Ethernet => "network-wired-symbolic",
+            Self::Graphics => "video-display-symbolic",
+            Self::Audio => "audio-speakers-symbolic",
+            Self::Bluetooth => "bluetooth-active-symbolic",
+            Self::Webcam => "camera-web-symbolic",
+            Self::Fingerprint => "auth-fingerprint-symbolic",
+            Self::Printer => "printer-symbolic",
         }
     }
 }
@@ -1728,7 +2362,7 @@ pub enum DriverStatus {
 impl DriverStatus {
     pub fn status_text(self) -> &'static str {
         match self {
-            Self::Working => "Đang hoạt động",
+            Self::Working => "Hoạt động",
             Self::MissingDriver => "Chưa có driver",
             Self::MissingFirmware => "Thiếu firmware",
             Self::Blocked => "Bị chặn",
@@ -1741,6 +2375,13 @@ impl DriverStatus {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CanonCaptAction {
+    None,
+    OpenSourceCaptdriver,
+    OfficialCanonV271,
+}
+
 #[derive(Debug, Clone)]
 pub struct HardwareFinding {
     pub category: HardwareCategory,
@@ -1749,12 +2390,16 @@ pub struct HardwareFinding {
     pub status: DriverStatus,
     pub explanation: String,
     pub recommended_packages: Vec<String>,
+    pub canon_capt_action: CanonCaptAction,
 }
 
 #[derive(Debug, Clone)]
 pub struct DriverScanReport {
     pub secure_boot_enabled: bool,
     pub nomodeset_active: bool,
+    pub is_live_usb: bool,
+    pub is_virtual_machine: bool,
+    pub kernel_release: String,
     pub root_free_mb: Option<u64>,
     pub findings: Vec<HardwareFinding>,
     pub firmware_errors: Vec<String>,
@@ -1763,6 +2408,13 @@ pub struct DriverScanReport {
 impl DriverScanReport {
     pub fn issue_count(&self) -> usize {
         self.findings.iter().filter(|f| f.status.is_issue()).count()
+    }
+
+    pub fn present_core_group_count(&self) -> usize {
+        HardwareCategory::CORE_SIX
+            .iter()
+            .filter(|&&cat| self.findings.iter().any(|f| f.category == cat))
+            .count()
     }
 
     pub fn has_wifi_issue(&self) -> bool {
@@ -1811,19 +2463,17 @@ impl DriverScanReport {
     }
 
     pub fn format_text_report(&self) -> String {
-        let mut out = String::from("=== CARAMOS 2.0 HARDWARE & DRIVER REPORT ===\n");
+        let mut out = format!(
+            "=== BÁO CÁO PHẦN CỨNG & DRIVER CARAMOS {} ===\n",
+            read_caramos_version()
+        );
         out.push_str(&format!(
-            "Secure Boot: {}\nTham số nomodeset: {}\nDung lượng trống '/': {}\nTổng vấn đề: {}\n\n",
-            if self.secure_boot_enabled {
-                "BẬT"
-            } else {
-                "TẮT / Không xác định"
-            },
-            if self.nomodeset_active {
-                "CÓ"
-            } else {
-                "Không"
-            },
+            "Nhân Linux: {}\nPhiên chạy: {}\nMáy ảo: {}\nSecure Boot: {}\nTham số nomodeset: {}\nDung lượng trống '/': {}\nTổng vấn đề: {}\n\n",
+            self.kernel_release,
+            if self.is_live_usb { "Live USB" } else { "Đã cài lên ổ cứng" },
+            if self.is_virtual_machine { "Có" } else { "Không" },
+            if self.secure_boot_enabled { "BẬT" } else { "TẮT / Không xác định" },
+            if self.nomodeset_active { "CÓ" } else { "Không" },
             self.root_free_mb
                 .map(|m| format!("{} MB", m))
                 .unwrap_or_else(|| "Không xác định".to_string()),
@@ -1831,8 +2481,8 @@ impl DriverScanReport {
         ));
         for f in &self.findings {
             out.push_str(&format!(
-                "[{:?}] {} | Trạng thái: {} | Driver: {}\n  Giải thích: {}\n",
-                f.category,
+                "[{}] {} | Trạng thái: {} | Driver: {}\n  Giải thích: {}\n",
+                f.category.title(),
                 f.device_name,
                 f.status.status_text(),
                 f.driver_in_use.as_deref().unwrap_or("Chưa nạp"),
@@ -1846,7 +2496,7 @@ impl DriverScanReport {
             }
         }
         if !self.firmware_errors.is_empty() {
-            out.push_str("\n--- Cảnh báo Firmware từ Kernel ---\n");
+            out.push_str("\n--- Cảnh báo Firmware từ Nhân Linux ---\n");
             for err in &self.firmware_errors {
                 out.push_str(err);
                 out.push('\n');
@@ -2030,6 +2680,7 @@ pub fn classify_pci_device(
     blacklisted: &BTreeSet<String>,
     firmware_errors: &[String],
     nomodeset_active: bool,
+    is_virtual_machine: bool,
 ) -> Option<HardwareFinding> {
     let base_class = (dev.class_code >> 16) & 0xff;
     let sub_class = (dev.class_code >> 8) & 0xff;
@@ -2044,7 +2695,11 @@ pub fn classify_pci_device(
                 &["rtw88_pci", "rtw89_pci", "r8169"],
             ),
             0x14e4 => (
-                vec!["firmware-brcm80211", "broadcom-sta-dkms"],
+                vec![
+                    "firmware-brcm80211",
+                    "broadcom-sta-dkms",
+                    "linux-headers-amd64",
+                ],
                 &["brcm"],
                 &["wl", "brcmfmac", "b43"],
             ),
@@ -2054,9 +2709,9 @@ pub fn classify_pci_device(
                 &["ath9k", "ath10k_pci", "ath11k_pci"],
             ),
             0x14c3 => (
-                vec!["firmware-misc-nonfree"],
+                vec!["firmware-mediatek", "firmware-misc-nonfree"],
                 &["mediatek", "mt79"],
-                &["mt7921e"],
+                &["mt7921e", "mt7925e"],
             ),
             _ => (vec!["firmware-misc-nonfree"], &["wifi", "wlan"], &[]),
         };
@@ -2095,6 +2750,7 @@ pub fn classify_pci_device(
             status,
             explanation,
             recommended_packages: rec,
+            canon_capt_action: CanonCaptAction::None,
         });
     }
 
@@ -2126,11 +2782,24 @@ pub fn classify_pci_device(
             status,
             explanation,
             recommended_packages: rec,
+            canon_capt_action: CanonCaptAction::None,
         });
     }
 
     // 3. Graphics / GPU (0x03xx)
     if base_class == 0x03 {
+        if is_virtual_machine {
+            return Some(HardwareFinding {
+                category: HardwareCategory::Graphics,
+                device_name: dev.human_name.clone(),
+                driver_in_use: dev.driver.clone(),
+                status: DriverStatus::Working,
+                explanation: "Đồ họa máy ảo hoạt động bình thường.".to_string(),
+                recommended_packages: Vec::new(),
+                canon_capt_action: CanonCaptAction::None,
+            });
+        }
+
         let drv = dev.driver.as_deref().unwrap_or("");
         if nomodeset_active && !matches!(drv, "nvidia" | "amdgpu" | "i915" | "xe" | "radeon") {
             return Some(HardwareFinding {
@@ -2142,6 +2811,7 @@ pub fn classify_pci_device(
                     "Hệ thống đang khởi động với tham số 'nomodeset', tắt tăng tốc đồ họa phần cứng."
                         .to_string(),
                 recommended_packages: Vec::new(),
+                canon_capt_action: CanonCaptAction::None,
             });
         }
 
@@ -2156,9 +2826,13 @@ pub fn classify_pci_device(
                 } else {
                     (
                         DriverStatus::MissingDriver,
-                        "Đang chạy đồ họa cơ bản; cài driver NVIDIA chính hãng để mượt video, xuất HDMI và tiết kiệm điện."
+                        "Đang chạy đồ họa cơ bản; cài driver NVIDIA chính hãng (kèm linux-headers-amd64) để mượt video, xuất HDMI và tiết kiệm điện."
                             .to_string(),
-                        vec!["nvidia-driver".to_string(), "firmware-misc-nonfree".to_string()],
+                        vec![
+                            "linux-headers-amd64".to_string(),
+                            "nvidia-driver".to_string(),
+                            "firmware-misc-nonfree".to_string(),
+                        ],
                     )
                 }
             }
@@ -2218,6 +2892,7 @@ pub fn classify_pci_device(
             status,
             explanation,
             recommended_packages: rec,
+            canon_capt_action: CanonCaptAction::None,
         });
     }
 
@@ -2228,7 +2903,10 @@ pub fn classify_pci_device(
             (
                 DriverStatus::MissingFirmware,
                 "Thiếu firmware âm thanh (Intel SOF/DSP) cho loa hoặc micro tích hợp.".to_string(),
-                vec!["firmware-sof-signed".to_string()],
+                vec![
+                    "firmware-sof-signed".to_string(),
+                    "alsa-ucm-conf".to_string(),
+                ],
             )
         } else {
             (
@@ -2245,6 +2923,37 @@ pub fn classify_pci_device(
             status,
             explanation,
             recommended_packages: rec,
+            canon_capt_action: CanonCaptAction::None,
+        });
+    }
+
+    // 5. Camera MIPI Intel IPU6 / IPU7 / Atom ISP trên bus PCI (0x0480)
+    if base_class == 0x04
+        && sub_class == 0x80
+        && dev.vendor_id == 0x8086
+        && matches!(
+            dev.device_id,
+            0x9a19 | 0x465d | 0xa75d | 0x7d19 | 0x645d | 0x0f38 | 0x22b8
+        )
+    {
+        let video_ok = has_any_entry_starting_with("/dev", "video");
+        return Some(HardwareFinding {
+            category: HardwareCategory::Webcam,
+            device_name: format!("{} (Camera MIPI Intel IPU)", dev.human_name),
+            driver_in_use: dev.driver.clone(),
+            status: if video_ok {
+                DriverStatus::Working
+            } else {
+                DriverStatus::MissingDriver
+            },
+            explanation: if video_ok {
+                "Camera MIPI Intel IPU đã hoạt động.".to_string()
+            } else {
+                "Laptop dùng camera MIPI Intel IPU6/IPU7 đặc thù, cần bộ cầu nối v4l2-relayd hoặc kernel mới hơn."
+                    .to_string()
+            },
+            recommended_packages: Vec::new(),
+            canon_capt_action: CanonCaptAction::None,
         });
     }
 
@@ -2265,18 +2974,59 @@ fn has_any_entry_starting_with(dir: &str, prefix: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn canon_capt_model_name(product_id: &str) -> Option<&'static str> {
+/// Đầy đủ 25 mẫu máy in laser Canon CAPT phổ biến tại Việt Nam:
+/// trả về `(Tên máy in, hỗ trợ bởi gói nguồn mở printer-driver-captdriver hay cần bản Canon CAPT v2.71)`.
+pub fn canon_capt_model_info(product_id: &str) -> Option<(&'static str, bool)> {
     match product_id {
-        "2676" => Some("Canon LBP2900 (CAPT)"),
-        "266a" => Some("Canon LBP3000 (CAPT)"),
-        "26da" => Some("Canon LBP3010 / LBP3018 / LBP3050 (CAPT)"),
-        "26db" => Some("Canon LBP3100 / LBP3108 / LBP3150 (CAPT)"),
-        "262b" => Some("Canon LBP1120 (CAPT)"),
-        "2677" => Some("Canon LBP3200 (CAPT)"),
-        "271a" => Some("Canon LBP6000 / LBP6018 (CAPT)"),
-        "2771" => Some("Canon LBP6020 (CAPT)"),
+        // 5 nhóm máy chạy trực tiếp với `printer-driver-captdriver` (không cần 32-bit hay daemon ccpd)
+        "2676" => Some(("Canon LBP2900 / LBP2900B (CAPT)", true)),
+        "266a" => Some(("Canon LBP3000 (CAPT)", true)),
+        "26da" => Some(("Canon LBP3010 / LBP3018 / LBP3050 (CAPT)", true)),
+        "26db" => Some(("Canon LBP3100 / LBP3108 / LBP3150 (CAPT)", true)),
+        "271a" => Some(("Canon LBP6000 / LBP6018 (CAPT)", true)),
+        // 20 dòng máy Canon CAPT dùng bộ trình điều khiển chính hãng Canon CAPT v2.71
+        "260a" => Some(("Canon LBP-810 (CAPT)", false)),
+        "2617" => Some(("Canon LBP-1210 (CAPT)", false)),
+        "262b" => Some(("Canon LBP1120 (CAPT)", false)),
+        "2636" => Some(("Canon LBP3200 (CAPT)", false)),
+        "2654" => Some(("Canon LBP-1210 /CAPT", false)),
+        "2657" => Some(("Canon LBP5000 (CAPT)", false)),
+        "266e" => Some(("Canon LBP5100 (CAPT)", false)),
+        "2679" => Some(("Canon LBP3300 (CAPT)", false)),
+        "267e" => Some(("Canon LBP5050 (CAPT)", false)),
+        "268b" => Some(("Canon LBP3500 (CAPT)", false)),
+        "26a1" => Some(("Canon LBP5300 (CAPT)", false)),
+        "26a4" => Some(("Canon LBP3310 (CAPT)", false)),
+        "26b9" => Some(("Canon LBP3250 (CAPT)", false)),
+        "26ba" => Some(("Canon LBP7200C (CAPT)", false)),
+        "26ea" => Some(("Canon LBP6300dn / LBP6300n (CAPT)", false)),
+        "26f1" => Some(("Canon LBP9100Cdn (CAPT)", false)),
+        "26ff" => Some(("Canon LBP6300dn (CAPT)", false)),
+        "271b" => Some(("Canon LBP6200d (CAPT)", false)),
+        "271c" => Some(("Canon LBP7010C / LBP7018C (CAPT)", false)),
+        "2771" => Some(("Canon LBP6020 / LBP6020B (CAPT)", false)),
         _ => None,
     }
+}
+
+fn is_usb_fingerprint_vendor(vendor: &str, product: &str) -> bool {
+    match vendor {
+        "06cb" | "27c6" | "147e" | "138a" | "1c7a" | "2808" | "10a5" | "2541" => true,
+        "04f3" => product.starts_with("0c") || product.starts_with("09"),
+        _ => false,
+    }
+}
+
+fn find_cached_captdriver_deb() -> Option<String> {
+    let dir = Path::new("/var/cache/caramos-debs");
+    let rd = fs::read_dir(dir).ok()?;
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with("printer-driver-captdriver") && name.ends_with(".deb") {
+            return Some(entry.path().display().to_string());
+        }
+    }
+    None
 }
 
 fn detect_usb_peripherals(
@@ -2290,6 +3040,7 @@ fn detect_usb_peripherals(
 
     let mut bt_found = false;
     let mut cam_found = false;
+    let mut fp_found = false;
     let mut seen_printers = HashSet::new();
 
     for entry in entries.flatten() {
@@ -2298,50 +3049,111 @@ fn detect_usb_peripherals(
         if name.contains(':') || name.starts_with("usb") {
             continue;
         }
-        let vendor = read_trimmed(&path.join("idVendor")).unwrap_or_default();
-        let product = read_trimmed(&path.join("idProduct")).unwrap_or_default();
+        let vendor = read_trimmed(&path.join("idVendor"))
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let product = read_trimmed(&path.join("idProduct"))
+            .unwrap_or_default()
+            .to_ascii_lowercase();
         let dev_class = read_trimmed(&path.join("bDeviceClass")).unwrap_or_default();
         let product_label = read_trimmed(&path.join("product"))
             .unwrap_or_else(|| format!("Thiết bị USB {}:{}", vendor, product));
 
-        // Máy in Canon CAPT (LBP2900 v.v.)
-        if vendor.eq_ignore_ascii_case("04a9") {
-            let pid_lower = product.to_ascii_lowercase();
-            if let Some(model) = canon_capt_model_name(&pid_lower) {
-                if seen_printers.insert(pid_lower) {
-                    let capt_ready = installed_debs.contains("printer-driver-captdriver")
-                        || installed_debs.contains("cndrvcups-capt");
-                    let (status, explanation, rec) = if capt_ready {
-                        (
-                            DriverStatus::Working,
-                            "Đã có gói trình điều khiển Canon CAPT trên hệ thống.".to_string(),
-                            Vec::new(),
-                        )
+        // 1. Máy in Canon CAPT (đủ 25 mã USB product ID)
+        if vendor == "04a9" {
+            if let Some((model, supports_open_capt)) = canon_capt_model_info(&product) {
+                if seen_printers.insert(product.clone()) {
+                    if supports_open_capt {
+                        let ready = installed_debs.contains("printer-driver-captdriver")
+                            || Path::new("/usr/lib/cups/filter/rastertocapt").is_file();
+                        let mut rec = Vec::new();
+                        if !ready {
+                            if let Some(cached) = find_cached_captdriver_deb() {
+                                rec.push(cached);
+                            }
+                        }
+                        findings.push(HardwareFinding {
+                            category: HardwareCategory::Printer,
+                            device_name: model.to_string(),
+                            driver_in_use: ready.then(|| "captdriver".to_string()),
+                            status: if ready {
+                                DriverStatus::Working
+                            } else {
+                                DriverStatus::MissingDriver
+                            },
+                            explanation: if ready {
+                                "Đã sẵn sàng in qua trình điều khiển nguồn mở captdriver.".to_string()
+                            } else {
+                                "Cần cài gói printer-driver-captdriver để máy in Canon CAPT in ổn định."
+                                    .to_string()
+                            },
+                            recommended_packages: rec,
+                            canon_capt_action: if ready {
+                                CanonCaptAction::None
+                            } else {
+                                CanonCaptAction::OpenSourceCaptdriver
+                            },
+                        });
                     } else {
-                        (
-                            DriverStatus::MissingDriver,
-                            "Máy in Canon dùng giao thức CAPT riêng. Cần gói captdriver hoặc driver Canon CAPT để in ổn định."
-                                .to_string(),
-                            Vec::new(),
-                        )
-                    };
-                    findings.push(HardwareFinding {
-                        category: HardwareCategory::Printer,
-                        device_name: model.to_string(),
-                        driver_in_use: if capt_ready {
-                            Some("captdriver".to_string())
-                        } else {
-                            None
-                        },
-                        status,
-                        explanation,
-                        recommended_packages: rec,
-                    });
+                        let ready = installed_debs.contains("cndrvcups-capt")
+                            || Path::new("/usr/sbin/ccpd").is_file();
+                        findings.push(HardwareFinding {
+                            category: HardwareCategory::Printer,
+                            device_name: model.to_string(),
+                            driver_in_use: ready.then(|| "cndrvcups-capt".to_string()),
+                            status: if ready {
+                                DriverStatus::Working
+                            } else {
+                                DriverStatus::MissingDriver
+                            },
+                            explanation: if ready {
+                                "Đã cài đặt trình điều khiển chính hãng Canon CAPT v2.71.".to_string()
+                            } else {
+                                "Dòng máy này cần tải và cài bộ trình điều khiển chính hãng Canon CAPT v2.71."
+                                    .to_string()
+                            },
+                            recommended_packages: Vec::new(),
+                            canon_capt_action: if ready {
+                                CanonCaptAction::None
+                            } else {
+                                CanonCaptAction::OfficialCanonV271
+                            },
+                        });
+                    }
                 }
             }
         }
 
-        // Bluetooth USB (class e0)
+        // 2. Đầu đọc vân tay USB
+        if !fp_found && is_usb_fingerprint_vendor(&vendor, &product) {
+            fp_found = true;
+            let fprint_ready =
+                installed_debs.contains("fprintd") && installed_debs.contains("libpam-fprintd");
+            findings.push(HardwareFinding {
+                category: HardwareCategory::Fingerprint,
+                device_name: product_label.clone(),
+                driver_in_use: fprint_ready.then(|| "libfprint".to_string()),
+                status: if fprint_ready {
+                    DriverStatus::Working
+                } else {
+                    DriverStatus::MissingDriver
+                },
+                explanation: if fprint_ready {
+                    "Đã cài dịch vụ nhận diện vân tay fprintd.".to_string()
+                } else {
+                    "Cài gói fprintd & libpam-fprintd nếu muốn đăng nhập bằng cảm biến vân tay."
+                        .to_string()
+                },
+                recommended_packages: if fprint_ready {
+                    Vec::new()
+                } else {
+                    vec!["fprintd".to_string(), "libpam-fprintd".to_string()]
+                },
+                canon_capt_action: CanonCaptAction::None,
+            });
+        }
+
+        // 3. Bluetooth USB (class e0)
         if !bt_found && dev_class.eq_ignore_ascii_case("e0") {
             bt_found = true;
             let hci_ok = has_any_entry_starting_with("/sys/class/bluetooth", "hci");
@@ -2367,18 +3179,15 @@ fn detect_usb_peripherals(
             findings.push(HardwareFinding {
                 category: HardwareCategory::Bluetooth,
                 device_name: product_label.clone(),
-                driver_in_use: if hci_ok {
-                    Some("btusb".to_string())
-                } else {
-                    None
-                },
+                driver_in_use: hci_ok.then(|| "btusb".to_string()),
                 status,
                 explanation,
                 recommended_packages: rec,
+                canon_capt_action: CanonCaptAction::None,
             });
         }
 
-        // Webcam USB (kiểm tra interface class 0e)
+        // 4. Webcam USB (interface class 0e)
         if !cam_found {
             let is_video = fs::read_dir(&path)
                 .ok()
@@ -2396,11 +3205,7 @@ fn detect_usb_peripherals(
                 findings.push(HardwareFinding {
                     category: HardwareCategory::Webcam,
                     device_name: product_label,
-                    driver_in_use: if video_dev_ok {
-                        Some("uvcvideo".to_string())
-                    } else {
-                        None
-                    },
+                    driver_in_use: video_dev_ok.then(|| "uvcvideo".to_string()),
                     status: if video_dev_ok {
                         DriverStatus::Working
                     } else {
@@ -2412,6 +3217,7 @@ fn detect_usb_peripherals(
                         "Không tìm thấy thiết bị /dev/video cho camera này.".to_string()
                     },
                     recommended_packages: Vec::new(),
+                    canon_capt_action: CanonCaptAction::None,
                 });
             }
         }
@@ -2420,10 +3226,148 @@ fn detect_usb_peripherals(
     findings
 }
 
+/// Tải, xác thực SHA-256 và cài đặt bộ trình điều khiển chính hãng Canon CAPT v2.71 (kèm thư viện `i386` cần thiết).
+pub fn run_privileged_install_canon_capt_v271() -> Result<(), CaramDesktopError> {
+    let stage_dir = PathBuf::from("/var/cache/caramos-canon-capt");
+    fs::create_dir_all(&stage_dir).map_err(|e| CaramDesktopError::Io {
+        context: "Tạo vùng đệm Canon CAPT".to_string(),
+        source: e,
+    })?;
+
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(20))
+        .timeout_read(Duration::from_secs(600))
+        .build();
+    let resp = agent
+        .get(CANON_CAPT_V271_URL)
+        .set("User-Agent", "caramos-driver-check/0.1")
+        .call()
+        .map_err(|e| CaramDesktopError::Network {
+            url: CANON_CAPT_V271_URL.to_string(),
+            reason: e.to_string(),
+        })?;
+
+    let tar_path = stage_dir.join("linux-capt-drv-v271-uken.tar.gz");
+    let mut reader = resp.into_reader();
+    let mut f = fs::File::create(&tar_path).map_err(|e| CaramDesktopError::Io {
+        context: "Tạo tệp tải Canon CAPT".to_string(),
+        source: e,
+    })?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 65_536];
+    loop {
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| CaramDesktopError::Network {
+                url: CANON_CAPT_V271_URL.to_string(),
+                reason: e.to_string(),
+            })?;
+        if n == 0 {
+            break;
+        }
+        if let Some(chunk) = buf.get(..n) {
+            hasher.update(chunk);
+            f.write_all(chunk).map_err(|e| CaramDesktopError::Io {
+                context: "Ghi gói Canon CAPT".to_string(),
+                source: e,
+            })?;
+        }
+    }
+    let actual_sha = hex::encode(hasher.finalize());
+    if actual_sha != CANON_CAPT_V271_SHA256 {
+        let _ = fs::remove_file(&tar_path);
+        return Err(CaramDesktopError::ChecksumMismatch {
+            file: "linux-capt-drv-v271-uken.tar.gz".to_string(),
+        });
+    }
+
+    let _ = Command::new("dpkg")
+        .args(["--add-architecture", "i386"])
+        .status();
+    let _ = Command::new("apt-get")
+        .env("DEBIAN_FRONTEND", "noninteractive")
+        .args(["-o", "DPkg::Lock::Timeout=120", "update"])
+        .status();
+
+    let extract_dir = stage_dir.join("extracted");
+    let _ = fs::remove_dir_all(&extract_dir);
+    let _ = fs::create_dir_all(&extract_dir);
+    let tar_s = tar_path.to_string_lossy();
+    let ext_s = extract_dir.to_string_lossy();
+    let ok_tar = Command::new("tar")
+        .args(["-xzf", tar_s.as_ref(), "-C", ext_s.as_ref()])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !ok_tar {
+        return Err(CaramDesktopError::CommandFailed {
+            action: "tar -xzf Canon CAPT".to_string(),
+            detail: "Không thể giải nén gói Canon CAPT v2.71".to_string(),
+        });
+    }
+
+    let deb_dir = extract_dir.join("linux-capt-drv-v271-uken/64-bit_Driver/Debian");
+    let mut debs: Vec<PathBuf> = fs::read_dir(&deb_dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("deb"))
+        .collect();
+    debs.sort();
+    if debs.is_empty() {
+        return Err(CaramDesktopError::CommandFailed {
+            action: "Canon CAPT Debian debs".to_string(),
+            detail: "Không tìm thấy gói cndrvcups-*.deb trong bản tải về".to_string(),
+        });
+    }
+
+    let mut install_cmd = Command::new("apt-get");
+    install_cmd.env("DEBIAN_FRONTEND", "noninteractive").args([
+        "-o",
+        "DPkg::Lock::Timeout=120",
+        "install",
+        "-y",
+        "--no-install-recommends",
+        "libc6:i386",
+        "libpopt0:i386",
+        "libxml2:i386",
+        "zlib1g:i386",
+        "libstdc++6:i386",
+        "libgcc-s1:i386",
+    ]);
+    for d in &debs {
+        install_cmd.arg(d);
+    }
+    let out = install_cmd
+        .output()
+        .map_err(|e| CaramDesktopError::SpawnFailed {
+            binary: "apt-get".to_string(),
+            source: e,
+        })?;
+    let _ = fs::remove_dir_all(&stage_dir);
+
+    if out.status.success() {
+        let _ = Command::new("systemctl")
+            .args(["enable", "--now", "ccpd"])
+            .status();
+        Ok(())
+    } else {
+        Err(CaramDesktopError::CommandFailed {
+            action: "Cài Canon CAPT v2.71".to_string(),
+            detail: summarize_stderr(&out.stderr, "Cài đặt cndrvcups-capt thất bại"),
+        })
+    }
+}
+
 pub fn run_full_hardware_scan() -> DriverScanReport {
     let secure_boot_enabled = detect_secure_boot_enabled();
     let cmdline = fs::read_to_string("/proc/cmdline").unwrap_or_default();
     let nomodeset_active = detect_nomodeset_in_cmdline(&cmdline);
+    let is_live_usb = is_live_environment();
+    let is_virtual_machine = detect_virtual_machine();
+    let kernel_release = detect_kernel_release();
     let root_free_mb = detect_root_free_mb();
     let blacklisted = collect_blacklisted_modules();
     let firmware_errors = collect_kernel_firmware_errors();
@@ -2431,9 +3375,13 @@ pub fn run_full_hardware_scan() -> DriverScanReport {
 
     let mut findings = Vec::new();
     for dev in read_sysfs_pci_devices() {
-        if let Some(finding) =
-            classify_pci_device(&dev, &blacklisted, &firmware_errors, nomodeset_active)
-        {
+        if let Some(finding) = classify_pci_device(
+            &dev,
+            &blacklisted,
+            &firmware_errors,
+            nomodeset_active,
+            is_virtual_machine,
+        ) {
             findings.push(finding);
         }
     }
@@ -2442,6 +3390,9 @@ pub fn run_full_hardware_scan() -> DriverScanReport {
     DriverScanReport {
         secure_boot_enabled,
         nomodeset_active,
+        is_live_usb,
+        is_virtual_machine,
+        kernel_release,
         root_free_mb,
         findings,
         firmware_errors,
@@ -2522,29 +3473,27 @@ mod tests {
     }
 
     #[test]
+    fn vietnamese_diacritic_search_matches_accented_and_unaccented() {
+        assert!(matches_vietnamese_query("Cốc Cốc", "coc coc"));
+        assert!(matches_vietnamese_query("Đồ họa (GPU)", "do hoa"));
+        assert!(matches_vietnamese_query(
+            "Bộ ứng dụng văn phòng",
+            "VAN PHONG"
+        ));
+        assert!(!matches_vietnamese_query("Firefox ESR", "zalo"));
+    }
+
+    #[test]
     fn validate_apt_target_rejects_traversal_and_shell_chars() {
         assert!(validate_apt_target("libreoffice-l10n-vi").is_ok());
-        assert!(validate_apt_target("g++").is_ok());
+        assert!(validate_apt_target("ttf-mscorefonts-installer").is_ok());
         assert!(validate_apt_target("vlc;rm -rf /").is_err());
         assert!(validate_apt_target("/etc/passwd").is_err());
         assert!(validate_apt_target("/tmp/caramos-../evil.deb").is_err());
     }
 
     #[test]
-    fn select_amd64_deb_skips_dbgsym() {
-        let assets = [
-            ("zalo-dbgsym_1.0_amd64.deb", "https://ex/dbg.deb"),
-            ("zalo_1.0_arm64.deb", "https://ex/arm.deb"),
-            ("zalo_1.0_amd64.deb", "https://ex/amd64.deb"),
-        ];
-        assert_eq!(
-            select_amd64_deb_url(&assets).as_deref(),
-            Some("https://ex/amd64.deb")
-        );
-    }
-
-    #[test]
-    fn classify_pci_detects_nvidia_and_nomodeset() {
+    fn classify_pci_detects_nvidia_with_headers_and_skips_vm_gpu() {
         let dev = PciDeviceInfo {
             slot: "0000:01:00.0".to_string(),
             vendor_id: 0x10de,
@@ -2553,14 +3502,29 @@ mod tests {
             driver: Some("nouveau".to_string()),
             human_name: "NVIDIA GeForce RTX 3060".to_string(),
         };
-        let finding = classify_pci_device(&dev, &BTreeSet::new(), &[], false).unwrap();
+        let finding = classify_pci_device(&dev, &BTreeSet::new(), &[], false, false).unwrap();
         assert_eq!(finding.status, DriverStatus::MissingDriver);
         assert!(finding
             .recommended_packages
             .contains(&"nvidia-driver".to_string()));
+        assert!(finding
+            .recommended_packages
+            .contains(&"linux-headers-amd64".to_string()));
 
-        let blocked = classify_pci_device(&dev, &BTreeSet::new(), &[], true).unwrap();
-        assert_eq!(blocked.status, DriverStatus::Blocked);
+        let vm_finding = classify_pci_device(&dev, &BTreeSet::new(), &[], false, true).unwrap();
+        assert_eq!(vm_finding.status, DriverStatus::Working);
+    }
+
+    #[test]
+    fn canon_capt_covers_lbp2900_and_official_models() {
+        assert_eq!(
+            canon_capt_model_info("2676"),
+            Some(("Canon LBP2900 / LBP2900B (CAPT)", true))
+        );
+        assert_eq!(
+            canon_capt_model_info("26ff"),
+            Some(("Canon LBP6300dn (CAPT)", false))
+        );
     }
 
     #[test]

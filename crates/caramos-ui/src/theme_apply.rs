@@ -1,7 +1,11 @@
 use crate::{atomic_write_bytes, control, CaramUiError};
 use std::env;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 
 fn pick_first_existing(base: &Path, names: &[&str], required_child: &str) -> Option<String> {
     for &name in names {
@@ -30,10 +34,143 @@ fn gsettings_set(schema: &str, key: &str, value: &str) {
         .status();
 }
 
+fn query_xdg_user_dir(kind: &str, fallback_rel: &str, home: &Path) -> PathBuf {
+    let _ = Command::new("xdg-user-dirs-update")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    if let Ok(out) = Command::new("xdg-user-dir").arg(kind).output() {
+        if out.status.success() {
+            let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !raw.is_empty() {
+                let p = PathBuf::from(raw);
+                if p != home {
+                    return p;
+                }
+            }
+        }
+    }
+    home.join(fallback_rel)
+}
+
+fn is_live_session() -> bool {
+    if Path::new("/run/live/medium").exists() || Path::new("/lib/live/mount/medium").exists() {
+        return true;
+    }
+    fs::read_to_string("/proc/cmdline")
+        .map(|s| s.split_whitespace().any(|tok| tok == "boot=live"))
+        .unwrap_or(false)
+}
+
+fn mark_desktop_launcher_trusted(path: &Path) {
+    #[cfg(unix)]
+    {
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o755));
+    }
+    if let Some(s) = path.to_str() {
+        let _ = Command::new("gio")
+            .args(["set", s, "metadata::trusted", "true"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+/// Đồng bộ biểu tượng trên màn hình nền thực tế (`~/Màn hình nền` khi dùng tiếng Việt hoặc `~/Desktop`):
+/// - Trên Live USB: hiển thị `install-caramos.desktop` + `caramos-app-center.desktop`.
+/// - Trên máy đã cài: xóa `install-caramos.desktop`, giữ gọn `caramos-app-center.desktop` chuẩn CaramOS gốc.
+fn sync_xdg_desktop_launchers(home: &Path) {
+    let active_desktop = query_xdg_user_dir("DESKTOP", "Desktop", home);
+    let _ = fs::create_dir_all(&active_desktop);
+    let live = is_live_session();
+
+    for alt in [home.join("Desktop"), home.join("Màn hình nền")] {
+        if !live {
+            let _ = fs::remove_file(alt.join("install-caramos.desktop"));
+        }
+        if alt != active_desktop && alt.is_dir() {
+            if let Ok(rd) = fs::read_dir(&alt) {
+                for entry in rd.flatten() {
+                    let src = entry.path();
+                    if src.extension().and_then(|e| e.to_str()) == Some("desktop") {
+                        if let Some(name) = src.file_name() {
+                            if !live && name == "install-caramos.desktop" {
+                                let _ = fs::remove_file(&src);
+                                continue;
+                            }
+                            let dst = active_desktop.join(name);
+                            if !dst.exists() {
+                                let _ = fs::copy(&src, &dst);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let app_center_sys = Path::new("/usr/share/applications/caramos-app-center.desktop");
+    let app_center_dst = active_desktop.join("caramos-app-center.desktop");
+    if app_center_sys.is_file() && !app_center_dst.exists() {
+        let _ = fs::copy(app_center_sys, &app_center_dst);
+    }
+
+    if let Ok(rd) = fs::read_dir(&active_desktop) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()) == Some("desktop") {
+                mark_desktop_launcher_trusted(&p);
+            }
+        }
+    }
+}
+
+/// Sao chép bộ mẫu tài liệu Word, Excel, PowerPoint, Văn bản vào `~/Mẫu` (hoặc `~/Templates`)
+/// để menu chuột phải Nemo "Tạo tài liệu mới" hoạt động ngay như trên Windows & CaramOS gốc.
+fn sync_xdg_office_templates(home: &Path) {
+    let templates_dir = query_xdg_user_dir("TEMPLATES", "Templates", home);
+    let _ = fs::create_dir_all(&templates_dir);
+
+    let already_populated = fs::read_dir(&templates_dir)
+        .ok()
+        .map(|mut rd| rd.next().is_some())
+        .unwrap_or(false);
+    if already_populated {
+        return;
+    }
+
+    let is_vi = env::var("LANG")
+        .map(|l| l.starts_with("vi"))
+        .unwrap_or(true);
+    let src_dir = if is_vi && Path::new("/usr/share/caramos/templates/vi").is_dir() {
+        Path::new("/usr/share/caramos/templates/vi")
+    } else if Path::new("/usr/share/caramos/templates/en").is_dir() {
+        Path::new("/usr/share/caramos/templates/en")
+    } else {
+        return;
+    };
+
+    if let Ok(rd) = fs::read_dir(src_dir) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_file() {
+                if let Some(name) = p.file_name() {
+                    let _ = fs::copy(&p, templates_dir.join(name));
+                }
+            }
+        }
+    }
+}
+
 pub fn run_apply_theme(force: bool) -> Result<(), CaramUiError> {
     let home = env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/tmp"));
+
+    // Luôn đồng bộ thư mục Màn hình nền & Mẫu tài liệu ở mọi phiên đăng nhập
+    sync_xdg_desktop_launchers(&home);
+    sync_xdg_office_templates(&home);
+
     let marker = home.join(".config/caramos-theme-applied");
     if !force && marker.exists() {
         return Ok(());
@@ -42,12 +179,8 @@ pub fn run_apply_theme(force: bool) -> Result<(), CaramUiError> {
     let themes_dir = Path::new("/usr/share/themes");
     let icons_dir = Path::new("/usr/share/icons");
 
-    let shell_theme = pick_first_existing(
-        themes_dir,
-        &["Cinnamon-Delight", "CaramOS-Island", "Arc"],
-        "cinnamon",
-    )
-    .unwrap_or_else(|| "CaramOS-Island".to_string());
+    let shell_theme = pick_first_existing(themes_dir, &["Cinnamon-Delight", "Arc"], "cinnamon")
+        .unwrap_or_else(|| "Cinnamon-Delight".to_string());
     let gtk_theme = pick_first_existing(themes_dir, &["Cinnamon-Delight", "Arc"], "gtk-3.0")
         .unwrap_or_else(|| "Arc".to_string());
     let icon_theme = pick_first_existing(
@@ -93,12 +226,15 @@ pub fn run_apply_theme(force: bool) -> Result<(), CaramUiError> {
     gsettings_set("org.gnome.desktop.interface", "icon-theme", &icon_theme);
     gsettings_set("org.gnome.desktop.interface", "cursor-theme", &cursor_theme);
     gsettings_set("org.gnome.desktop.interface", "font-name", ui_font);
+    gsettings_set("org.gnome.desktop.wm.preferences", "theme", &gtk_theme);
 
     gsettings_set("org.nemo.desktop", "computer-icon-visible", "false");
     gsettings_set("org.nemo.desktop", "home-icon-visible", "false");
-    gsettings_set("org.nemo.desktop", "trash-icon-visible", "true");
+    gsettings_set("org.nemo.desktop", "trash-icon-visible", "false");
     gsettings_set("org.nemo.desktop", "network-icon-visible", "false");
-    gsettings_set("org.nemo.desktop", "volumes-visible", "false");
+    gsettings_set("org.nemo.desktop", "volumes-visible", "true");
+    gsettings_set("org.nemo.window-state", "side-pane-view", "tree");
+    gsettings_set("org.nemo.preferences", "show-image-thumbnails", "always");
 
     let light_wp = control::find_themed_wallpaper(false);
     let dark_wp = control::find_themed_wallpaper(true);

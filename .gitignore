@@ -2,16 +2,18 @@
 **/target/
 *.rs.bk
 *.pdb
-*.lock
+Cargo.lock
 
 # ISO & build outputs
 build/
 build_*/
+work/
 dist/
 out/
 CaramOS-*.iso
 *.iso
 *.iso.sha256
+*.tar.gz.sha256
 *.img
 *.efi
 *.squashfs
@@ -22,6 +24,8 @@ config/includes.chroot/usr/local/bin/caramos-ctl
 config/includes.chroot/usr/local/bin/caramos-ui
 config/includes.chroot/usr/local/bin/caramos-app-center
 config/includes.chroot/usr/local/bin/caramos-driver-check
+config/includes.chroot/usr/local/bin/caramos-update-center
+config/includes.chroot/usr/local/bin/caramos-help
 config/includes.chroot/boot/grub/themes/caramos/background.*
 *.tmp.caramos*
 *.caramos-*.bak
@@ -37,7 +41,7 @@ config/includes.chroot/boot/grub/themes/caramos/background.*
 *.exe
 *.AppImage
 
-# Debian/package build artifacts
+# Debian/package build artifacts (printer-driver-captdriver)
 packages/*.deb
 packages/*.ddeb
 packages/*.dsc
@@ -45,16 +49,14 @@ packages/*.tar.*
 packages/*.buildinfo
 packages/*.changes
 packages/*.upload
-packages/caramos-ota/dist-testkit/
-packages/caramos-ota/vm.local.env
-packages/caramos-ota/debian/.debhelper/
-packages/caramos-ota/debian/caramos-ota/
-packages/caramos-ota/debian/debhelper-build-stamp
-packages/caramos-ota/debian/files
-packages/caramos-ota/debian/*.substvars
-packages/caramos-ota/debian/*.debhelper
-packages/caramos-ota/debian/*.debhelper.log
-packages/caramos-ota/usr/share/locale/
+packages/**/build/
+packages/**/debian/.debhelper/
+packages/**/debian/printer-driver-captdriver/
+packages/**/debian/debhelper-build-stamp
+packages/**/debian/files
+packages/**/debian/*.substvars
+packages/**/debian/*.debhelper
+packages/**/debian/*.debhelper.log
 
 # Python cache
 __pycache__/
@@ -65,7 +67,7 @@ __pycache__/
 .DS_Store
 Thumbs.db
 
-# Mint ISO
+# Legacy Mint ISO
 linuxmint-*.iso
 
 # Local VM test notes & AI tooling dirs

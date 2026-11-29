@@ -16,6 +16,7 @@ mod theme_apply;
 use clap::{Parser, Subcommand};
 use image::{ImageFormat, Rgba, RgbaImage};
 use serde::Deserialize;
+use std::env;
 use std::fs;
 use std::io::{self, BufRead, Cursor, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -23,6 +24,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 use tempfile::NamedTempFile;
 use thiserror::Error;
+use walkdir::WalkDir;
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -45,7 +47,7 @@ pub enum CaramUiError {
 #[command(
     name = "caramos-ui",
     version,
-    about = "CaramOS 2.0 Branding, Control Backend, Theme Applier & OTA"
+    about = "CaramOS Branding, Control Backend, Theme Applier, Calamares Lifecycle & OTA"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -54,32 +56,42 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
-    /// Dựng cây overlay GRUB2, Plymouth, Slick Greeter, Calamares Slideshow, Island Dock & Control Center
+    /// Dựng cây overlay GRUB2, Plymouth, Slick Greeter, Calamares Slideshow & các tệp .desktop
+    #[command(visible_alias = "bootloader")]
     Branding {
         #[arg(long)]
         output_root: PathBuf,
-        #[arg(long)]
+        #[arg(long, visible_alias = "wallpaper-search-dir")]
         wallpaper_dir: Option<PathBuf>,
         #[arg(long)]
         assets_dir: Option<PathBuf>,
+        #[arg(long)]
+        version_str: Option<String>,
         #[arg(long, default_value_t = 1920)]
         width: u32,
         #[arg(long, default_value_t = 1080)]
         height: u32,
     },
-    /// Áp giao diện CaramOS chuẩn ở lần đăng nhập đầu tiên
+    /// Áp giao diện CaramOS, đồng bộ ~/Màn hình nền & ~/Mẫu ở lần đăng nhập đầu tiên
     ApplyTheme {
         #[arg(long)]
         force: bool,
     },
-    /// Backend Rust điều khiển hệ thống cho applet Control Center trên thanh tác vụ
+    /// Backend Rust điều khiển hệ thống từ dòng lệnh & trợ giúp giao diện
     Control {
         #[command(subcommand)]
         action: control::ControlAction,
     },
-    /// Hoàn tất cấu hình người dùng mới (fcitx5-lotus-server + quyền uinput) sau khi cài Calamares
+    /// Thiết lập người dùng `user` và tự động đăng nhập cho phiên Live USB
+    LiveSetup,
+    /// Cấp nhóm `input,lotus` và bật `fcitx5-lotus-server@<user>.service` cho mọi tài khoản người dùng thật
+    EnsureLotusUsers,
+    /// Cài đặt GRUB2 ngoại tuyến (BIOS & UEFI Secure Boot) trong tiến trình Calamares
+    InstallBootloader,
+    /// Hoàn tất cấu hình người dùng mới và dọn tệp Live sau khi cài Calamares
     PostInstall,
     /// Kiểm tra nhanh bản phát hành OTA dạng ANSI trên terminal
+    #[command(visible_alias = "updater")]
     Ota {
         #[arg(
             long,
@@ -91,11 +103,37 @@ enum Commands {
     },
 }
 
+fn resolve_version(explicit: Option<&str>) -> String {
+    if let Some(v) = explicit {
+        let trimmed = v.trim().trim_start_matches(['v', 'V']);
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    if let Ok(env_v) = env::var("CARAMOS_VERSION") {
+        let trimmed = env_v.trim().trim_start_matches(['v', 'V']);
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    if let Ok(disk_v) = fs::read_to_string("/etc/caramos-version") {
+        let trimmed = disk_v.trim().trim_start_matches(['v', 'V']);
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
 pub(crate) fn atomic_write_bytes(dest: &Path, data: &[u8]) -> Result<(), CaramUiError> {
     atomic_write_bytes_with_mode(dest, data, 0o644)
 }
 
-fn atomic_write_bytes_with_mode(dest: &Path, data: &[u8], mode: u32) -> Result<(), CaramUiError> {
+pub(crate) fn atomic_write_bytes_with_mode(
+    dest: &Path,
+    data: &[u8],
+    mode: u32,
+) -> Result<(), CaramUiError> {
     let parent = dest.parent().ok_or_else(|| {
         CaramUiError::InvalidArgs(format!(
             "Đường dẫn không có thư mục cha: {}",
@@ -106,6 +144,13 @@ fn atomic_write_bytes_with_mode(dest: &Path, data: &[u8], mode: u32) -> Result<(
         context: format!("Tạo thư mục '{}'", parent.display()),
         source: e,
     })?;
+    if dest
+        .symlink_metadata()
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        let _ = fs::remove_file(dest);
+    }
     let mut tmp = NamedTempFile::new_in(parent).map_err(|e| CaramUiError::Io {
         context: format!("Tạo tệp tạm trong '{}'", parent.display()),
         source: e,
@@ -153,20 +198,49 @@ fn save_png_atomically(dest: &Path, img: &RgbaImage) -> Result<(), CaramUiError>
     atomic_write_bytes(dest, &bytes)
 }
 
+/// Tìm biểu tượng khế vàng CaramOS chính chủ (ưu tiên bản tròn không kèm chữ đen để nổi bật trên cả nền sáng & tối).
 fn discover_existing_logo(assets_dir: &Path) -> Option<PathBuf> {
-    if !assets_dir.is_dir() {
-        return None;
-    }
-    for name in ["caramos-logo.png", "logo.png", "icon.png"] {
-        let candidate = assets_dir.join(name);
-        if candidate.is_file() {
-            return Some(candidate);
+    let candidates = [
+        assets_dir.join("Logo/CaramOS_only_icon.png"),
+        assets_dir.join("CaramOS_only_icon.png"),
+        assets_dir.join("caramos-logo.png"),
+        assets_dir.join("CaramOS_logo.png"),
+        assets_dir.join("logo.png"),
+        assets_dir.join("icon.png"),
+        PathBuf::from("config/includes.chroot/usr/share/pixmaps/caramos-logo.png"),
+    ];
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+fn discover_existing_wallpaper(wallpaper_dir: Option<&Path>, dark: bool) -> Option<PathBuf> {
+    let base = wallpaper_dir?;
+    let search_dirs = [base.join("caramos"), base.to_path_buf()];
+    let names: &[&str] = if dark {
+        &[
+            "02-indigo-night-2k.jpg",
+            "indigo-night.jpg",
+            "indigo-night.png",
+        ]
+    } else {
+        &[
+            "03-sage-mist-2k.jpg",
+            "sage-mist.jpg",
+            "sage-mist.png",
+            "default.png",
+        ]
+    };
+    for dir in &search_dirs {
+        for &name in names {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
         }
     }
     None
 }
 
-/// Dựng hình nền sáng Sage Mist chuẩn CaramOS (sương xanh dịu, không đóng dấu logo giữa màn hình).
+/// Dựng hình nền sáng dự phòng khi chạy unit test cô lập không truyền `--wallpaper-dir`.
 fn render_sage_mist_wallpaper(width: u32, height: u32) -> RgbaImage {
     let w = width.max(640);
     let h = height.max(480);
@@ -179,14 +253,9 @@ fn render_sage_mist_wallpaper(width: u32, height: u32) -> RgbaImage {
         let v = y as f32 / dy;
         let wave1 = (u * 3.8 + v * 1.4).sin() * 0.5 + 0.5;
         let wave2 = (u * 2.1 - v * 2.7 + 1.2).cos() * 0.5 + 0.5;
-        let glow_x = u - 0.72;
-        let glow_y = v - 0.28;
-        let glow = (1.0 - (glow_x * glow_x + glow_y * glow_y).sqrt() * 1.35).clamp(0.0, 1.0);
-        let hill = (v - (0.58 + 0.08 * (u * 4.2).sin() + 0.04 * (u * 7.5).cos())).clamp(0.0, 1.0);
-
-        let r = 216.0 - 44.0 * v - 22.0 * hill + 18.0 * glow + 10.0 * wave1;
-        let g = 232.0 - 26.0 * v - 18.0 * hill + 16.0 * glow + 11.0 * wave2;
-        let b = 222.0 - 32.0 * v - 20.0 * hill + 14.0 * glow + 8.0 * wave1;
+        let r = 242.0 - 24.0 * v + 6.0 * wave1;
+        let g = 239.0 - 18.0 * v + 7.0 * wave2;
+        let b = 229.0 - 20.0 * v + 5.0 * wave1;
         *pixel = Rgba([
             r.clamp(0.0, 255.0) as u8,
             g.clamp(0.0, 255.0) as u8,
@@ -197,7 +266,7 @@ fn render_sage_mist_wallpaper(width: u32, height: u32) -> RgbaImage {
     img
 }
 
-/// Dựng hình nền tối Indigo Night chuẩn CaramOS (xanh chàm - lục bảo sâu, tương phản tốt cho Dark mode & GRUB).
+/// Dựng hình nền tối dự phòng khi chạy unit test cô lập không truyền `--wallpaper-dir`.
 fn render_indigo_night_wallpaper(width: u32, height: u32) -> RgbaImage {
     let w = width.max(640);
     let h = height.max(480);
@@ -210,13 +279,9 @@ fn render_indigo_night_wallpaper(width: u32, height: u32) -> RgbaImage {
         let v = y as f32 / dy;
         let aurora = ((u * 4.0 + (v * 3.0).sin() * 0.6).sin() * 0.5 + 0.5)
             * (1.0 - (v - 0.42).abs() * 2.1).clamp(0.0, 1.0);
-        let gx = u - 0.28;
-        let gy = v - 0.65;
-        let emerald_glow = (1.0 - (gx * gx + gy * gy).sqrt() * 1.5).clamp(0.0, 1.0);
-
-        let r = 17.0 + 18.0 * (1.0 - v) + 20.0 * aurora + 8.0 * emerald_glow;
-        let g = 25.0 + 22.0 * (1.0 - v) + 46.0 * aurora + 38.0 * emerald_glow;
-        let b = 46.0 + 36.0 * (1.0 - v) + 52.0 * aurora + 26.0 * emerald_glow;
+        let r = 17.0 + 18.0 * (1.0 - v) + 20.0 * aurora;
+        let g = 25.0 + 22.0 * (1.0 - v) + 46.0 * aurora;
+        let b = 46.0 + 36.0 * (1.0 - v) + 52.0 * aurora;
         *pixel = Rgba([
             r.clamp(0.0, 255.0) as u8,
             g.clamp(0.0, 255.0) as u8,
@@ -227,253 +292,114 @@ fn render_indigo_night_wallpaper(width: u32, height: u32) -> RgbaImage {
     img
 }
 
-fn render_fallback_logo(size: u32) -> RgbaImage {
+/// Dựng biểu tượng khế vàng 5 cánh chuẩn màu thương hiệu CaramOS (`#f5a623`) khi chạy unit test không có `assets/`.
+fn render_fallback_starfruit_logo(size: u32) -> RgbaImage {
     let s = size.max(64);
     let mut img = RgbaImage::new(s, s);
-    let center = (s as f32) / 2.0;
-    let outer_r = (s as f32) * 0.44;
-    let inner_r = (s as f32) * 0.24;
+    let half = (s as f32) / 2.0;
     for (x, y, pixel) in img.enumerate_pixels_mut() {
-        let dx = x as f32 - center;
-        let dy = y as f32 - center;
-        let dist = (dx * dx + dy * dy).sqrt();
-        if dist <= outer_r {
-            if dist >= inner_r && !(dx > 0.0 && dy.abs() < inner_r * 0.65) {
+        let u = (x as f32 + 0.5 - half) / half;
+        let v = (y as f32 + 0.5 - half) / half;
+        let r = u.hypot(v);
+        if r > 0.94 {
+            *pixel = Rgba([0, 0, 0, 0]);
+        } else {
+            let theta = v.atan2(u) + std::f32::consts::FRAC_PI_2;
+            let petal = ((5.0 * theta).cos() * 0.5 + 0.5).powf(1.35);
+            let star_r = 0.25 + 0.50 * petal;
+            if r <= star_r && r >= 0.08 {
                 *pixel = Rgba([255, 255, 255, 255]);
             } else {
-                *pixel = Rgba([43, 106, 68, 255]);
+                *pixel = Rgba([245, 166, 35, 255]);
             }
-        } else {
-            *pixel = Rgba([0, 0, 0, 0]);
         }
     }
     img
 }
 
-fn stage_control_center_applet(output_root: &Path) -> Result<(), CaramUiError> {
-    let dir = output_root.join("usr/share/cinnamon/applets/caramos-control-center@caramos");
-
-    let metadata = r##"{
-  "uuid": "caramos-control-center@caramos",
-  "name": "Trung tâm Điều khiển CaramOS",
-  "description": "Bảng điều khiển nhanh Giao diện, 8 màu nhấn, Ánh sáng đêm, Nguồn, Âm lượng và Độ sáng (Backend Rust)",
-  "icon": "preferences-system-symbolic",
-  "max-instances": 1
-}
-"##;
-
-    let stylesheet = r##".caramos-cc-grid { spacing: 8px; padding: 6px 12px; }
-.caramos-cc-pill {
-    border-radius: 10px;
-    padding: 8px 12px;
-    background-color: rgba(128, 128, 128, 0.14);
-    font-weight: 600;
-}
-.caramos-cc-pill:hover { background-color: rgba(43, 106, 68, 0.22); }
-.caramos-cc-pill-active {
-    background-color: #2b6a44;
-    color: #ffffff;
-}
-.caramos-cc-swatches { spacing: 8px; padding: 6px 12px; }
-.caramos-cc-swatch {
-    width: 22px;
-    height: 22px;
-    border-radius: 11px;
-    border: 2px solid rgba(255, 255, 255, 0.65);
-}
-.caramos-cc-section {
-    font-weight: 600;
-    font-size: 9pt;
-    padding: 4px 12px 2px 12px;
-    opacity: 0.72;
-}
-"##;
-
-    let applet_js = r##"const Applet = imports.ui.applet;
-const PopupMenu = imports.ui.popupMenu;
-const St = imports.gi.St;
-const Gio = imports.gi.Gio;
-const GLib = imports.gi.GLib;
-
-const CTL = "/usr/local/bin/caramos-ui";
-const ACCENTS = [
-    ["Xanh rừng", "#2b6a44"],
-    ["Xanh lam", "#1d6fa5"],
-    ["Chàm", "#4b5cc4"],
-    ["Tím", "#7c4dff"],
-    ["Hồng", "#c23b75"],
-    ["Đỏ gạch", "#c04632"],
-    ["Cam đất", "#c46d23"],
-    ["Xám đá", "#4d6157"]
-];
-
-function spawnCtl(args) {
-    try {
-        GLib.spawn_async(null, [CTL, "control"].concat(args), null, GLib.SpawnFlags.SEARCH_PATH, null);
-    } catch (e) {
-        global.logError("CaramOS CC spawn error: " + e);
+fn copy_tree_into(src_dir: &Path, dst_dir: &Path) -> Result<(), CaramUiError> {
+    if !src_dir.is_dir() {
+        return Ok(());
     }
-}
-
-class CaramControlCenterApplet extends Applet.IconApplet {
-    constructor(metadata, orientation, panelHeight, instanceId) {
-        super(orientation, panelHeight, instanceId);
-        this.set_applet_icon_symbolic_name("emblem-system-symbolic");
-        this.set_applet_tooltip("Trung tâm Điều khiển CaramOS");
-
-        this.menuManager = new PopupMenu.PopupMenuManager(this);
-        this.menu = new Applet.AppletPopupMenu(this, orientation);
-        this.menuManager.addMenu(this.menu);
-
-        this._buildMenu();
-    }
-
-    _buildMenu() {
-        let topBox = new St.BoxLayout({ style_class: "caramos-cc-grid" });
-        this._darkBtn = this._makePill("Chế độ Tối", () => {
-            spawnCtl(["toggle-dark"]);
-            this._refreshLater();
-        });
-        this._nightBtn = this._makePill("Ánh sáng đêm", () => {
-            spawnCtl(["toggle-night-light"]);
-            this._refreshLater();
-        });
-        let shotBtn = this._makePill("Chụp ảnh", () => {
-            this.menu.close();
-            spawnCtl(["action", "screenshot"]);
-        });
-        topBox.add_actor(this._darkBtn);
-        topBox.add_actor(this._nightBtn);
-        topBox.add_actor(shotBtn);
-        this.menu.box.add_actor(topBox);
-
-        this._addSection("Màu nhấn CaramOS");
-        let swatchBox = new St.BoxLayout({ style_class: "caramos-cc-swatches" });
-        for (let [label, hex] of ACCENTS) {
-            let b = new St.Button({
-                style_class: "caramos-cc-swatch",
-                style: "background-color: " + hex + ";",
-                reactive: true,
-                can_focus: true
-            });
-            b.connect("clicked", () => spawnCtl(["set-accent", hex]));
-            swatchBox.add_actor(b);
+    for entry in WalkDir::new(src_dir).into_iter().filter_map(Result::ok) {
+        let Ok(rel) = entry.path().strip_prefix(src_dir) else {
+            continue;
+        };
+        if rel.as_os_str().is_empty() {
+            continue;
         }
-        this.menu.box.add_actor(swatchBox);
-
-        this._addSection("Chế độ nguồn");
-        let pwrBox = new St.BoxLayout({ style_class: "caramos-cc-grid" });
-        this._pwrBtns = {};
-        for (let [id, lbl] of [["power-saver", "Tiết kiệm"], ["balanced", "Cân bằng"], ["performance", "Hiệu năng"]]) {
-            let btn = this._makePill(lbl, () => {
-                spawnCtl(["set-power", id]);
-                this._refreshLater();
-            });
-            this._pwrBtns[id] = btn;
-            pwrBox.add_actor(btn);
-        }
-        this.menu.box.add_actor(pwrBox);
-
-        this._addSection("Âm lượng & Độ sáng");
-        this._volSlider = new PopupMenu.PopupSliderMenuItem(0.75);
-        this._volSlider.connect("value-changed", (s, val) => {
-            spawnCtl(["set-volume", String(Math.round(val * 100))]);
-        });
-        this.menu.addMenuItem(this._volSlider);
-
-        this._brightSlider = new PopupMenu.PopupSliderMenuItem(0.8);
-        this._brightSlider.connect("value-changed", (s, val) => {
-            spawnCtl(["set-brightness", String(Math.max(5, Math.round(val * 100)))]);
-        });
-        this.menu.addMenuItem(this._brightSlider);
-
-        this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
-        this._addQuickItem("Trung tâm Ứng dụng", "apps");
-        this._addQuickItem("Trung tâm Cập nhật", "updates");
-        this._addQuickItem("Kiểm tra Driver", "drivers");
-        this._addQuickItem("Cài đặt Mạng", "network");
-        this._addQuickItem("Cài đặt Hệ thống", "settings");
-
-        this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
-        let footBox = new St.BoxLayout({ style_class: "caramos-cc-grid" });
-        footBox.add_actor(this._makePill("Khóa", () => { this.menu.close(); spawnCtl(["action", "lock"]); }));
-        footBox.add_actor(this._makePill("Khởi động lại", () => { this.menu.close(); spawnCtl(["action", "reboot"]); }));
-        footBox.add_actor(this._makePill("Tắt máy", () => { this.menu.close(); spawnCtl(["action", "poweroff"]); }));
-        this.menu.box.add_actor(footBox);
-    }
-
-    _makePill(label, cb) {
-        let btn = new St.Button({ label: label, style_class: "caramos-cc-pill", reactive: true, can_focus: true });
-        btn.connect("clicked", cb);
-        return btn;
-    }
-
-    _addSection(text) {
-        this.menu.box.add_actor(new St.Label({ text: text, style_class: "caramos-cc-section" }));
-    }
-
-    _addQuickItem(label, actionName) {
-        let item = new PopupMenu.PopupMenuItem(label);
-        item.connect("activate", () => spawnCtl(["action", actionName]));
-        this.menu.addMenuItem(item);
-    }
-
-    _refreshLater() {
-        GLib.timeout_add(GLib.PRIORITY_DEFAULT, 250, () => {
-            this._refreshStatus();
-            return GLib.SOURCE_REMOVE;
-        });
-    }
-
-    _refreshStatus() {
-        try {
-            let proc = Gio.Subprocess.new([CTL, "control", "status"], Gio.SubprocessFlags.STDOUT_PIPE);
-            proc.communicate_utf8_async(null, null, (p, res) => {
-                try {
-                    let [ok, stdout] = p.communicate_utf8_finish(res);
-                    if (!ok || !stdout) return;
-                    let st = JSON.parse(stdout.trim());
-                    this._darkBtn.set_style_class_name(st.dark ? "caramos-cc-pill caramos-cc-pill-active" : "caramos-cc-pill");
-                    this._nightBtn.set_style_class_name(st.night_light ? "caramos-cc-pill caramos-cc-pill-active" : "caramos-cc-pill");
-                    for (let k in this._pwrBtns) {
-                        this._pwrBtns[k].set_style_class_name(
-                            st.power === k ? "caramos-cc-pill caramos-cc-pill-active" : "caramos-cc-pill"
-                        );
-                    }
-                    this._volSlider.setValue((st.volume || 0) / 100.0);
-                    this._brightSlider.setValue((st.brightness || 100) / 100.0);
-                } catch (e) {
-                    global.logError("CaramOS CC parse error: " + e);
-                }
-            });
-        } catch (e) {
-            global.logError("CaramOS CC status error: " + e);
+        let dst = dst_dir.join(rel);
+        if entry.file_type().is_dir() {
+            fs::create_dir_all(&dst).map_err(|e| CaramUiError::Io {
+                context: format!("Tạo '{}'", dst.display()),
+                source: e,
+            })?;
+        } else if entry.file_type().is_file() {
+            let data = fs::read(entry.path()).map_err(|e| CaramUiError::Io {
+                context: format!("Đọc '{}'", entry.path().display()),
+                source: e,
+            })?;
+            atomic_write_bytes(&dst, &data)?;
         }
     }
+    Ok(())
+}
 
-    on_applet_clicked() {
-        this.menu.toggle();
-        if (this.menu.isOpen) {
-            this._refreshStatus();
+/// Đóng gói applet Cinnamon (`caramos-control-center@caramos` & `caramos-help@caramos`) từ cây cấu hình gốc
+/// vào `output_root` (phục vụ cả gói OTA bundle lẫn kiểm thử độc lập).
+fn stage_cinnamon_applets(output_root: &Path) -> Result<(), CaramUiError> {
+    let repo_applets = Path::new("config/includes.chroot/usr/share/cinnamon/applets");
+    let dst_applets = output_root.join("usr/share/cinnamon/applets");
+
+    if repo_applets
+        .join("caramos-control-center@caramos/applet.js")
+        .is_file()
+    {
+        copy_tree_into(
+            &repo_applets.join("caramos-control-center@caramos"),
+            &dst_applets.join("caramos-control-center@caramos"),
+        )?;
+        if repo_applets
+            .join("caramos-help@caramos/applet.js")
+            .is_file()
+        {
+            copy_tree_into(
+                &repo_applets.join("caramos-help@caramos"),
+                &dst_applets.join("caramos-help@caramos"),
+            )?;
         }
+        let repo_locale = Path::new("config/includes.chroot/usr/share/locale/vi/LC_MESSAGES");
+        if repo_locale.is_dir() {
+            copy_tree_into(
+                repo_locale,
+                &output_root.join("usr/share/locale/vi/LC_MESSAGES"),
+            )?;
+        }
+        return Ok(());
     }
-}
 
-function main(metadata, orientation, panelHeight, instanceId) {
-    return new CaramControlCenterApplet(metadata, orientation, panelHeight, instanceId);
-}
-"##;
-
-    atomic_write_bytes(&dir.join("metadata.json"), metadata.as_bytes())?;
-    atomic_write_bytes(&dir.join("stylesheet.css"), stylesheet.as_bytes())?;
-    atomic_write_bytes(&dir.join("applet.js"), applet_js.as_bytes())?;
+    // Dự phòng tối giản khi chạy unit test ngoài thư mục gốc repo
+    let cc_dir = dst_applets.join("caramos-control-center@caramos");
+    atomic_write_bytes(
+        &cc_dir.join("metadata.json"),
+        br#"{"uuid":"caramos-control-center@caramos","name":"CaramOS Control Center","max-instances":1}"#,
+    )?;
+    atomic_write_bytes(
+        &cc_dir.join("stylesheet.css"),
+        b".caramos-cc-popup { min-width: 320px; }\n",
+    )?;
+    atomic_write_bytes(
+        &cc_dir.join("applet.js"),
+        b"const Applet = imports.ui.applet;\nfunction main(m, o, h, i) { return new Applet.IconApplet(o, h, i); }\n",
+    )?;
     Ok(())
 }
 
 fn build_caramos_branding_overlay(
     output_root: &Path,
-    _wallpaper_dir: Option<&Path>,
+    wallpaper_dir: Option<&Path>,
     assets_dir: Option<&Path>,
+    version: &str,
     width: u32,
     height: u32,
 ) -> Result<(), CaramUiError> {
@@ -483,253 +409,354 @@ fn build_caramos_branding_overlay(
         ));
     }
 
-    // Dựng bộ đôi hình nền Sage Mist (Sáng) & Indigo Night (Tối) chuẩn CaramOS 2.0 (không dán logo giữa nền)
-    let sage_bytes = encode_png(&render_sage_mist_wallpaper(width, height), "sage-mist.png")?;
-    let indigo_bytes = encode_png(
-        &render_indigo_night_wallpaper(width, height),
-        "indigo-night.png",
-    )?;
-
-    let logo_img = if let Some(lp) = assets_dir.and_then(discover_existing_logo) {
-        image::open(&lp)
-            .map(|i| i.to_rgba8())
-            .unwrap_or_else(|_| render_fallback_logo(128))
-    } else {
-        render_fallback_logo(128)
-    };
-
     let bg_dir = output_root.join("usr/share/backgrounds/caramos");
     let grub_dir = output_root.join("boot/grub/themes/caramos");
     let calamares_dir = output_root.join("etc/calamares/branding/caramos");
     let plymouth_dir = output_root.join("usr/share/plymouth/themes/caramos");
 
-    atomic_write_bytes(&bg_dir.join("sage-mist.png"), &sage_bytes)?;
-    atomic_write_bytes(&bg_dir.join("indigo-night.png"), &indigo_bytes)?;
-    atomic_write_bytes(&bg_dir.join("default.png"), &sage_bytes)?;
+    // 1. Tái sử dụng trực tiếp hình nền thật từ `wallpaper_dir` (chỉ vẽ ảnh dự phòng khi không tìm thấy tệp thật)
+    let light_bytes = if let Some(src_light) = discover_existing_wallpaper(wallpaper_dir, false) {
+        let raw = fs::read(&src_light).map_err(|e| CaramUiError::Io {
+            context: format!("Đọc hình nền sáng '{}'", src_light.display()),
+            source: e,
+        })?;
+        if let Some(name) = src_light.file_name() {
+            atomic_write_bytes(&bg_dir.join(name), &raw)?;
+        }
+        image::load_from_memory(&raw)
+            .ok()
+            .and_then(|img| encode_png(&img.to_rgba8(), "sage-mist.png").ok())
+            .unwrap_or(raw)
+    } else {
+        encode_png(&render_sage_mist_wallpaper(width, height), "sage-mist.png")?
+    };
+
+    let dark_bytes = if let Some(src_dark) = discover_existing_wallpaper(wallpaper_dir, true) {
+        let raw = fs::read(&src_dark).map_err(|e| CaramUiError::Io {
+            context: format!("Đọc hình nền tối '{}'", src_dark.display()),
+            source: e,
+        })?;
+        if let Some(name) = src_dark.file_name() {
+            atomic_write_bytes(&bg_dir.join(name), &raw)?;
+        }
+        image::load_from_memory(&raw)
+            .ok()
+            .and_then(|img| encode_png(&img.to_rgba8(), "indigo-night.png").ok())
+            .unwrap_or(raw)
+    } else {
+        encode_png(
+            &render_indigo_night_wallpaper(width, height),
+            "indigo-night.png",
+        )?
+    };
+
+    atomic_write_bytes(&bg_dir.join("sage-mist.png"), &light_bytes)?;
+    atomic_write_bytes(&bg_dir.join("indigo-night.png"), &dark_bytes)?;
     atomic_write_bytes(
         &output_root.join("usr/share/backgrounds/caramos-login.png"),
-        &indigo_bytes,
+        &dark_bytes,
     )?;
-    atomic_write_bytes(&grub_dir.join("background.png"), &indigo_bytes)?;
-    atomic_write_bytes(&calamares_dir.join("welcome.png"), &indigo_bytes)?;
+    atomic_write_bytes(&calamares_dir.join("welcome.png"), &dark_bytes)?;
+
+    // 2. Biểu tượng khế vàng CaramOS chính chủ
+    let logo_img = if let Some(lp) = assets_dir.and_then(discover_existing_logo) {
+        image::open(&lp)
+            .map(|i| i.to_rgba8())
+            .unwrap_or_else(|_| render_fallback_starfruit_logo(256))
+    } else {
+        render_fallback_starfruit_logo(256)
+    };
 
     save_png_atomically(
         &output_root.join("usr/share/pixmaps/caramos-logo.png"),
         &logo_img,
     )?;
+    save_png_atomically(
+        &output_root.join("usr/share/icons/hicolor/256x256/apps/caramos-logo.png"),
+        &logo_img,
+    )?;
     save_png_atomically(&calamares_dir.join("logo.png"), &logo_img)?;
     save_png_atomically(&plymouth_dir.join("logo.png"), &logo_img)?;
 
-    let grub_theme = r##"title-text: "CaramOS 2.0 (Debian 13)"
-desktop-image: "background.png"
-desktop-color: "#11192e"
-terminal-font: "Unifont Regular 16"
+    if let Some(ad) = assets_dir {
+        let svg_icon = ad.join("Logo/CaramOS_only_icon.svg");
+        if svg_icon.is_file() {
+            if let Ok(svg_bytes) = fs::read(&svg_icon) {
+                atomic_write_bytes(
+                    &output_root.join("usr/share/icons/hicolor/scalable/apps/caramos-logo.svg"),
+                    &svg_bytes,
+                )?;
+            }
+        }
+    }
 
-+ boot_menu {
-    left = 18%
-    top = 30%
-    width = 64%
-    height = 42%
-    item_font = "Unifont Regular 16"
-    item_color = "#d6e6dc"
-    selected_item_color = "#ffffff"
-    item_height = 36
-    item_spacing = 10
-}
+    // 3. Giao diện GRUB2 chuẩn `boot-menu.webp` của CaramOS gốc (`assets/splash.png` + `DejaVu Sans` cỡ lớn + thanh đếm ngược cam vàng)
+    let splash_bytes = assets_dir
+        .map(|ad| ad.join("splash.png"))
+        .filter(|p| p.is_file())
+        .and_then(|p| fs::read(p).ok())
+        .unwrap_or_else(|| dark_bytes.clone());
+    atomic_write_bytes(&grub_dir.join("splash.png"), &splash_bytes)?;
+    atomic_write_bytes(&grub_dir.join("background.png"), &splash_bytes)?;
 
-+ label {
-    top = 86%
-    left = 0
-    width = 100%
-    align = "center"
-    font = "Unifont Regular 16"
-    text = "Dùng phím mũi tên để chọn và nhấn Enter để khởi động"
-    color = "#b8d0c2"
-}
-"##;
+    let mut has_dejavu_pf2 = false;
+    if let Some(ad) = assets_dir {
+        for pf2 in ["dejavu-sans-18.pf2", "dejavu-sans-bold-24.pf2"] {
+            let src = ad.join("grub").join(pf2);
+            if src.is_file() {
+                if let Ok(raw) = fs::read(&src) {
+                    atomic_write_bytes(&grub_dir.join(pf2), &raw)?;
+                    has_dejavu_pf2 = true;
+                }
+            }
+        }
+    }
+
+    let (menu_font, msg_font) = if has_dejavu_pf2 {
+        ("DejaVu Sans Bold 24", "DejaVu Sans Regular 18")
+    } else {
+        ("Unifont Regular 16", "Unifont Regular 16")
+    };
+    let grub_theme = format!(
+        "desktop-image: \"splash.png\"\n\
+         desktop-image-scale-method: \"padding\"\n\
+         desktop-color: \"#000000\"\n\
+         title-text: \"\"\n\
+         message-font: \"{msg}\"\n\
+         terminal-font: \"Unifont Regular 16\"\n\n\
+         + boot_menu {{\n\
+             left = 8%\n\
+             width = 84%\n\
+             top = 52%\n\
+             height = 48%-92\n\
+             item_font = \"{item}\"\n\
+             selected_item_font = \"{item}\"\n\
+             item_color = \"#b4b4b4\"\n\
+             selected_item_color = \"#f6a623\"\n\
+             item_height = 34\n\
+             item_padding = 0\n\
+             item_spacing = 4\n\
+             icon_width = 0\n\
+             icon_height = 0\n\
+             item_icon_space = 0\n\
+         }}\n\n\
+         + progress_bar {{\n\
+             id = \"__timeout__\"\n\
+             left = 15%\n\
+             width = 70%\n\
+             top = 100%-88\n\
+             height = 28\n\
+             font = \"{msg}\"\n\
+             text_color = \"#000000\"\n\
+             fg_color = \"#f6a623\"\n\
+             bg_color = \"#a8a8a8\"\n\
+             border_color = \"#ffffff\"\n\
+             text = \"CaramOS tự khởi động sau %d giây\"\n\
+         }}\n\n\
+         + label {{\n\
+             top = 100%-48\n\
+             left = 0\n\
+             width = 100%\n\
+             height = 26\n\
+             align = \"center\"\n\
+             color = \"#ffffff\"\n\
+             font = \"{msg}\"\n\
+             text = \"Enter: khởi động · e: tùy chọn · c: dòng lệnh (Esc để quay lại)\"\n\
+         }}\n",
+        item = menu_font,
+        msg = msg_font
+    );
     atomic_write_bytes(&grub_dir.join("theme.txt"), grub_theme.as_bytes())?;
 
-    let plymouth_desc = r##"[Plymouth Theme]
+    // 4. Plymouth: giữ nguyên cấu hình `two-step` 36 khung hình của CaramOS gốc nếu đã có trong includes.chroot
+    if !Path::new("config/includes.chroot/usr/share/plymouth/themes/caramos/caramos.plymouth")
+        .is_file()
+    {
+        let plymouth_desc = r##"[Plymouth Theme]
 Name=CaramOS
-Description=CaramOS 2.0 Boot Splash
+Description=CaramOS Boot Splash
 ModuleName=script
 
 [script]
 ImageDir=/usr/share/plymouth/themes/caramos
 ScriptFile=/usr/share/plymouth/themes/caramos/caramos.script
 "##;
-    let plymouth_script = r##"Window.SetBackgroundTopColor(0.07, 0.11, 0.19);
-Window.SetBackgroundBottomColor(0.06, 0.16, 0.14);
+        let plymouth_script = r##"Window.SetBackgroundTopColor(0.0, 0.0, 0.0);
+Window.SetBackgroundBottomColor(0.0, 0.0, 0.0);
 logo.image = Image("logo.png");
 logo.sprite = Sprite(logo.image);
 logo.sprite.SetX(Window.GetWidth() / 2 - logo.image.GetWidth() / 2);
 logo.sprite.SetY(Window.GetHeight() / 2 - logo.image.GetHeight() / 2);
 "##;
-    atomic_write_bytes(
-        &plymouth_dir.join("caramos.plymouth"),
-        plymouth_desc.as_bytes(),
-    )?;
-    atomic_write_bytes(
-        &plymouth_dir.join("caramos.script"),
-        plymouth_script.as_bytes(),
-    )?;
+        atomic_write_bytes(
+            &plymouth_dir.join("caramos.plymouth"),
+            plymouth_desc.as_bytes(),
+        )?;
+        atomic_write_bytes(
+            &plymouth_dir.join("caramos.script"),
+            plymouth_script.as_bytes(),
+        )?;
+    }
 
-    let calamares_desc = r##"---
-componentName: caramos
-welcomeStyleCalamares: true
-welcomeExpandingLogo: true
-windowExpanding: normal
-windowSize: 920px,580px
-windowPlacement: center
-sidebar: widget
-navigation: widget
+    // 5. Calamares Branding + Slideshow QtQuick (tương thích cả QtQuick 2 / Qt6)
+    let calamares_desc = format!(
+        "---\n\
+         componentName: caramos\n\
+         welcomeStyleCalamares: true\n\
+         welcomeExpandingLogo: true\n\
+         windowExpanding: normal\n\
+         windowSize: 920px,580px\n\
+         windowPlacement: center\n\
+         sidebar: widget\n\
+         navigation: widget\n\n\
+         strings:\n\
+             productName:         CaramOS\n\
+             shortProductName:    CaramOS\n\
+             version:             {v}\n\
+             shortVersion:        {v}\n\
+             versionedName:       CaramOS {v} (Debian 13)\n\
+             shortVersionedName:  CaramOS {v}\n\
+             bootloaderEntryName: CaramOS\n\
+             productUrl:          https://caramos.vietnamlinuxfamily.net/\n\
+             supportUrl:          https://vietnamlinuxfamily.net/\n\n\
+         images:\n\
+             productLogo:         \"logo.png\"\n\
+             productIcon:         \"logo.png\"\n\
+             productWelcome:      \"welcome.png\"\n\n\
+         slideshow:               \"show.qml\"\n\
+         slideshowAPI:            2\n\n\
+         style:\n\
+             SidebarBackground:        \"#1f4f32\"\n\
+             SidebarText:              \"#fffaf0\"\n\
+             SidebarTextCurrent:       \"#ffffff\"\n\
+             SidebarBackgroundCurrent: \"#f59f22\"\n",
+        v = version
+    );
 
-strings:
-    productName:         CaramOS 2.0
-    shortProductName:    CaramOS
-    version:             2.0
-    shortVersion:        2.0
-    versionedName:       CaramOS 2.0 (Debian 13)
-    shortVersionedName:  CaramOS 2.0
-    bootloaderEntryName: CaramOS
-    productUrl:          https://vietnamlinuxfamily.net/
-    supportUrl:          https://github.com/LocShadowVN/CaramOS-testing
+    let calamares_qml = format!(
+        r##"import QtQuick 2.0;
 
-images:
-    productLogo:         "logo.png"
-    productIcon:         "logo.png"
-    productWelcome:      "welcome.png"
-
-slideshow:               "show.qml"
-
-style:
-    SidebarBackground:        "#15222c"
-    SidebarText:              "#e5efe9"
-    SidebarTextCurrent:       "#ffffff"
-    SidebarBackgroundCurrent: "#2b6a44"
-"##;
-
-    // Slideshow 4 trang giới thiệu CaramOS trong khi Calamares cài đặt (chuẩn CaramOS gốc)
-    let calamares_qml = r##"import QtQuick 2.0;
-
-Item {
+Item {{
     id: root
     property int currentSlide: 0
     property var slides: [
-        {
-            tag: "01 / 04 — CHÀO MỪNG",
-            title: "CaramOS 2.0 — Linux thuần Việt trên nền Debian 13",
-            body: "Nhẹ, ổn định, bảo mật với toàn bộ công cụ lõi viết bằng Rust. Giao diện Sáng – Tối đồng bộ một chạm cùng thanh tác vụ 3 đảo nổi hiện đại."
-        },
-        {
+        {{
+            tag: "01 / 04 — CHÀO MỪNG ĐẾN VỚI CARAMOS {v}",
+            title: "Hệ điều hành Linux thuần Việt trên nền Debian 13",
+            body: "Gọn nhẹ, ổn định, khởi tạo trực tiếp từ kho thượng nguồn Debian 13 (Trixie) với toàn bộ công cụ hệ thống viết bằng Rust an toàn bộ nhớ."
+        }},
+        {{
             tag: "02 / 04 — TIẾNG VIỆT TỪ ĐẦU",
-            title: "Bộ gõ Fcitx5 Lotus & Phông Be Vietnam Pro",
-            body: "Gõ tiếng Việt Telex mượt mà ngay sau khi cài xong, không gạch chân khó chịu. Chuyển nhanh Anh/Việt bằng Ctrl + Shift, đầy đủ múi giờ và lịch Việt Nam."
-        },
-        {
-            tag: "03 / 04 — ĐỦ ỨNG DỤNG QUEN THUỘC",
+            title: "Bộ gõ Fcitx5 Lotus & Phông chữ Be Vietnam Pro",
+            body: "Gõ tiếng Việt Telex mượt mà ngay từ lần đăng nhập đầu tiên. Chuyển nhanh Việt/Anh bằng Ctrl + Shift, bấm phím ` dưới Esc để mở bảng chế độ Lotus."
+        }},
+        {{
+            tag: "03 / 04 — ĐỦ ỨNG DỤNG & MÁY IN QUEN THUỘC",
             title: "Trung tâm Ứng dụng & Kiểm tra Driver một chạm",
-            body: "Chọn cài ONLYOFFICE, WPS, Google Chrome, Cốc Cốc, Zalo, phần mềm Giáo dục (Scratch 3, GeoGebra, Thonny) và tự chẩn đoán Wi-Fi, GPU, máy in."
-        },
-        {
-            tag: "04 / 04 — CẬP NHẬT LIỀN MẠCH",
-            title: "Nâng cấp trực tiếp không cần cài lại máy",
-            body: "Trung tâm Cập nhật tự động theo dõi bản phát hành mới từ GitHub cùng bản vá bảo mật Debian 13 và Flathub — an toàn và không mất dữ liệu cá nhân."
-        }
+            body: "Chọn cài ONLYOFFICE, WPS, Google Chrome, Zalo, bộ phần mềm Giáo dục cùng trình điều khiển Wi-Fi, đồ họa NVIDIA và máy in Canon LBP2900 (CAPT)."
+        }},
+        {{
+            tag: "04 / 04 — ĐỒNG HÀNH CÙNG CỘNG ĐỒNG VNLF",
+            title: "Góp ý, hỗ trợ trực tiếp và cập nhật liền mạch",
+            body: "Biểu tượng dấu chấm hỏi ở góc phải thanh tác vụ giúp bạn gửi câu hỏi, báo lỗi tới cộng đồng Vietnam Linux Family và cập nhật hệ thống an toàn."
+        }}
     ]
 
-    Image {
+    Image {{
         anchors.fill: parent
         source: "welcome.png"
         fillMode: Image.PreserveAspectCrop
-    }
+    }}
 
-    Rectangle {
+    Rectangle {{
         anchors.fill: parent
-        color: "#880f1822"
-    }
+        color: "#88141d17"
+    }}
 
-    Timer {
+    Timer {{
         interval: 6500
         running: true
         repeat: true
         onTriggered: root.currentSlide = (root.currentSlide + 1) % root.slides.length
-    }
+    }}
 
-    Rectangle {
+    Rectangle {{
         anchors.centerIn: parent
         width: parent.width * 0.84
         height: parent.height * 0.64
-        radius: 16
-        color: "#d816222c"
-        border.color: "#448ccfa5"
+        radius: 20
+        color: "#e6fffdf7"
+        border.color: "#e3dfd1"
         border.width: 1
 
-        Column {
+        Column {{
             anchors.fill: parent
             anchors.margins: 32
             spacing: 14
 
-            Row {
+            Row {{
                 spacing: 12
-                Image {
+                Image {{
                     source: "logo.png"
                     width: 44
                     height: 44
                     fillMode: Image.PreserveAspectFit
-                }
-                Text {
+                }}
+                Text {{
                     anchors.verticalCenter: parent.verticalCenter
                     text: root.slides[root.currentSlide].tag
-                    color: "#8ccfa5"
+                    color: "#2f7048"
                     font.pixelSize: 13
                     font.bold: true
-                }
-            }
+                }}
+            }}
 
-            Text {
+            Text {{
                 width: parent.width
                 text: root.slides[root.currentSlide].title
-                color: "#ffffff"
+                color: "#1f4f32"
                 font.pixelSize: 24
                 font.bold: true
                 wrapMode: Text.WordWrap
-            }
+            }}
 
-            Text {
+            Text {{
                 width: parent.width
                 text: root.slides[root.currentSlide].body
-                color: "#dce8e1"
+                color: "#1f2a22"
                 font.pixelSize: 15
                 lineHeight: 1.45
                 wrapMode: Text.WordWrap
-            }
-        }
-    }
+            }}
+        }}
+    }}
 
-    Row {
+    Row {{
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
         anchors.bottomMargin: 22
         spacing: 10
-        Repeater {
+        Repeater {{
             model: root.slides.length
-            Rectangle {
+            Rectangle {{
                 width: index === root.currentSlide ? 26 : 10
                 height: 10
                 radius: 5
-                color: index === root.currentSlide ? "#3a855a" : "#66ffffff"
-            }
-        }
-    }
-}
-"##;
+                color: index === root.currentSlide ? "#f59f22" : "#88ffffff"
+            }}
+        }}
+    }}
+}}
+"##,
+        v = version
+    );
     atomic_write_bytes(
         &calamares_dir.join("branding.desc"),
         calamares_desc.as_bytes(),
     )?;
     atomic_write_bytes(&calamares_dir.join("show.qml"), calamares_qml.as_bytes())?;
 
+    // 6. LightDM & Slick Greeter (nền tối Indigo Night sang trọng)
     let lightdm_conf = r##"[Seat:*]
 user-session=cinnamon
 autologin-session=cinnamon
@@ -740,10 +767,10 @@ greeter-hide-users=false
 background=/usr/share/backgrounds/caramos-login.png
 draw-user-backgrounds=false
 draw-grid=false
-theme-name=Cinnamon-Delight
-icon-theme-name=Tela-circle-light
+theme-name=Cinnamon-Delight-Dark
+icon-theme-name=Tela-circle-dark
 cursor-theme-name=Bibata-Modern-Classic
-font-name=Be Vietnam Pro 10
+font-name=Be Vietnam Pro 11
 show-hostname=true
 show-clock=true
 clock-format=%H:%M
@@ -757,64 +784,8 @@ clock-format=%H:%M
         slick_conf.as_bytes(),
     )?;
 
-    let island_light_css = r##"stage { font-family: "Be Vietnam Pro", "Noto Sans", sans-serif; font-size: 10pt; color: #1f2923; }
-.panel-bottom { height: 48px; background-color: transparent; padding: 4px 12px; }
-.panelLeft, .panelCenter, .panelRight {
-    background-color: rgba(248, 250, 248, 0.92);
-    border: 1px solid rgba(43, 106, 68, 0.20);
-    border-radius: 14px;
-    padding: 0 10px;
-    box-shadow: 0 3px 12px rgba(0, 0, 0, 0.14);
-}
-.grouped-window-list-item-box { border-radius: 10px; padding: 0 6px; transition-duration: 120ms; }
-.grouped-window-list-item-box:hover { background-color: rgba(43, 106, 68, 0.10); }
-.grouped-window-list-item-box:checked, .grouped-window-list-item-box:active {
-    border-bottom: 3px solid #2b6a44;
-    background-color: rgba(43, 106, 68, 0.14);
-}
-.menu, .popup-menu-boxpointer {
-    -arrow-border-radius: 14px;
-    -arrow-background-color: rgba(250, 252, 250, 0.96);
-    -arrow-border-color: rgba(43, 106, 68, 0.18);
-    -arrow-border-width: 1px;
-    background-color: rgba(250, 252, 250, 0.96);
-    color: #1f2923;
-}
-"##;
-    let island_dark_css = r##"stage { font-family: "Be Vietnam Pro", "Noto Sans", sans-serif; font-size: 10pt; color: #eef3f0; }
-.panel-bottom { height: 48px; background-color: transparent; padding: 4px 12px; }
-.panelLeft, .panelCenter, .panelRight {
-    background-color: rgba(24, 30, 27, 0.92);
-    border: 1px solid rgba(140, 207, 165, 0.20);
-    border-radius: 14px;
-    padding: 0 10px;
-    box-shadow: 0 3px 14px rgba(0, 0, 0, 0.35);
-}
-.grouped-window-list-item-box { border-radius: 10px; padding: 0 6px; transition-duration: 120ms; }
-.grouped-window-list-item-box:hover { background-color: rgba(58, 133, 90, 0.18); }
-.grouped-window-list-item-box:checked, .grouped-window-list-item-box:active {
-    border-bottom: 3px solid #3a855a;
-    background-color: rgba(58, 133, 90, 0.26);
-}
-.menu, .popup-menu-boxpointer {
-    -arrow-border-radius: 14px;
-    -arrow-background-color: rgba(24, 30, 27, 0.96);
-    -arrow-border-color: rgba(140, 207, 165, 0.18);
-    -arrow-border-width: 1px;
-    background-color: rgba(24, 30, 27, 0.96);
-    color: #eef3f0;
-}
-"##;
-    atomic_write_bytes(
-        &output_root.join("usr/share/themes/CaramOS-Island/cinnamon/cinnamon.css"),
-        island_light_css.as_bytes(),
-    )?;
-    atomic_write_bytes(
-        &output_root.join("usr/share/themes/CaramOS-Island-Dark/cinnamon/cinnamon.css"),
-        island_dark_css.as_bytes(),
-    )?;
-
-    stage_control_center_applet(output_root)?;
+    // 7. Đóng gói các applet Cinnamon gốc + tệp .desktop & autostart
+    stage_cinnamon_applets(output_root)?;
 
     let apps_dir = output_root.join("usr/share/applications");
     let autostart_dir = output_root.join("etc/xdg/autostart");
@@ -825,14 +796,15 @@ clock-format=%H:%M
             r##"[Desktop Entry]
 Type=Application
 Version=1.0
-Name=Ứng dụng CaramOS
+Name=App Center CaramOS
 GenericName=Trung tâm Ứng dụng
-Comment=Cài đặt nhanh bộ văn phòng, trình duyệt, Zalo và phần mềm học tập
+Comment=Chọn và cài đặt bộ văn phòng, trình duyệt, Zalo, tiện ích và phần mềm học tập
 Exec=/usr/local/bin/caramos-app-center
-Icon=system-software-install
+Icon=caramos-logo
 Terminal=false
-Categories=System;Settings;
+Categories=System;Settings;PackageManager;
 StartupNotify=true
+StartupWMClass=org.caramos.AppCenter
 "##,
         ),
         (
@@ -842,10 +814,24 @@ Type=Application
 Version=1.0
 Name=Cài đặt ứng dụng CaramOS
 Exec=/usr/local/bin/caramos-app-center %u
-Icon=system-software-install
+Icon=caramos-logo
 Terminal=false
 NoDisplay=true
 MimeType=x-scheme-handler/caramos-app;
+"##,
+        ),
+        (
+            "caramos-open-document.desktop",
+            r##"[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Mở tài liệu văn phòng trên CaramOS
+Comment=Mở tệp Word, Excel, PowerPoint bằng bộ văn phòng đã cài hoặc gợi ý cài đặt từ App Center
+Exec=/usr/local/bin/caramos-app-center --open-document %U
+Icon=x-office-document
+Terminal=false
+NoDisplay=true
+StartupNotify=true
 "##,
         ),
         (
@@ -853,14 +839,15 @@ MimeType=x-scheme-handler/caramos-app;
             r##"[Desktop Entry]
 Type=Application
 Version=1.0
-Name=Kiểm tra Driver
-GenericName=Trình điều khiển phần cứng
-Comment=Kiểm tra và cài đặt driver Wi-Fi, đồ họa, âm thanh và máy in trên Debian
+Name=Kiểm tra driver
+GenericName=Trình điều khiển phần cứng CaramOS
+Comment=Kiểm tra và cài đặt driver Wi-Fi, đồ họa, âm thanh, webcam và máy in Canon CAPT
 Exec=/usr/local/bin/caramos-driver-check
 Icon=preferences-system
 Terminal=false
 Categories=System;Settings;HardwareSettings;
 StartupNotify=true
+StartupWMClass=org.caramos.DriverCheck
 "##,
         ),
         (
@@ -868,14 +855,31 @@ StartupNotify=true
             r##"[Desktop Entry]
 Type=Application
 Version=1.0
-Name=Trung tâm Cập nhật
+Name=Trung tâm cập nhật CaramOS
 GenericName=Cập nhật hệ thống CaramOS
-Comment=Cập nhật hệ thống CaramOS, Debian 13 và ứng dụng Flathub an toàn
+Comment=Kiểm tra và cài đặt bản cập nhật OTA của CaramOS, Debian 13 và Flathub
 Exec=/usr/local/bin/caramos-update-center
-Icon=system-software-update
+Icon=caramos-logo
 Terminal=false
 Categories=System;Settings;
 StartupNotify=true
+StartupWMClass=org.caramos.UpdateCenter
+"##,
+        ),
+        (
+            "caramos-help.desktop",
+            r##"[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Góp ý & hỗ trợ CaramOS
+GenericName=Hỗ trợ cộng đồng Vietnam Linux Family
+Comment=Nhờ cộng đồng VNLF giúp đỡ, báo lỗi hoặc gửi góp ý cho CaramOS
+Exec=/usr/local/bin/caramos-help
+Icon=dialog-question
+Terminal=false
+Categories=System;Utility;
+StartupNotify=true
+StartupWMClass=org.caramos.Help
 "##,
         ),
     ];
@@ -884,6 +888,18 @@ StartupNotify=true
     }
 
     let autostart_files: &[(&str, &str)] = &[
+        (
+            "caramos-theme.desktop",
+            r##"[Desktop Entry]
+Type=Application
+Name=CaramOS Session Setup
+Comment=Đồng bộ giao diện, biểu tượng Màn hình nền và thư mục Mẫu của CaramOS
+Exec=/usr/local/bin/caramos-ui apply-theme
+X-GNOME-Autostart-Phase=Desktop
+NoDisplay=true
+OnlyShowIn=X-Cinnamon;
+"##,
+        ),
         (
             "caramos-app-center-firstboot.desktop",
             r##"[Desktop Entry]
@@ -913,6 +929,7 @@ Type=Application
 Name=CaramOS Update Notifier
 Exec=/usr/local/bin/caramos-update-center --check
 X-GNOME-Autostart-enabled=true
+X-GNOME-Autostart-Delay=25
 NoDisplay=true
 OnlyShowIn=X-Cinnamon;
 "##,
@@ -934,11 +951,11 @@ struct OtaReleaseInfo {
     body: String,
 }
 
-fn fetch_ota_summary(endpoint: &str, dry_run: bool) -> String {
+fn fetch_ota_summary(endpoint: &str, version: &str, dry_run: bool) -> String {
     if dry_run {
         return format!(
-            "Chế độ kiểm thử (--dry-run)\nNguồn: {}\nHệ thống: CaramOS 2.0 (Debian 13 Trixie)\nTrạng thái: Sẵn sàng.",
-            endpoint
+            "Chế độ kiểm thử (--dry-run)\nNguồn: {}\nHệ thống hiện tại: CaramOS {} (Debian 13 Trixie)\nTrạng thái: Sẵn sàng.",
+            endpoint, version
         );
     }
     let agent = ureq::AgentBuilder::new()
@@ -947,13 +964,14 @@ fn fetch_ota_summary(endpoint: &str, dry_run: bool) -> String {
         .build();
     match agent
         .get(endpoint)
-        .set("User-Agent", "caramos-ui-ota/2.0")
+        .set("User-Agent", &format!("caramos-ui-ota/{}", version))
         .set("Accept", "application/vnd.github+json")
         .call()
     {
         Ok(resp) => match resp.into_json::<OtaReleaseInfo>() {
             Ok(rel) => format!(
-                "Phiên bản mới nhất: {} ({})\n\n{}",
+                "Phiên bản hiện tại: {}\nPhiên bản mới nhất: {} ({})\n\n{}",
+                version,
                 rel.tag_name,
                 rel.name,
                 if rel.body.trim().is_empty() {
@@ -969,26 +987,28 @@ fn fetch_ota_summary(endpoint: &str, dry_run: bool) -> String {
 }
 
 fn run_ota_tui(endpoint: &str, dry_run: bool) -> Result<(), CaramUiError> {
-    let summary = fetch_ota_summary(endpoint, dry_run);
+    let version = resolve_version(None);
+    let summary = fetch_ota_summary(endpoint, &version, dry_run);
     let mut out = io::stdout();
     let is_tty = out.is_terminal();
     if is_tty {
         let _ = write!(out, "\x1b[2J\x1b[H");
     }
     let bar = "══════════════════════════════════════════════════════════════";
-    writeln!(out, "\x1b[1;38;2;140;207;165m{}\x1b[0m", bar).map_err(|e| CaramUiError::Io {
+    writeln!(out, "\x1b[1;38;2;47;112;72m{}\x1b[0m", bar).map_err(|e| CaramUiError::Io {
         context: "Ghi OTA TUI".to_string(),
         source: e,
     })?;
     writeln!(
         out,
-        "\x1b[1;38;2;140;207;165m  CaramOS 2.0 — Trình kiểm tra cập nhật OTA (Debian 13)\x1b[0m"
+        "\x1b[1;38;2;245;159;34m  CaramOS {} — Trình kiểm tra cập nhật OTA (Debian 13)\x1b[0m",
+        version
     )
     .map_err(|e| CaramUiError::Io {
         context: "Ghi OTA TUI".to_string(),
         source: e,
     })?;
-    writeln!(out, "\x1b[1;38;2;140;207;165m{}\x1b[0m\n{}\n", bar, summary).map_err(|e| {
+    writeln!(out, "\x1b[1;38;2;47;112;72m{}\x1b[0m\n{}\n", bar, summary).map_err(|e| {
         CaramUiError::Io {
             context: "Ghi OTA TUI".to_string(),
             source: e,
@@ -1015,17 +1035,25 @@ fn main() -> ExitCode {
             output_root,
             wallpaper_dir,
             assets_dir,
+            version_str,
             width,
             height,
-        } => build_caramos_branding_overlay(
-            &output_root,
-            wallpaper_dir.as_deref(),
-            assets_dir.as_deref(),
-            width,
-            height,
-        ),
+        } => {
+            let ver = resolve_version(version_str.as_deref());
+            build_caramos_branding_overlay(
+                &output_root,
+                wallpaper_dir.as_deref(),
+                assets_dir.as_deref(),
+                &ver,
+                width,
+                height,
+            )
+        }
         Commands::ApplyTheme { force } => theme_apply::run_apply_theme(force),
         Commands::Control { action } => control::run_control_command(action),
+        Commands::LiveSetup => control::run_live_setup(),
+        Commands::EnsureLotusUsers => control::run_ensure_lotus_users(),
+        Commands::InstallBootloader => control::run_install_bootloader(),
         Commands::PostInstall => control::run_post_install(),
         Commands::Ota { endpoint, dry_run } => run_ota_tui(&endpoint, dry_run),
     };
@@ -1046,9 +1074,17 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn branding_emits_sage_indigo_wallpapers_slideshow_and_control_center() {
+    fn branding_discovers_real_assets_and_emits_overlays() {
         let dir = tempdir().unwrap();
-        build_caramos_branding_overlay(dir.path(), None, None, 1280, 720).unwrap();
+        build_caramos_branding_overlay(
+            dir.path(),
+            Some(Path::new("config/includes.chroot/usr/share/backgrounds")),
+            Some(Path::new("assets")),
+            "0.1.0",
+            1280,
+            720,
+        )
+        .unwrap();
 
         assert!(dir
             .path()
@@ -1060,11 +1096,19 @@ mod tests {
             .is_file());
         assert!(dir
             .path()
+            .join("boot/grub/themes/caramos/splash.png")
+            .is_file());
+        assert!(dir
+            .path()
             .join("etc/calamares/branding/caramos/show.qml")
             .is_file());
         assert!(dir
             .path()
-            .join("usr/share/applications/caramos-update-center.desktop")
+            .join("usr/share/applications/caramos-open-document.desktop")
+            .is_file());
+        assert!(dir
+            .path()
+            .join("usr/share/applications/caramos-help.desktop")
             .is_file());
         assert!(dir
             .path()

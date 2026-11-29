@@ -4,8 +4,11 @@ system-icon='/usr/share/pixmaps/caramos-logo.png'
 panels-enabled=['1:0:bottom']
 panels-autohide=['1:false']
 panels-height=['1:48']
+panel-scale-text-icons=false
 panel-zone-icon-sizes='[{"panelId": 1, "left": 32, "center": 32, "right": 18}]'
 panel-zone-symbolic-icon-sizes='[{"panelId": 1, "left": 20, "center": 20, "right": 16}]'
+panel-zone-text-sizes='[{"panelId": 1, "left": 0.0, "center": 0.0, "right": 0.0}]'
+favorite-apps=@as []
 
 [org/cinnamon/theme]
 name='Cinnamon-Delight'
@@ -23,11 +26,21 @@ theme='Cinnamon-Delight'
 titlebar-font='Be Vietnam Pro Semi-Bold 10'
 button-layout=':minimize,maximize,close'
 
+[org/cinnamon/desktop/background]
+picture-uri='file:///usr/share/backgrounds/caramos/03-sage-mist-2k.jpg'
+picture-options='zoom'
+
 [org/gnome/desktop/interface]
 gtk-theme='Cinnamon-Delight'
 icon-theme='Tela-circle-light'
 cursor-theme='Bibata-Modern-Classic'
 font-name='Be Vietnam Pro 10'
+color-scheme='default'
+
+[org/gnome/desktop/background]
+picture-uri='file:///usr/share/backgrounds/caramos/03-sage-mist-2k.jpg'
+picture-uri-dark='file:///usr/share/backgrounds/caramos/02-indigo-night-2k.jpg'
+picture-options='zoom'
 
 [org/gnome/desktop/wm/preferences]
 theme='Cinnamon-Delight'
@@ -37,9 +50,12 @@ button-layout=':minimize,maximize,close'
 font='Be Vietnam Pro 10'
 computer-icon-visible=false
 home-icon-visible=false
-trash-icon-visible=true
+trash-icon-visible=false
 network-icon-visible=false
-volumes-visible=false
+volumes-visible=true
 
-[org/cinnamon/applets/grouped-window-list]
-pinned-apps=['firefox-esr.desktop','nemo.desktop','caramos-app-center.desktop','cinnamon-settings.desktop']
+[org/nemo/window-state]
+side-pane-view='tree'
+
+[org/nemo/preferences]
+show-image-thumbnails='always'

@@ -4,13 +4,14 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "CaramOS 2.0 Native Rust GTK4/libadwaita App Center, Driver Check & Update Center"
+description = "CaramOS Native Rust GTK4/libadwaita App Center, Driver Check, Update Center & Feedback/Help"
 
 [dependencies]
 gtk4.workspace = true
 libadwaita.workspace = true
 async-channel.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 ureq.workspace = true
 sha2.workspace = true
 hex.workspace = true
@@ -28,3 +29,7 @@ path = "src/bin/caramos_driver_check.rs"
 [[bin]]
 name = "caramos-update-center"
 path = "src/bin/caramos_update_center.rs"
+
+[[bin]]
+name = "caramos-help"
+path = "src/bin/caramos_help.rs"

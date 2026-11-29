@@ -10,42 +10,103 @@
     unused_must_use
 )]
 
+//! Kiểm tra driver CaramOS: giao diện 1 trang giống `driver-check.webp` của CaramOS gốc
+//! (thẻ tổng quan, lưới 2 cột 6 nhóm phần cứng chính, máy in Canon CAPT / vân tay, thanh dưới cố định).
+
 use caramos_desktop::{
-    install_caramos_css, invoke_self_pkexec, load_saved_fingerprint, run_full_hardware_scan,
-    run_privileged_apt_install, save_fingerprint, DriverScanReport, DriverStatus, HardwareCategory,
-    HardwareFinding,
+    build_caramos_logo_image, install_caramos_css, invoke_self_pkexec, launch_caramos_help_bug,
+    load_saved_fingerprint, read_caramos_version, redact_sensitive_log, run_full_hardware_scan,
+    run_privileged_apt_install, run_privileged_install_canon_capt_v271, save_fingerprint,
+    user_xdg_desktop_dir, CanonCaptAction, CaramDesktopError, DriverScanReport, DriverStatus,
+    HardwareCategory, HardwareFinding,
 };
-use gtk4::prelude::*;
 use gtk4::{gio, glib};
 use libadwaita as adw;
-use libadwaita::prelude::AdwApplicationWindowExt;
+use libadwaita::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::env;
-use std::process::ExitCode;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
 use std::rc::Rc;
 use std::thread;
 use std::time::Duration;
 
 const APP_ID: &str = "org.caramos.DriverCheck";
-type ScanTriggerSlot = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
+
+#[derive(Debug, Clone)]
+enum InstallJob {
+    Packages(Vec<String>),
+    CanonCaptV271,
+}
+
+impl InstallJob {
+    fn describe(&self) -> String {
+        match self {
+            Self::Packages(pkgs) => format!("Gói đang cài: {}", pkgs.join(", ")),
+            Self::CanonCaptV271 => {
+                "Đang tải, kiểm tra SHA-256 và cài trình điều khiển chính hãng Canon CAPT v2.71..."
+                    .to_string()
+            }
+        }
+    }
+}
+
+type Launcher = Rc<dyn Fn(InstallJob)>;
+type ScanSlot = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
+type ReportSlot = Rc<RefCell<Option<DriverScanReport>>>;
+
+fn exit_from(res: Result<(), CaramDesktopError>) -> ExitCode {
+    match res {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{}", e);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn print_usage() {
+    println!(
+        "caramos-driver-check [--autostart | --check-changes | --hotplug]\n\
+         \n\
+         Kiểm tra Wi-Fi, mạng dây, đồ họa, âm thanh, Bluetooth, webcam, máy in Canon CAPT và đầu đọc vân tay.\n\
+         --autostart / --check-changes  Chỉ mở cửa sổ khi phần cứng thay đổi và có thiết bị cần xử lý\n\
+         --hotplug                      Chỉ mở cửa sổ khi máy in vừa cắm còn thiếu driver"
+    );
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().collect();
-
-    if args.get(1).map(String::as_str) == Some("--pkexec-install") {
-        let targets: Vec<String> = args.into_iter().skip(2).collect();
-        return match run_privileged_apt_install(&targets) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(e) => {
-                eprintln!("{}", e);
-                ExitCode::FAILURE
-            }
-        };
+    match args.get(1).map(String::as_str) {
+        Some("--pkexec-install") => {
+            let targets: Vec<String> = args.iter().skip(2).cloned().collect();
+            return exit_from(run_privileged_apt_install(&targets));
+        }
+        Some("--pkexec-canon-capt") => return exit_from(run_privileged_install_canon_capt_v271()),
+        Some("--help") | Some("-h") => {
+            print_usage();
+            return ExitCode::SUCCESS;
+        }
+        _ => {}
     }
 
-    let autostart_mode = args
+    let hotplug = args.iter().any(|a| a == "--hotplug");
+    let autostart = args
         .iter()
         .any(|a| a == "--autostart" || a == "--check-changes");
-    let pre_scanned = if autostart_mode {
+
+    let pre_scanned = if hotplug {
+        let report = run_full_hardware_scan();
+        let printer_issue = report
+            .findings
+            .iter()
+            .any(|f| f.category == HardwareCategory::Printer && f.status.is_issue());
+        if !printer_issue {
+            return ExitCode::SUCCESS;
+        }
+        Some(report)
+    } else if autostart {
         let report = run_full_hardware_scan();
         let fp = report.fingerprint();
         if report.issue_count() == 0 {
@@ -64,6 +125,10 @@ fn main() -> ExitCode {
     let pre_slot = Rc::new(RefCell::new(pre_scanned));
     let app = adw::Application::builder().application_id(APP_ID).build();
     app.connect_activate(move |application| {
+        if let Some(win) = application.active_window() {
+            win.present();
+            return;
+        }
         install_caramos_css();
         build_window(application, pre_slot.borrow_mut().take());
     });
@@ -75,27 +140,387 @@ fn main() -> ExitCode {
     }
 }
 
+fn help_binary() -> &'static str {
+    if Path::new("/usr/local/bin/caramos-help").is_file() {
+        "/usr/local/bin/caramos-help"
+    } else {
+        "caramos-help"
+    }
+}
+
+fn log_cache_dir() -> PathBuf {
+    env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+        .join("caramos-logs")
+}
+
+/// Mở "Góp ý & hỗ trợ" ở mục Nhờ giúp đỡ về driver, kèm báo cáo phần cứng đã ẩn danh.
+fn open_driver_help(report_text: Option<String>) {
+    let mut cmd = Command::new(help_binary());
+    cmd.args(["--type", "driver"]);
+    if let Some(text) = report_text {
+        let dir = log_cache_dir();
+        let path = dir.join("driver-check-report.txt");
+        if fs::create_dir_all(&dir).is_ok()
+            && fs::write(&path, redact_sensitive_log(&text).as_bytes()).is_ok()
+        {
+            cmd.arg("--log").arg(&path);
+        }
+    }
+    let _ = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
+fn text_label(text: &str, classes: &[&str]) -> gtk4::Label {
+    let lbl = gtk4::Label::new(Some(text));
+    lbl.set_xalign(0.0);
+    lbl.set_wrap(true);
+    lbl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+    for class in classes {
+        lbl.add_css_class(class);
+    }
+    lbl
+}
+
+fn badge(text: &str, class: &str) -> gtk4::Label {
+    let lbl = gtk4::Label::new(Some(text));
+    lbl.add_css_class("badge");
+    lbl.add_css_class(class);
+    lbl.set_valign(gtk4::Align::Center);
+    lbl.set_halign(gtk4::Align::End);
+    lbl
+}
+
+fn section_header(number: u8, title: &str, hint: Option<&str>) -> gtk4::Box {
+    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+    row.set_margin_top(8);
+    let num = gtk4::Label::new(Some(&number.to_string()));
+    num.add_css_class("section-number");
+    num.set_valign(gtk4::Align::Center);
+    let title_lbl = gtk4::Label::new(Some(title));
+    title_lbl.add_css_class("section-title");
+    title_lbl.set_xalign(0.0);
+    row.append(&num);
+    row.append(&title_lbl);
+    if let Some(h) = hint {
+        let hint_lbl = gtk4::Label::new(Some(h));
+        hint_lbl.add_css_class("section-hint");
+        hint_lbl.set_valign(gtk4::Align::Center);
+        row.append(&hint_lbl);
+    }
+    row
+}
+
+fn two_column_flow() -> gtk4::FlowBox {
+    let flow = gtk4::FlowBox::new();
+    flow.set_selection_mode(gtk4::SelectionMode::None);
+    flow.set_max_children_per_line(2);
+    flow.set_min_children_per_line(1);
+    flow.set_homogeneous(true);
+    flow.set_row_spacing(12);
+    flow.set_column_spacing(12);
+    flow
+}
+
+fn absent_text(cat: HardwareCategory) -> &'static str {
+    match cat {
+        HardwareCategory::Wifi => "Không thấy card Wi-Fi (máy bàn thường chỉ dùng mạng dây).",
+        HardwareCategory::Ethernet => "Không thấy cổng mạng dây trên máy này.",
+        HardwareCategory::Graphics => "Không đọc được thông tin card đồ họa.",
+        HardwareCategory::Audio => "Không thấy bộ điều khiển âm thanh.",
+        HardwareCategory::Bluetooth => "Máy không có Bluetooth hoặc Bluetooth đang tắt trong BIOS.",
+        HardwareCategory::Webcam => "Không thấy webcam. Cắm webcam USB rồi bấm Quét lại.",
+        HardwareCategory::Fingerprint => "Không thấy đầu đọc vân tay.",
+        HardwareCategory::Printer => "Chưa cắm máy in USB.",
+    }
+}
+
+fn status_badge_class(status: DriverStatus) -> &'static str {
+    match status {
+        DriverStatus::Working => "badge-ok",
+        DriverStatus::MissingFirmware | DriverStatus::NeedsReboot => "badge-warn",
+        DriverStatus::MissingDriver | DriverStatus::Blocked => "badge-err",
+    }
+}
+
+fn confirm_canon_capt(window: &adw::ApplicationWindow, launcher: &Launcher) {
+    let dlg = adw::MessageDialog::new(
+        Some(window),
+        Some("Cài trình điều khiển Canon CAPT v2.71?"),
+        Some(
+            "Dòng máy in này cần bộ driver chính hãng của Canon. CaramOS sẽ tải gói từ máy chủ Canon \
+             (khoảng 40 MB), kiểm tra SHA-256, thêm thư viện 32-bit cần thiết và bật dịch vụ ccpd.\n\n\
+             Bấm \"Đồng ý và cài\" nghĩa là bạn chấp nhận điều khoản cấp phép phần mềm của Canon.",
+        ),
+    );
+    dlg.add_response("cancel", "Để sau");
+    dlg.add_response("install", "Đồng ý và cài");
+    dlg.set_response_appearance("install", adw::ResponseAppearance::Suggested);
+    dlg.set_default_response(Some("install"));
+    dlg.set_close_response("cancel");
+    let launcher = Rc::clone(launcher);
+    dlg.connect_response(None, move |_, resp| {
+        if resp == "install" {
+            launcher(InstallJob::CanonCaptV271);
+        }
+    });
+    dlg.present();
+}
+
+fn show_failure_dialog(window: &adw::ApplicationWindow, detail: &str, report_text: String) {
+    let body = format!(
+        "{}\n\nBạn có thể gửi nhật ký (đã ẩn tên người dùng và tên máy) để cộng đồng Vietnam Linux Family giúp.",
+        detail
+    );
+    let dlg = adw::MessageDialog::new(Some(window), Some("Chưa cài được driver"), Some(&body));
+    dlg.add_response("close", "Đóng");
+    dlg.add_response("help", "Nhờ giúp đỡ");
+    dlg.set_response_appearance("help", adw::ResponseAppearance::Suggested);
+    dlg.set_close_response("close");
+    let detail_owned = detail.to_string();
+    dlg.connect_response(None, move |_, resp| {
+        if resp == "help" {
+            launch_caramos_help_bug(
+                "Kiểm tra driver không cài được driver cho máy của tôi.",
+                "driver-check.log",
+                &format!("{}\n\n{}", detail_owned, report_text),
+            );
+        }
+    });
+    dlg.present();
+}
+
+fn build_finding_block(
+    finding: &HardwareFinding,
+    can_download: bool,
+    disk_ok: bool,
+    launcher: &Launcher,
+    window: &adw::ApplicationWindow,
+) -> gtk4::Box {
+    let block = gtk4::Box::new(gtk4::Orientation::Vertical, 3);
+    block.append(&text_label(
+        &finding.device_name,
+        &["row-title", "secondary"],
+    ));
+    block.append(&text_label(
+        &format!(
+            "Driver: {}",
+            finding.driver_in_use.as_deref().unwrap_or("chưa nạp")
+        ),
+        &["dim-label", "secondary"],
+    ));
+
+    if !finding.status.is_issue() {
+        return block;
+    }
+    block.append(&text_label(&finding.explanation, &["secondary"]));
+
+    let local_only = !finding.recommended_packages.is_empty()
+        && finding
+            .recommended_packages
+            .iter()
+            .all(|p| p.starts_with('/'));
+
+    let button = if finding.canon_capt_action == CanonCaptAction::OfficialCanonV271 {
+        let btn = gtk4::Button::with_label("Cài driver Canon chính hãng");
+        btn.set_sensitive(can_download && disk_ok);
+        let launcher = Rc::clone(launcher);
+        let window = window.clone();
+        btn.connect_clicked(move |_| confirm_canon_capt(&window, &launcher));
+        Some(btn)
+    } else {
+        let pkgs = if !finding.recommended_packages.is_empty() {
+            finding.recommended_packages.clone()
+        } else if finding.canon_capt_action == CanonCaptAction::OpenSourceCaptdriver {
+            vec!["printer-driver-captdriver".to_string()]
+        } else {
+            Vec::new()
+        };
+        if pkgs.is_empty() {
+            None
+        } else {
+            let btn = gtk4::Button::with_label("Cài driver");
+            btn.set_tooltip_text(Some(&pkgs.join(", ")));
+            btn.set_sensitive(disk_ok && (can_download || local_only));
+            let launcher = Rc::clone(launcher);
+            btn.connect_clicked(move |_| launcher(InstallJob::Packages(pkgs.clone())));
+            Some(btn)
+        }
+    };
+
+    if let Some(btn) = button {
+        btn.add_css_class("pill");
+        btn.add_css_class("suggested-action");
+        btn.set_halign(gtk4::Align::Start);
+        btn.set_margin_top(6);
+        block.append(&btn);
+    }
+    block
+}
+
+fn build_hw_card(
+    cat: HardwareCategory,
+    report: &DriverScanReport,
+    can_download: bool,
+    disk_ok: bool,
+    launcher: &Launcher,
+    window: &adw::ApplicationWindow,
+) -> gtk4::Box {
+    let items: Vec<&HardwareFinding> = report
+        .findings
+        .iter()
+        .filter(|f| f.category == cat)
+        .collect();
+    let vm_graphics = cat == HardwareCategory::Graphics && report.is_virtual_machine;
+
+    let card = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+    card.add_css_class("hw-card");
+
+    let top = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+    let icon = gtk4::Image::from_icon_name(cat.icon_name());
+    icon.set_pixel_size(22);
+    let title = gtk4::Label::new(Some(cat.title()));
+    title.add_css_class("card-title");
+    title.set_xalign(0.0);
+    title.set_hexpand(true);
+    top.append(&icon);
+    top.append(&title);
+
+    let (badge_text, badge_class) = if items.is_empty() {
+        ("Không có", "badge-absent")
+    } else if vm_graphics {
+        ("Máy ảo", "badge-absent")
+    } else if let Some(issue) = items.iter().find(|f| f.status.is_issue()) {
+        (issue.status.status_text(), status_badge_class(issue.status))
+    } else {
+        ("Hoạt động", "badge-ok")
+    };
+    top.append(&badge(badge_text, badge_class));
+    card.append(&top);
+
+    if items.is_empty() {
+        card.append(&text_label(absent_text(cat), &["dim-label", "secondary"]));
+    } else if vm_graphics {
+        card.append(&text_label(
+            "Đây là máy ảo: không kiểm tra card đồ họa.",
+            &["dim-label", "secondary"],
+        ));
+    } else {
+        for finding in items {
+            card.append(&build_finding_block(
+                finding,
+                can_download,
+                disk_ok,
+                launcher,
+                window,
+            ));
+        }
+    }
+    card
+}
+
+fn build_alert_card(title: &str, body: &str) -> gtk4::Box {
+    let card = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+    card.add_css_class("hw-card");
+    card.add_css_class("hero-card-warning");
+    card.append(&text_label(title, &["row-title"]));
+    card.append(&text_label(body, &["dim-label", "secondary"]));
+    card
+}
+
+fn build_hero_card(report: &DriverScanReport) -> gtk4::Box {
+    let issues = report.issue_count();
+    let card = gtk4::Box::new(gtk4::Orientation::Horizontal, 18);
+    card.add_css_class("hero-card");
+    if issues > 0 {
+        card.add_css_class("hero-card-warning");
+    }
+
+    let bubble = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    bubble.add_css_class("status-bubble");
+    bubble.add_css_class(if issues == 0 {
+        "bubble-ok"
+    } else {
+        "bubble-warn"
+    });
+    bubble.set_valign(gtk4::Align::Center);
+    let bubble_icon = gtk4::Image::from_icon_name(if issues == 0 {
+        "emblem-ok-symbolic"
+    } else {
+        "dialog-warning-symbolic"
+    });
+    bubble_icon.set_pixel_size(30);
+    bubble_icon.set_vexpand(true);
+    bubble_icon.set_valign(gtk4::Align::Center);
+    bubble.append(&bubble_icon);
+    card.append(&bubble);
+
+    let texts = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+    texts.set_hexpand(true);
+    let title = if issues == 0 {
+        "Máy này chạy tốt với CaramOS".to_string()
+    } else {
+        format!("Phát hiện {} thiết bị cần xử lý", issues)
+    };
+    texts.append(&text_label(&title, &["hero-title"]));
+    let checked = report.present_core_group_count();
+    let subtitle = if issues == 0 {
+        format!(
+            "Đã kiểm tra {}/6 nhóm phần cứng chính: tất cả đều có driver. CaramOS {}.",
+            checked,
+            read_caramos_version()
+        )
+    } else {
+        format!(
+            "Đã kiểm tra {}/6 nhóm phần cứng chính. Bấm \"Cài driver\" ở từng thiết bị bên dưới.",
+            checked
+        )
+    };
+    texts.append(&text_label(&subtitle, &["hero-subtitle", "dim-label"]));
+    if report.is_live_usb {
+        texts.append(&text_label(
+            "Bạn đang chạy thử từ USB: driver cài lúc này sẽ mất khi khởi động lại. Hãy cài CaramOS lên máy rồi kiểm tra lại.",
+            &["secondary", "status-warn"],
+        ));
+    }
+    if report.is_virtual_machine {
+        texts.append(&text_label(
+            "Đây là máy ảo: không kiểm tra card đồ họa.",
+            &["secondary", "dim-label"],
+        ));
+    }
+    card.append(&texts);
+    card
+}
+
 fn build_window(app: &adw::Application, initial_report: Option<DriverScanReport>) {
     let window = adw::ApplicationWindow::builder()
         .application(app)
-        .title("Kiểm tra Driver")
-        .default_width(680)
-        .default_height(620)
+        .title("Kiểm tra driver")
+        .default_width(820)
+        .default_height(720)
+        .icon_name("caramos-logo")
         .build();
 
     let toast_overlay = adw::ToastOverlay::new();
     let root = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
 
     let header = adw::HeaderBar::new();
-    header.set_title_widget(Some(&adw::WindowTitle::new(
-        "Kiểm tra Driver",
-        "Phần cứng và trình điều khiển Debian",
-    )));
+    header.set_title_widget(Some(&adw::WindowTitle::new("Kiểm tra driver", "CaramOS")));
     let rescan_btn = gtk4::Button::from_icon_name("view-refresh-symbolic");
     rescan_btn.set_tooltip_text(Some("Quét lại phần cứng"));
+    let save_btn = gtk4::Button::from_icon_name("document-save-symbolic");
+    save_btn.set_tooltip_text(Some("Lưu báo cáo ra Màn hình nền"));
     let copy_btn = gtk4::Button::from_icon_name("edit-copy-symbolic");
-    copy_btn.set_tooltip_text(Some("Sao chép báo cáo chẩn đoán"));
+    copy_btn.set_tooltip_text(Some("Sao chép báo cáo phần cứng"));
+    header.pack_start(&build_caramos_logo_image(22));
     header.pack_end(&rescan_btn);
+    header.pack_end(&save_btn);
     header.pack_end(&copy_btn);
     root.append(&header);
 
@@ -103,29 +528,28 @@ fn build_window(app: &adw::Application, initial_report: Option<DriverScanReport>
     stack.set_vexpand(true);
     stack.set_transition_type(gtk4::StackTransitionType::Crossfade);
 
-    // Trang 1: Đang quét
     let scan_box = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
     scan_box.set_valign(gtk4::Align::Center);
     scan_box.set_halign(gtk4::Align::Center);
     let scan_spin = gtk4::Spinner::new();
-    scan_spin.set_size_request(36, 36);
+    scan_spin.set_size_request(40, 40);
     scan_spin.start();
-    let scan_lbl = gtk4::Label::new(Some("Đang quét thiết bị PCI, USB và nhật ký firmware..."));
-    scan_lbl.add_css_class("dim-label");
     scan_box.append(&scan_spin);
-    scan_box.append(&scan_lbl);
+    scan_box.append(&text_label(
+        "Đang kiểm tra Wi-Fi, đồ họa, âm thanh, máy in và nhật ký firmware...",
+        &["dim-label"],
+    ));
     stack.add_named(&scan_box, Some("scanning"));
 
-    // Trang 2: Báo cáo chi tiết
     let scroll = gtk4::ScrolledWindow::builder()
         .hscrollbar_policy(gtk4::PolicyType::Never)
         .vexpand(true)
         .build();
     let clamp = adw::Clamp::builder()
-        .maximum_size(640)
-        .margin_start(16)
-        .margin_end(16)
-        .margin_top(16)
+        .maximum_size(820)
+        .margin_start(20)
+        .margin_end(20)
+        .margin_top(20)
         .margin_bottom(24)
         .build();
     let report_box = gtk4::Box::new(gtk4::Orientation::Vertical, 14);
@@ -133,82 +557,118 @@ fn build_window(app: &adw::Application, initial_report: Option<DriverScanReport>
     scroll.set_child(Some(&clamp));
     stack.add_named(&scroll, Some("report"));
 
-    // Trang 3: Đang cài driver qua pkexec
     let inst_box = gtk4::Box::new(gtk4::Orientation::Vertical, 14);
     inst_box.set_valign(gtk4::Align::Center);
-    inst_box.set_margin_start(36);
-    inst_box.set_margin_end(36);
-    let inst_title = gtk4::Label::new(Some("Đang cài đặt trình điều khiển..."));
-    inst_title.add_css_class("page-title");
-    let inst_sub = gtk4::Label::new(Some("Vui lòng không tắt máy trong khi APT cài đặt gói."));
-    inst_sub.add_css_class("dim-label");
-    inst_sub.set_wrap(true);
+    inst_box.set_margin_start(48);
+    inst_box.set_margin_end(48);
+    let inst_title = text_label("Đang cài driver...", &["page-title"]);
+    let inst_sub = text_label("", &["dim-label"]);
+    let inst_hint = text_label(
+        "Vui lòng không tắt máy. Cửa sổ sẽ tự kiểm tra lại khi cài xong.",
+        &["secondary", "dim-label"],
+    );
     let inst_bar = gtk4::ProgressBar::new();
     inst_box.append(&inst_title);
     inst_box.append(&inst_sub);
     inst_box.append(&inst_bar);
+    inst_box.append(&inst_hint);
     stack.add_named(&inst_box, Some("installing"));
-
     root.append(&stack);
+
+    let bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+    bar.add_css_class("install-bar");
+    let bar_hint = text_label(
+        "Báo cáo phần cứng không chứa tên, mật khẩu hay tệp cá nhân.",
+        &["dim-label", "secondary"],
+    );
+    bar_hint.set_hexpand(true);
+    let help_btn = gtk4::Button::with_label("Nhờ giúp đỡ");
+    help_btn.add_css_class("pill-outline");
+    let close_btn = gtk4::Button::with_label("Đóng");
+    close_btn.add_css_class("pill");
+    close_btn.add_css_class("suggested-action");
+    bar.append(&bar_hint);
+    bar.append(&help_btn);
+    bar.append(&close_btn);
+    root.append(&bar);
+
     toast_overlay.set_child(Some(&root));
     window.set_content(Some(&toast_overlay));
 
-    let latest_report: Rc<RefCell<Option<DriverScanReport>>> = Rc::new(RefCell::new(None));
+    let latest_report: ReportSlot = Rc::new(RefCell::new(None));
     let is_installing = Rc::new(Cell::new(false));
-    let trigger_scan_slot: ScanTriggerSlot = Rc::new(RefCell::new(None));
+    let scan_slot: ScanSlot = Rc::new(RefCell::new(None));
 
-    let launch_install = Rc::new({
+    let launcher: Launcher = Rc::new({
         let stack = stack.clone();
         let inst_sub = inst_sub.clone();
         let inst_bar = inst_bar.clone();
         let rescan_btn = rescan_btn.clone();
         let toast = toast_overlay.clone();
+        let window = window.clone();
         let is_installing = Rc::clone(&is_installing);
-        let trigger_scan_slot = Rc::clone(&trigger_scan_slot);
-        move |packages: Vec<String>| {
-            if packages.is_empty() || is_installing.get() {
+        let scan_slot = Rc::clone(&scan_slot);
+        let latest = Rc::clone(&latest_report);
+        move |job: InstallJob| {
+            if is_installing.get() {
                 return;
             }
             is_installing.set(true);
             rescan_btn.set_sensitive(false);
-            inst_sub.set_text(&format!("Gói đang cài: {}", packages.join(", ")));
+            inst_sub.set_text(&job.describe());
             stack.set_visible_child_name("installing");
 
-            let flag_pulse = Rc::clone(&is_installing);
-            let bar_pulse = inst_bar.clone();
+            let pulse_flag = Rc::clone(&is_installing);
+            let pulse_bar = inst_bar.clone();
             glib::timeout_add_local(Duration::from_millis(120), move || {
-                if flag_pulse.get() {
-                    bar_pulse.pulse();
+                if pulse_flag.get() {
+                    pulse_bar.pulse();
                     glib::ControlFlow::Continue
                 } else {
                     glib::ControlFlow::Break
                 }
             });
 
-            let (tx, rx) = async_channel::bounded::<Result<(), String>>(1);
+            let (tx, rx) = async_channel::bounded::<Result<(), CaramDesktopError>>(1);
             thread::spawn(move || {
-                let res =
-                    invoke_self_pkexec("--pkexec-install", &packages).map_err(|e| e.to_string());
+                let res = match job {
+                    InstallJob::Packages(pkgs) => invoke_self_pkexec("--pkexec-install", &pkgs),
+                    InstallJob::CanonCaptV271 => invoke_self_pkexec("--pkexec-canon-capt", &[]),
+                };
                 let _ = tx.send_blocking(res);
             });
 
-            let is_inst_done = Rc::clone(&is_installing);
+            let flag_done = Rc::clone(&is_installing);
             let rescan_done = rescan_btn.clone();
             let toast_done = toast.clone();
-            let slot_done = Rc::clone(&trigger_scan_slot);
+            let window_done = window.clone();
+            let slot_done = Rc::clone(&scan_slot);
+            let latest_done = Rc::clone(&latest);
             glib::spawn_future_local(async move {
-                if let Ok(res) = rx.recv().await {
-                    is_inst_done.set(false);
-                    rescan_done.set_sensitive(true);
-                    match res {
-                        Ok(()) => toast_done.add_toast(adw::Toast::new(
-                            "Đã cài driver xong. Khởi động lại máy để áp dụng đầy đủ.",
-                        )),
-                        Err(e) => toast_done.add_toast(adw::Toast::new(&e)),
+                let Ok(res) = rx.recv().await else {
+                    return;
+                };
+                flag_done.set(false);
+                rescan_done.set_sensitive(true);
+                match res {
+                    Ok(()) => toast_done.add_toast(adw::Toast::new(
+                        "Đã cài driver xong. Khởi động lại máy để áp dụng đầy đủ.",
+                    )),
+                    Err(CaramDesktopError::AuthCancelled) => {
+                        toast_done.add_toast(adw::Toast::new("Đã hủy xác thực quản trị."))
                     }
-                    if let Some(scan_fn) = slot_done.borrow().as_ref() {
-                        scan_fn();
+                    Err(e) => {
+                        let report_text = latest_done
+                            .borrow()
+                            .as_ref()
+                            .map(DriverScanReport::format_text_report)
+                            .unwrap_or_default();
+                        show_failure_dialog(&window_done, &e.to_string(), report_text);
                     }
+                }
+                let scan_fn = slot_done.borrow().as_ref().map(Rc::clone);
+                if let Some(scan_fn) = scan_fn {
+                    scan_fn();
                 }
             });
         }
@@ -216,167 +676,105 @@ fn build_window(app: &adw::Application, initial_report: Option<DriverScanReport>
 
     let render_report = Rc::new({
         let report_box = report_box.clone();
-        let launch_install = Rc::clone(&launch_install);
+        let launcher = Rc::clone(&launcher);
+        let window = window.clone();
         move |report: &DriverScanReport| {
-            while let Some(c) = report_box.first_child() {
-                report_box.remove(&c);
+            while let Some(child) = report_box.first_child() {
+                report_box.remove(&child);
             }
-
-            let net_online = gio::NetworkMonitor::default().is_network_available();
-            let all_pkgs = report.all_recommended_packages();
+            let online = gio::NetworkMonitor::default().is_network_available();
             let disk_ok = report.has_enough_disk_for_fix();
+            let all_pkgs = report.all_recommended_packages();
 
-            // Thẻ tóm tắt tổng quan
-            let sum_card = gtk4::Box::new(gtk4::Orientation::Horizontal, 14);
-            sum_card.add_css_class("card");
-            sum_card.add_css_class("summary-card");
-            sum_card.set_valign(gtk4::Align::Center);
-            let issues = report.issue_count();
-            let sum_icon = gtk4::Image::from_icon_name(if issues == 0 {
-                "emblem-ok-symbolic"
-            } else {
-                "dialog-warning-symbolic"
-            });
-            sum_icon.set_pixel_size(32);
-            let sum_text_box = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
-            sum_text_box.set_hexpand(true);
-            let sum_title = gtk4::Label::new(Some(&if issues == 0 {
-                "Tất cả phần cứng đã sẵn sàng".to_string()
-            } else {
-                format!("Phát hiện {} thiết bị cần xử lý", issues)
-            }));
-            sum_title.set_xalign(0.0);
-            sum_title.add_css_class("row-title");
-            let sum_desc = gtk4::Label::new(Some(if issues == 0 {
-                "Các thành phần Wi-Fi, đồ họa, âm thanh và ngoại vi đều hoạt động tốt."
-            } else {
-                "Xem chi tiết bên dưới và cài gói trình điều khiển đề xuất từ Debian."
-            }));
-            sum_desc.set_xalign(0.0);
-            sum_desc.set_wrap(true);
-            sum_desc.add_css_class("dim-label");
-            sum_desc.add_css_class("secondary");
-            sum_text_box.append(&sum_title);
-            sum_text_box.append(&sum_desc);
-            sum_card.append(&sum_icon);
-            sum_card.append(&sum_text_box);
+            report_box.append(&build_hero_card(report));
 
             if !all_pkgs.is_empty() {
-                let fix_all_btn =
-                    gtk4::Button::with_label(&format!("Cài tất cả ({} gói)", all_pkgs.len()));
-                fix_all_btn.add_css_class("suggested-action");
-                fix_all_btn.set_valign(gtk4::Align::Center);
-                fix_all_btn.set_sensitive(net_online && disk_ok);
-                let pkgs_clone = all_pkgs.clone();
-                let inst_fn = Rc::clone(&launch_install);
-                fix_all_btn.connect_clicked(move |_| inst_fn(pkgs_clone.clone()));
-                sum_card.append(&fix_all_btn);
+                let fix_all = gtk4::Button::with_label(&format!(
+                    "Cài tất cả driver đề xuất ({} gói)",
+                    all_pkgs.len()
+                ));
+                fix_all.add_css_class("pill");
+                fix_all.add_css_class("suggested-action");
+                fix_all.set_halign(gtk4::Align::End);
+                fix_all.set_sensitive(online && disk_ok);
+                let launcher = Rc::clone(&launcher);
+                let pkgs = all_pkgs.clone();
+                fix_all.connect_clicked(move |_| launcher(InstallJob::Packages(pkgs.clone())));
+                report_box.append(&fix_all);
             }
-            report_box.append(&sum_card);
 
-            // Các thẻ cảnh báo ngữ cảnh (Ngoại tuyến/Wi-Fi, Secure Boot, nomodeset, Đĩa trống)
-            if !net_online || report.has_wifi_issue() {
+            if !online {
                 report_box.append(&build_alert_card(
-                    "Chưa có Internet hoặc Wi-Fi gặp sự cố",
-                    "Hãy cắm dây mạng LAN hoặc cắm cáp USB từ điện thoại Android/iPhone bật 'Chia sẻ kết nối USB', sau đó bấm nút Quét lại.",
+                    "Chưa có Internet",
+                    "Cắm dây mạng LAN, hoặc cắm cáp USB từ điện thoại rồi bật \"Chia sẻ kết nối USB\" (USB tethering), sau đó bấm Quét lại.",
+                ));
+            } else if report.has_wifi_issue() {
+                report_box.append(&build_alert_card(
+                    "Wi-Fi chưa chạy",
+                    "Trong lúc chờ, bạn có thể dùng dây mạng LAN hoặc chia sẻ Internet qua cáp USB từ điện thoại.",
                 ));
             }
             if report.secure_boot_enabled && report.requires_large_disk_space() {
                 report_box.append(&build_alert_card(
                     "Secure Boot đang bật",
-                    "Driver NVIDIA cần ký mô-đun nhân (MOK). Khi khởi động lại, hãy chọn Enroll MOK hoặc tắt Secure Boot trong BIOS/UEFI.",
+                    "Driver NVIDIA cần ký mô-đun nhân (MOK). Khi khởi động lại, chọn \"Enroll MOK\" và nhập mật khẩu vừa đặt, hoặc tắt Secure Boot trong BIOS/UEFI.",
                 ));
             }
             if report.nomodeset_active {
                 report_box.append(&build_alert_card(
-                    "Đang khởi động ở chế độ nomodeset",
-                    "Tham số nhân 'nomodeset' đang tắt tăng tốc đồ họa phần cứng. Hãy gỡ nomodeset trong /etc/default/grub sau khi cài driver.",
+                    "Máy đang khởi động ở chế độ đồ họa an toàn (nomodeset)",
+                    "Tăng tốc đồ họa đang tắt. Sau khi cài driver, hãy khởi động lại bình thường (không chọn chế độ an toàn).",
                 ));
             }
             if !disk_ok && !all_pkgs.is_empty() {
-                let free_mb = report.root_free_mb.unwrap_or(0);
                 report_box.append(&build_alert_card(
-                    "Dung lượng ổ đĩa hệ thống thấp",
+                    "Ổ đĩa hệ thống sắp đầy",
                     &format!(
-                        "Phân vùng '/' chỉ còn {} MB trống. Hãy giải phóng tối thiểu 2.5 GB trước khi cài driver đồ họa.",
-                        free_mb
+                        "Phân vùng / chỉ còn {} MB trống. Hãy giải phóng ít nhất 2,5 GB trước khi cài driver đồ họa.",
+                        report.root_free_mb.unwrap_or(0)
                     ),
                 ));
             }
 
-            // Nhóm thiết bị theo từng loại phần cứng
-            for cat in HardwareCategory::ALL {
-                let items: Vec<&HardwareFinding> = report
-                    .findings
-                    .iter()
-                    .filter(|f| f.category == cat)
-                    .collect();
-                if items.is_empty() {
-                    continue;
-                }
+            let kernel_hint = format!("Linux {}", report.kernel_release);
+            report_box.append(&section_header(1, "Phần cứng của máy", Some(&kernel_hint)));
+            let core_flow = two_column_flow();
+            for cat in HardwareCategory::CORE_SIX {
+                core_flow.insert(
+                    &build_hw_card(cat, report, online, disk_ok, &launcher, &window),
+                    -1,
+                );
+            }
+            report_box.append(&core_flow);
 
-                let heading = gtk4::Label::new(Some(cat.title()));
-                heading.set_xalign(0.0);
-                heading.add_css_class("section-heading");
-                report_box.append(&heading);
-
-                let list = gtk4::ListBox::new();
-                list.set_selection_mode(gtk4::SelectionMode::None);
-                list.add_css_class("boxed-list");
-
-                for item in items {
-                    let row_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
-                    row_box.set_valign(gtk4::Align::Center);
-
-                    let info_vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 3);
-                    info_vbox.set_hexpand(true);
-                    let name_lbl = gtk4::Label::new(Some(&item.device_name));
-                    name_lbl.set_xalign(0.0);
-                    name_lbl.set_wrap(true);
-                    name_lbl.add_css_class("row-title");
-                    let drv_text = format!(
-                        "Driver: {} — {}",
-                        item.driver_in_use.as_deref().unwrap_or("Chưa nạp"),
-                        item.explanation
-                    );
-                    let sub_lbl = gtk4::Label::new(Some(&drv_text));
-                    sub_lbl.set_xalign(0.0);
-                    sub_lbl.set_wrap(true);
-                    sub_lbl.add_css_class("dim-label");
-                    sub_lbl.add_css_class("secondary");
-                    info_vbox.append(&name_lbl);
-                    info_vbox.append(&sub_lbl);
-                    row_box.append(&info_vbox);
-
-                    let status_lbl = gtk4::Label::new(Some(item.status.status_text()));
-                    status_lbl.add_css_class(match item.status {
-                        DriverStatus::Working => "status-ok",
-                        DriverStatus::NeedsReboot | DriverStatus::MissingFirmware => "status-warn",
-                        DriverStatus::MissingDriver | DriverStatus::Blocked => "status-err",
-                    });
-                    row_box.append(&status_lbl);
-
-                    if item.status.is_issue() && !item.recommended_packages.is_empty() {
-                        let btn = gtk4::Button::with_label("Cài gói");
-                        btn.set_sensitive(net_online && disk_ok);
-                        let pkgs = item.recommended_packages.clone();
-                        let inst_fn = Rc::clone(&launch_install);
-                        btn.connect_clicked(move |_| inst_fn(pkgs.clone()));
-                        row_box.append(&btn);
+            report_box.append(&section_header(2, "Máy in và đầu đọc vân tay", None));
+            let has_extra = report.findings.iter().any(|f| {
+                matches!(
+                    f.category,
+                    HardwareCategory::Printer | HardwareCategory::Fingerprint
+                )
+            });
+            if has_extra {
+                let extra_flow = two_column_flow();
+                for cat in [HardwareCategory::Printer, HardwareCategory::Fingerprint] {
+                    if report.findings.iter().any(|f| f.category == cat) {
+                        extra_flow.insert(
+                            &build_hw_card(cat, report, online, disk_ok, &launcher, &window),
+                            -1,
+                        );
                     }
-
-                    let row = gtk4::ListBoxRow::new();
-                    row.add_css_class("app-row");
-                    row.set_child(Some(&row_box));
-                    list.append(&row);
                 }
-
-                report_box.append(&list);
+                report_box.append(&extra_flow);
+            } else {
+                report_box.append(&text_label(
+                    "Chưa thấy máy in USB hay đầu đọc vân tay. Cắm máy in Canon LBP2900 hoặc máy in khác vào, CaramOS sẽ tự hỏi cài driver.",
+                    &["dim-label", "secondary"],
+                ));
             }
 
             if !report.firmware_errors.is_empty() {
                 let exp = gtk4::Expander::new(Some(&format!(
-                    "Cảnh báo firmware từ nhân Linux ({} dòng)",
+                    "Nhân Linux báo thiếu firmware ({} dòng)",
                     report.firmware_errors.len()
                 )));
                 let tv = gtk4::TextView::new();
@@ -417,21 +815,69 @@ fn build_window(app: &adw::Application, initial_report: Option<DriverScanReport>
             });
         }
     });
-    *trigger_scan_slot.borrow_mut() = Some(Rc::clone(&trigger_scan));
+    *scan_slot.borrow_mut() = Some(Rc::clone(&trigger_scan));
 
     {
-        let scan_c = Rc::clone(&trigger_scan);
-        rescan_btn.connect_clicked(move |_| scan_c());
+        let scan = Rc::clone(&trigger_scan);
+        rescan_btn.connect_clicked(move |_| scan());
     }
     {
-        let latest_c = Rc::clone(&latest_report);
-        let toast_c = toast_overlay.clone();
+        let latest = Rc::clone(&latest_report);
+        let toast = toast_overlay.clone();
         copy_btn.connect_clicked(move |_| {
-            if let Some(ref rep) = *latest_c.borrow() {
-                if let Some(display) = gtk4::gdk::Display::default() {
-                    display.clipboard().set_text(&rep.format_text_report());
-                    toast_c.add_toast(adw::Toast::new("Đã sao chép báo cáo phần cứng"));
-                }
+            if let (Some(rep), Some(display)) =
+                (latest.borrow().as_ref(), gtk4::gdk::Display::default())
+            {
+                display.clipboard().set_text(&rep.format_text_report());
+                toast.add_toast(adw::Toast::new("Đã sao chép báo cáo phần cứng"));
+            }
+        });
+    }
+    {
+        let latest = Rc::clone(&latest_report);
+        let toast = toast_overlay.clone();
+        save_btn.connect_clicked(move |_| {
+            let Some(text) = latest
+                .borrow()
+                .as_ref()
+                .map(DriverScanReport::format_text_report)
+            else {
+                return;
+            };
+            let path = user_xdg_desktop_dir().join("caramos-hardware-report.txt");
+            let msg = match fs::write(&path, text.as_bytes()) {
+                Ok(()) => format!("Đã lưu báo cáo: {}", path.display()),
+                Err(e) => format!("Không lưu được báo cáo: {}", e),
+            };
+            toast.add_toast(adw::Toast::new(&msg));
+        });
+    }
+    {
+        let latest = Rc::clone(&latest_report);
+        help_btn.connect_clicked(move |_| {
+            open_driver_help(
+                latest
+                    .borrow()
+                    .as_ref()
+                    .map(DriverScanReport::format_text_report),
+            );
+        });
+    }
+    {
+        let window = window.clone();
+        close_btn.connect_clicked(move |_| window.close());
+    }
+    {
+        let installing = Rc::clone(&is_installing);
+        let toast = toast_overlay.clone();
+        window.connect_close_request(move |_| {
+            if installing.get() {
+                toast.add_toast(adw::Toast::new(
+                    "Đang cài driver, vui lòng chờ cài xong rồi đóng cửa sổ.",
+                ));
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
             }
         });
     }
@@ -445,20 +891,4 @@ fn build_window(app: &adw::Application, initial_report: Option<DriverScanReport>
     }
 
     window.present();
-}
-
-fn build_alert_card(title: &str, body: &str) -> gtk4::Box {
-    let card = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
-    card.add_css_class("more-apps-bar");
-    let t = gtk4::Label::new(Some(title));
-    t.set_xalign(0.0);
-    t.add_css_class("row-title");
-    let b = gtk4::Label::new(Some(body));
-    b.set_xalign(0.0);
-    b.set_wrap(true);
-    b.add_css_class("dim-label");
-    b.add_css_class("secondary");
-    card.append(&t);
-    card.append(&b);
-    card
 }

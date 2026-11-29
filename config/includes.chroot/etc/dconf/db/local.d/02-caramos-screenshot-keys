@@ -1,9 +1,20 @@
+[org/cinnamon/desktop/keybindings]
+custom-list=['custom0', 'custom1']
+
+[org/cinnamon/desktop/keybindings/media-keys]
+screenshot=@as []
+screenshot-clip=@as []
+window-screenshot=@as []
+window-screenshot-clip=@as []
+area-screenshot=@as []
+area-screenshot-clip=@as []
+
 [org/cinnamon/desktop/keybindings/custom-keybindings/custom0]
-name='Flameshot'
+name='Flameshot (Super+Shift+S)'
 command='flameshot gui'
 binding=['<Super><Shift>s']
 
 [org/cinnamon/desktop/keybindings/custom-keybindings/custom1]
-name='Chụp toàn màn hình vào clipboard'
-command='flameshot full -c'
+name='Flameshot (Print Screen)'
+command='flameshot gui'
 binding=['Print']

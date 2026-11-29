@@ -1,0 +1,54 @@
+[Plymouth Theme]
+Name=CaramOS
+Description=CaramOS boot splash
+ModuleName=two-step
+
+[two-step]
+Font=Be Vietnam Pro 12
+TitleFont=Be Vietnam Pro Light 28
+ImageDir=/usr/share/plymouth/themes/caramos
+DialogHorizontalAlignment=.5
+DialogVerticalAlignment=.382
+TitleHorizontalAlignment=.5
+TitleVerticalAlignment=.382
+HorizontalAlignment=.5
+VerticalAlignment=.5
+WatermarkHorizontalAlignment=.5
+WatermarkVerticalAlignment=-1
+Transition=none
+TransitionDuration=0.0
+BackgroundStartColor=0x000000
+BackgroundEndColor=0x000000
+ProgressBarBackgroundColor=0x606060
+ProgressBarForegroundColor=0xf6a623
+MessageBelowAnimation=true
+
+[boot-up]
+UseEndAnimation=false
+
+[shutdown]
+UseEndAnimation=false
+
+[reboot]
+UseEndAnimation=false
+
+[updates]
+SuppressMessages=true
+ProgressBarShowPercentComplete=true
+UseProgressBar=true
+Title=Đang cài đặt bản cập nhật...
+SubTitle=Vui lòng không tắt máy tính
+
+[system-upgrade]
+SuppressMessages=true
+ProgressBarShowPercentComplete=true
+UseProgressBar=true
+Title=Đang nâng cấp hệ thống CaramOS...
+SubTitle=Vui lòng không tắt máy tính
+
+[firmware-upgrade]
+SuppressMessages=true
+ProgressBarShowPercentComplete=true
+UseProgressBar=true
+Title=Đang cập nhật vi mã phần cứng...
+SubTitle=Vui lòng không tắt máy tính
