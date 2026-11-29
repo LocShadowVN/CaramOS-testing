@@ -116,11 +116,13 @@ jobs:
           test -f /tmp/caramos-ci-branding/usr/share/applications/caramos-help.desktop
           test -f /tmp/caramos-ci-branding/usr/share/cinnamon/applets/caramos-control-center@caramos/applet.js
           test -f /tmp/caramos-ci-branding/usr/share/cinnamon/applets/caramos-help@caramos/applet.js
+          printf "placeholder" > /tmp/caramos-ci-work/dummy-capt_0.1_amd64.deb
           ./target/release/caramos-ctl build \
             --arch amd64 --version-str "0.1.0-ci" \
             --work-dir /tmp/caramos-ci-work \
             --includes-dir config/includes.chroot \
             --extra-overlay /tmp/caramos-ci-branding \
+            --extra-deb /tmp/caramos-ci-work/dummy-capt_0.1_amd64.deb \
             --stage-bin ./target/release/caramos-ctl \
             --stage-bin ./target/release/caramos-ui \
             --stage-bin ./target/release/caramos-app-center \
@@ -130,6 +132,7 @@ jobs:
             --packages-file config/packages.txt \
             --output-iso /tmp/caramos-ci-work/CaramOS-0.1.0-ci-debian-trixie-amd64.iso \
             --dry-run
+          test -f /tmp/caramos-ci-work/rootfs/var/cache/caramos-debs/dummy-capt_0.1_amd64.deb
 
   build-debian-iso:
     name: Build Debian 13 ISO + OTA Bundle & Publish Release (Testing/Stable)
@@ -244,20 +247,19 @@ jobs:
           ISO_NAME="CaramOS-${CARAMOS_VERSION}-debian-trixie-amd64.iso"
           ISO_PATH="work/iso-out/${ISO_NAME}"
           CAPT_DEB=$(ls packages/printer-driver-captdriver/build/printer-driver-captdriver_*_amd64.deb | head -n 1)
-          RELEASE_FLAG=""
+          EXTRA_FLAGS=(--extra-deb "${CAPT_DEB}")
           if [ "${CARAMOS_CHANNEL}" = "stable" ]; then
-            RELEASE_FLAG="--release"
+            EXTRA_FLAGS+=(--release)
           fi
           sudo ./target/release/caramos-ctl build \
             --arch amd64 \
             --suite trixie \
             --version-str "${CARAMOS_VERSION}" \
-            ${RELEASE_FLAG} \
+            "${EXTRA_FLAGS[@]}" \
             --keyring /tmp/debian-trixie-keyring.gpg \
             --work-dir work/build \
             --includes-dir config/includes.chroot \
             --extra-overlay work/branding \
-            --extra-deb "${CAPT_DEB}" \
             --stage-bin ./target/release/caramos-ctl \
             --stage-bin ./target/release/caramos-ui \
             --stage-bin ./target/release/caramos-app-center \
@@ -284,7 +286,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          if [ "${CARAMOS_IS_PRERELEASE}" = "true" ]; then
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" work/iso-out/* --clobber
+          elif [ "${CARAMOS_IS_PRERELEASE}" = "true" ]; then
             gh release create "${GITHUB_REF_NAME}" work/iso-out/* \
               --title "CaramOS ${CARAMOS_VERSION} [Testing]" \
               --notes "Bản thử nghiệm (kênh **Testing**) trên nền Debian 13 (Trixie) + backend 100% Rust. Gồm ảnh ISO Hybrid BIOS/UEFI và gói nâng cấp OTA \`caramos-ota-bundle-amd64.tar.gz\` (kèm mã SHA-256)." \

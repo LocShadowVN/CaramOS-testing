@@ -77,6 +77,8 @@ struct BuildConfig {
     includes_dir: Option<PathBuf>,
     #[arg(long = "extra-overlay")]
     extra_overlays: Vec<PathBuf>,
+    #[arg(long = "extra-deb")]
+    extra_debs: Vec<PathBuf>,
     #[arg(long = "stage-bin")]
     stage_bins: Vec<PathBuf>,
     #[arg(long, default_value = "config/packages.txt")]
@@ -780,52 +782,117 @@ fn install_fcitx5_lotus_in_chroot<W: Write>(rootfs: &Path, suite: &str, writer: 
     false
 }
 
-fn install_local_captdriver_debs<W: Write>(rootfs: &Path, writer: &mut W) {
-    let capt_dir = Path::new("packages/printer-driver-captdriver");
-    if !capt_dir.is_dir() {
-        return;
-    }
-    let rootfs_s = rootfs.to_string_lossy().to_string();
+fn stage_and_collect_extra_debs(
+    rootfs: &Path,
+    explicit_debs: &[PathBuf],
+) -> Result<Vec<PathBuf>, CaramCtlError> {
     let cache_dir = rootfs.join("var/cache/caramos-debs");
-    let _ = fs::create_dir_all(&cache_dir);
+    fs::create_dir_all(&cache_dir).map_err(|e| CaramCtlError::Io {
+        context: format!("Tạo '{}'", cache_dir.display()),
+        source: e,
+    })?;
 
-    for entry in WalkDir::new(capt_dir)
-        .max_depth(3)
-        .into_iter()
-        .filter_map(Result::ok)
-    {
-        if entry.file_type().is_file()
-            && entry.path().extension().and_then(|e| e.to_str()) == Some("deb")
-            && !entry.file_name().to_string_lossy().contains("dbgsym")
+    let mut seen_names = std::collections::HashSet::new();
+    let mut staged = Vec::new();
+
+    for deb in explicit_debs {
+        if !deb.is_file() {
+            return Err(CaramCtlError::InvalidConfig(format!(
+                "Gói --extra-deb không tồn tại: '{}'",
+                deb.display()
+            )));
+        }
+        if let Some(name) = deb.file_name() {
+            let key = name.to_string_lossy().to_string();
+            if seen_names.insert(key) {
+                let cached = cache_dir.join(name);
+                fs::copy(deb, &cached).map_err(|e| CaramCtlError::Io {
+                    context: format!("Sao chép gói '{}' vào cache", deb.display()),
+                    source: e,
+                })?;
+                staged.push(cached);
+            }
+        }
+    }
+
+    let capt_dir = Path::new("packages/printer-driver-captdriver");
+    if capt_dir.is_dir() {
+        for entry in WalkDir::new(capt_dir)
+            .max_depth(3)
+            .into_iter()
+            .filter_map(Result::ok)
         {
-            if let Some(name) = entry.path().file_name() {
-                let _ = fs::copy(entry.path(), cache_dir.join(name));
-                let dst = rootfs.join("tmp").join(name);
-                if fs::copy(entry.path(), &dst).is_ok() {
-                    let guest_deb = format!("/tmp/{}", name.to_string_lossy());
-                    let _ = Command::new("chroot")
-                        .args([
-                            rootfs_s.as_str(),
-                            "/usr/bin/apt-get",
-                            "install",
-                            "-y",
-                            "--no-install-recommends",
-                            &guest_deb,
-                        ])
-                        .env("DEBIAN_FRONTEND", "noninteractive")
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .status();
-                    let _ = fs::remove_file(&dst);
-                    let _ = writeln!(
-                        writer,
-                        "  ✔ Đã cài sẵn driver máy in Canon CAPT mở ({}).",
-                        name.to_string_lossy()
-                    );
+            if entry.file_type().is_file()
+                && entry.path().extension().and_then(|e| e.to_str()) == Some("deb")
+                && !entry.file_name().to_string_lossy().contains("dbgsym")
+            {
+                if let Some(name) = entry.path().file_name() {
+                    let key = name.to_string_lossy().to_string();
+                    if seen_names.insert(key) {
+                        let cached = cache_dir.join(name);
+                        if fs::copy(entry.path(), &cached).is_ok() {
+                            staged.push(cached);
+                        }
+                    }
                 }
             }
         }
     }
+
+    Ok(staged)
+}
+
+fn install_staged_extra_debs<W: Write>(
+    rootfs: &Path,
+    staged_debs: &[PathBuf],
+    writer: &mut W,
+) -> Result<(), CaramCtlError> {
+    if staged_debs.is_empty() {
+        return Ok(());
+    }
+    let rootfs_s = rootfs.to_string_lossy().to_string();
+    for cached in staged_debs {
+        let Some(name) = cached.file_name() else {
+            continue;
+        };
+        let dst = rootfs.join("tmp").join(name);
+        fs::copy(cached, &dst).map_err(|e| CaramCtlError::Io {
+            context: format!("Chép '{}' vào /tmp chroot", cached.display()),
+            source: e,
+        })?;
+        let guest_deb = format!("/tmp/{}", name.to_string_lossy());
+        let out = Command::new("chroot")
+            .args([
+                rootfs_s.as_str(),
+                "/usr/bin/apt-get",
+                "-o",
+                "DPkg::Lock::Timeout=120",
+                "install",
+                "-y",
+                "--no-install-recommends",
+                &guest_deb,
+            ])
+            .env("DEBIAN_FRONTEND", "noninteractive")
+            .output()
+            .map_err(|e| CaramCtlError::Io {
+                context: format!("Chạy chroot apt-get install {}", guest_deb),
+                source: e,
+            })?;
+        let _ = fs::remove_file(&dst);
+        if !out.status.success() {
+            return Err(CaramCtlError::CommandFailed {
+                cmd: format!("apt-get install {}", name.to_string_lossy()),
+                code: out.status.code(),
+                detail: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+            });
+        }
+        let _ = writeln!(
+            writer,
+            "  ✔ Đã cài đặt gói bổ sung ({}).",
+            name.to_string_lossy()
+        );
+    }
+    Ok(())
 }
 
 fn write_fcitx5_profile_and_config(
@@ -1214,14 +1281,21 @@ impl IsoBuildPipeline {
         self.configure_vietnamese_caramos_defaults()?;
         configure_fastfetch_caramos_logo(&self.rootfs_dir, &version)?;
         configure_calamares_post_install(&self.rootfs_dir, &version)?;
+        let staged_debs = stage_and_collect_extra_debs(&self.rootfs_dir, &self.config.extra_debs)?;
 
         let lotus_installed = if !self.config.dry_run {
             let _mount_guard = ChrootMountGuard::activate(&self.rootfs_dir);
             let _policy_guard = ChrootPolicyRcGuard::activate(&self.rootfs_dir);
             let _dns_guard = ResolvConfGuard::activate(&self.rootfs_dir);
 
+            let _ = run_chroot_if_present(
+                &self.rootfs_dir,
+                "/usr/bin/apt-get",
+                &["-o", "DPkg::Lock::Timeout=120", "update"],
+                "apt-get update",
+            );
             let ok = install_fcitx5_lotus_in_chroot(&self.rootfs_dir, &self.config.suite, writer);
-            install_local_captdriver_debs(&self.rootfs_dir, writer);
+            install_staged_extra_debs(&self.rootfs_dir, &staged_debs, writer)?;
             caramos_assets::install_caramos_desktop_assets(&self.rootfs_dir, &version, writer)?;
             let _ = run_chroot_if_present(
                 &self.rootfs_dir,
@@ -1314,6 +1388,12 @@ impl IsoBuildPipeline {
                     "caramos-apt-refresh.timer",
                 ],
                 "systemctl enable",
+            );
+            let _ = run_chroot_if_present(
+                &self.rootfs_dir,
+                "/usr/bin/apt-get",
+                &["clean"],
+                "apt-get clean",
             );
         }
         Ok(())
@@ -1770,6 +1850,8 @@ mod tests {
         let pkg = dir.path().join("packages.txt");
         fs::write(&pkg, "cinnamon-core\n").unwrap();
         let work = dir.path().join("work");
+        let dummy_deb = dir.path().join("dummy-capt_0.1_amd64.deb");
+        fs::write(&dummy_deb, b"placeholder").unwrap();
         let pipeline = IsoBuildPipeline::new(BuildConfig {
             arch: "amd64".to_string(),
             suite: "trixie".to_string(),
@@ -1780,6 +1862,7 @@ mod tests {
             work_dir: work.clone(),
             includes_dir: Some(dir.path().join("empty_inc")),
             extra_overlays: Vec::new(),
+            extra_debs: vec![dummy_deb],
             stage_bins: Vec::new(),
             packages_file: pkg,
             output_iso: Some(work.join("out.iso")),
@@ -1788,6 +1871,9 @@ mod tests {
         });
         let mut log = Vec::new();
         pipeline.run(&mut log).unwrap();
+        assert!(work
+            .join("rootfs/var/cache/caramos-debs/dummy-capt_0.1_amd64.deb")
+            .is_file());
 
         let os_rel = fs::read_to_string(work.join("rootfs/etc/os-release")).unwrap();
         assert!(os_rel.contains("VERSION_ID=\"0.1.0-testing.2\""));
