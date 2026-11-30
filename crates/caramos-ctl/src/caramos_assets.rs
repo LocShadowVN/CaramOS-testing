@@ -491,7 +491,22 @@ fn patch_cinnamenu_icons_and_schema(cinnamenu_dir: &Path, logo_path: &Path) {
 }
 
 pub(crate) fn patch_calamares_settings_conf(raw: &str) -> String {
-    let mut updated = raw.replace("branding: debian", "branding: caramos");
+    let mut branded_lines = Vec::new();
+    let mut found_branding = false;
+    for line in raw.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("branding:") {
+            let indent: String = line.chars().take_while(|c| c.is_whitespace()).collect();
+            branded_lines.push(format!("{}branding: caramos", indent));
+            found_branding = true;
+        } else {
+            branded_lines.push(line.to_string());
+        }
+    }
+    if !found_branding {
+        branded_lines.push("branding: caramos".to_string());
+    }
+    let mut updated = format!("{}\n", branded_lines.join("\n"));
 
     if !updated.contains("shellprocess@caramos") {
         let mut out_lines = Vec::new();
@@ -507,7 +522,10 @@ pub(crate) fn patch_calamares_settings_conf(raw: &str) -> String {
 
     if !updated.contains("shellprocess-caramos.conf") {
         let lines: Vec<&str> = updated.lines().collect();
-        if let Some(inst_idx) = lines.iter().position(|l| l.trim_end() == "instances:") {
+        if let Some(inst_idx) = lines.iter().position(|l| {
+            let t = l.trim();
+            t == "instances:" || t == "instances: []"
+        }) {
             let mut item_indent = String::new();
             for subsequent in lines.iter().skip(inst_idx + 1) {
                 let trimmed = subsequent.trim();
@@ -524,14 +542,16 @@ pub(crate) fn patch_calamares_settings_conf(raw: &str) -> String {
             }
             let mut rebuilt = Vec::with_capacity(lines.len() + 3);
             for (i, &line) in lines.iter().enumerate() {
-                rebuilt.push(line.to_string());
                 if i == inst_idx {
+                    rebuilt.push("instances:".to_string());
                     rebuilt.push(format!("{}- id: caramos", item_indent));
                     rebuilt.push(format!("{}  module: shellprocess", item_indent));
                     rebuilt.push(format!(
                         "{}  config: shellprocess-caramos.conf",
                         item_indent
                     ));
+                } else {
+                    rebuilt.push(line.to_string());
                 }
             }
             updated = format!("{}\n", rebuilt.join("\n"));
@@ -673,11 +693,16 @@ userShell: /bin/bash
         "[Desktop Entry]\nType=Application\nVersion=1.0\n\
          Name=Cài đặt CaramOS {v}\n\
          Comment=Cài đặt CaramOS {v} (Debian 13) lên ổ cứng\n\
-         Exec=pkexec /usr/bin/calamares\n\
+         Exec=/usr/local/bin/caramos-ui launch-installer\n\
          Icon=caramos-logo\n\
-         Terminal=false\nCategories=System;\nStartupNotify=true\n",
+         Terminal=false\nCategories=System;\nStartupNotify=true\nStartupWMClass=calamares\n",
         v = version
     );
+    atomic_write_file_mode(
+        &rootfs.join("usr/share/applications/install-caramos.desktop"),
+        install_desktop.as_bytes(),
+        0o644,
+    )?;
     let app_center_src = rootfs.join("usr/share/applications/caramos-app-center.desktop");
     for desk_rel in ["etc/skel/Desktop", "etc/skel/Màn hình nền"] {
         let skel_desktop = rootfs.join(desk_rel);
@@ -1036,9 +1061,18 @@ msgstr "Chép đường dẫn vào bộ nhớ tạm"
         assert!(patched1.contains("  - shellprocess@caramos\n  - umount"));
         assert!(patched1.contains("\ninstances:\n- id: caramos\n  module: shellprocess\n  config: shellprocess-caramos.conf\n"));
 
-        let with_indented_instances = "---\ninstances:\n  - id: before\n    module: shellprocess\n    config: before.conf\nsequence:\n- exec:\n  - umount\nbranding: debian\n";
+        let with_indented_instances = "---\ninstances:\n  - id: before\n    module: shellprocess\n    config: before.conf\nsequence:\n- exec:\n  - umount\nbranding: auto\n";
         let patched2 = patch_calamares_settings_conf(with_indented_instances);
         assert_eq!(patched2.matches("instances:").count(), 1);
+        assert!(patched2.contains("branding: caramos"));
+        assert!(!patched2.contains("branding: auto"));
         assert!(patched2.contains("instances:\n  - id: caramos\n    module: shellprocess\n    config: shellprocess-caramos.conf\n  - id: before"));
+
+        let with_empty_instances =
+            "---\ninstances: []\nsequence:\n- exec:\n  - umount\nbranding: debian\n";
+        let patched3 = patch_calamares_settings_conf(with_empty_instances);
+        assert_eq!(patched3.matches("instances:").count(), 1);
+        assert!(!patched3.contains("instances: []"));
+        assert!(patched3.contains("instances:\n- id: caramos\n  module: shellprocess\n  config: shellprocess-caramos.conf\n"));
     }
 }

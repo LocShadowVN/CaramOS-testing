@@ -84,10 +84,18 @@ qemu-guest-agent
 calamares
 calamares-settings-debian
 cracklib-runtime
+qt6-qpa-plugins
+qt6-gtk-platformtheme
+qt6-svg-plugins
+qt6-translations-l10n
+qml6-module-qtqml
+qml6-module-qtqml-workerscript
+qml6-module-qtqml-models
 qml6-module-qtquick
 qml6-module-qtquick-window
 qml6-module-qtquick-controls
 qml6-module-qtquick-layouts
+x11-xserver-utils
 
 # --- Môi trường Cinnamon chuẩn CaramOS (Debian 13 Trixie) ---
 cinnamon-core

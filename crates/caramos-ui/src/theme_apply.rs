@@ -115,11 +115,48 @@ fn sync_xdg_desktop_launchers(home: &Path) {
         let _ = fs::copy(app_center_sys, &app_center_dst);
     }
 
+    if live {
+        let install_sys = Path::new("/usr/share/applications/install-caramos.desktop");
+        let install_dst = active_desktop.join("install-caramos.desktop");
+        if install_sys.is_file() {
+            let needs_refresh = !install_dst.exists()
+                || fs::read_to_string(&install_dst)
+                    .map(|s| s.contains("Exec=pkexec /usr/bin/calamares"))
+                    .unwrap_or(true);
+            if needs_refresh {
+                let _ = fs::copy(install_sys, &install_dst);
+            }
+        }
+    }
+
     if let Ok(rd) = fs::read_dir(&active_desktop) {
         for entry in rd.flatten() {
             let p = entry.path();
             if p.extension().and_then(|e| e.to_str()) == Some("desktop") {
                 mark_desktop_launcher_trusted(&p);
+            }
+        }
+    }
+}
+
+/// Nâng cấp cấu hình fastfetch của người dùng nếu đang thiếu mảng `"modules"` (khiến fastfetch chỉ hiện logo).
+fn sync_user_fastfetch_config(home: &Path) {
+    let user_cfg = home.join(".config/fastfetch/config.jsonc");
+    let needs_upgrade = match fs::read_to_string(&user_cfg) {
+        Ok(raw) => !raw.contains("\"modules\""),
+        Err(_) => true,
+    };
+    if !needs_upgrade {
+        return;
+    }
+    for sys_cfg in [
+        Path::new("/etc/fastfetch/config.jsonc"),
+        Path::new("/etc/xdg/fastfetch/config.jsonc"),
+    ] {
+        if let Ok(raw) = fs::read_to_string(sys_cfg) {
+            if raw.contains("\"modules\"") {
+                let _ = atomic_write_bytes(&user_cfg, raw.as_bytes());
+                break;
             }
         }
     }
@@ -178,9 +215,10 @@ pub fn run_apply_theme(force: bool) -> Result<(), CaramUiError> {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/tmp"));
 
-    // Luôn đồng bộ thư mục Màn hình nền & Mẫu tài liệu ở mọi phiên đăng nhập
+    // Luôn đồng bộ thư mục Màn hình nền, Mẫu tài liệu & cấu hình fastfetch ở mọi phiên đăng nhập
     sync_xdg_desktop_launchers(&home);
     sync_xdg_office_templates(&home);
+    sync_user_fastfetch_config(&home);
 
     let marker = home.join(".config/caramos-theme-applied");
     if !force && marker.exists() {

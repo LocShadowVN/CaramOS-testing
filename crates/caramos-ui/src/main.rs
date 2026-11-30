@@ -88,6 +88,17 @@ enum Commands {
     LiveSetup,
     /// Cấp nhóm `input,lotus` và bật `fcitx5-lotus-server@<user>.service` cho mọi tài khoản người dùng thật
     EnsureLotusUsers,
+    /// Khởi chạy trình cài đặt Calamares từ giao diện người dùng (cấp quyền X11 + sudo/pkexec an toàn)
+    LaunchInstaller,
+    /// Nội bộ (chạy dưới quyền root): nạp biến môi trường X11/Qt6 đầy đủ rồi chạy `/usr/bin/calamares`
+    RunCalamares {
+        #[arg(long)]
+        display: Option<String>,
+        #[arg(long)]
+        xauthority: Option<String>,
+        #[arg(long)]
+        lang: Option<String>,
+    },
     /// Cài đặt GRUB2 ngoại tuyến (BIOS & UEFI Secure Boot) trong tiến trình Calamares
     InstallBootloader,
     /// Hoàn tất cấu hình người dùng mới và dọn tệp Live sau khi cài Calamares
@@ -612,15 +623,15 @@ logo.sprite.SetY(Window.GetHeight() / 2 - logo.image.GetHeight() / 2);
          sidebar: widget\n\
          navigation: widget\n\n\
          strings:\n\
-             productName:         CaramOS\n\
-             shortProductName:    CaramOS\n\
-             version:             {v}\n\
-             shortVersion:        {v}\n\
-             versionedName:       CaramOS {v} (Debian 13)\n\
-             shortVersionedName:  CaramOS {v}\n\
-             bootloaderEntryName: CaramOS\n\
-             productUrl:          https://caramos.vietnamlinuxfamily.net/\n\
-             supportUrl:          https://vietnamlinuxfamily.net/\n\n\
+             productName:         \"CaramOS\"\n\
+             shortProductName:    \"CaramOS\"\n\
+             version:             \"{v}\"\n\
+             shortVersion:        \"{v}\"\n\
+             versionedName:       \"CaramOS {v} (Debian 13)\"\n\
+             shortVersionedName:  \"CaramOS {v}\"\n\
+             bootloaderEntryName: \"CaramOS\"\n\
+             productUrl:          \"https://caramos.vietnamlinuxfamily.net/\"\n\
+             supportUrl:          \"https://vietnamlinuxfamily.net/\"\n\n\
          images:\n\
              productLogo:         \"logo.png\"\n\
              productIcon:         \"logo.png\"\n\
@@ -628,10 +639,11 @@ logo.sprite.SetY(Window.GetHeight() / 2 - logo.image.GetHeight() / 2);
          slideshow:               \"show.qml\"\n\
          slideshowAPI:            2\n\n\
          style:\n\
-             SidebarBackground:        \"#1f4f32\"\n\
-             SidebarText:              \"#fffaf0\"\n\
-             SidebarTextCurrent:       \"#ffffff\"\n\
-             SidebarBackgroundCurrent: \"#f59f22\"\n",
+             sidebarBackground:        \"#1f4f32\"\n\
+             sidebarText:              \"#fffaf0\"\n\
+             sidebarTextCurrent:       \"#ffffff\"\n\
+             sidebarTextHighlight:     \"#ffffff\"\n\
+             sidebarBackgroundCurrent: \"#f59f22\"\n",
         v = version
     );
 
@@ -641,6 +653,13 @@ logo.sprite.SetY(Window.GetHeight() / 2 - logo.image.GetHeight() / 2);
 Item {{
     id: root
     property int currentSlide: 0
+    function onActivate() {{
+        root.currentSlide = 0;
+        slideTimer.restart();
+    }}
+    function onLeave() {{
+        slideTimer.stop();
+    }}
     property var slides: [
         {{
             tag: "01 / 04 — CHÀO MỪNG ĐẾN VỚI CARAMOS {v}",
@@ -676,6 +695,7 @@ Item {{
     }}
 
     Timer {{
+        id: slideTimer
         interval: 6500
         running: true
         repeat: true
@@ -757,6 +777,54 @@ Item {{
         calamares_desc.as_bytes(),
     )?;
     atomic_write_bytes(&calamares_dir.join("show.qml"), calamares_qml.as_bytes())?;
+
+    // 5b. Cấu hình Fastfetch chuẩn kèm đầy đủ danh sách modules (kể cả khi cập nhật qua OTA)
+    let fastfetch_cfg = r##"{
+  "$schema": "https://github.com/fastfetch-cli/fastfetch/raw/dev/doc/json_schema.json",
+  "logo": {
+    "type": "file-raw",
+    "source": "/usr/share/fastfetch/logos/caramos.txt",
+    "padding": { "top": 1, "left": 2, "right": 3 }
+  },
+  "display": {
+    "separator": ": ",
+    "color": { "keys": "yellow", "title": "green" }
+  },
+  "modules": [
+    "title",
+    "separator",
+    "os",
+    "host",
+    "kernel",
+    "uptime",
+    "packages",
+    "shell",
+    "display",
+    "de",
+    "wm",
+    "theme",
+    "icons",
+    "font",
+    "terminal",
+    "cpu",
+    "gpu",
+    "memory",
+    "swap",
+    "disk",
+    "localip",
+    "battery",
+    "locale",
+    "break",
+    "colors"
+  ]
+}
+"##;
+    for ff_rel in [
+        "etc/fastfetch/config.jsonc",
+        "etc/xdg/fastfetch/config.jsonc",
+    ] {
+        atomic_write_bytes(&output_root.join(ff_rel), fastfetch_cfg.as_bytes())?;
+    }
 
     // 6. LightDM & Slick Greeter (nền tối Indigo Night sang trọng)
     let lightdm_conf = r##"[Seat:*]
@@ -1055,6 +1123,12 @@ fn main() -> ExitCode {
         Commands::Control { action } => control::run_control_command(action),
         Commands::LiveSetup => control::run_live_setup(),
         Commands::EnsureLotusUsers => control::run_ensure_lotus_users(),
+        Commands::LaunchInstaller => control::run_launch_installer(),
+        Commands::RunCalamares {
+            display,
+            xauthority,
+            lang,
+        } => control::run_calamares(display.as_deref(), xauthority.as_deref(), lang.as_deref()),
         Commands::InstallBootloader => control::run_install_bootloader(),
         Commands::PostInstall => control::run_post_install(),
         Commands::Ota { endpoint, dry_run } => run_ota_tui(&endpoint, dry_run),
@@ -1104,6 +1178,8 @@ mod tests {
             .path()
             .join("etc/calamares/branding/caramos/show.qml")
             .is_file());
+        let ff = fs::read_to_string(dir.path().join("etc/fastfetch/config.jsonc")).unwrap();
+        assert!(ff.contains("\"modules\""));
         assert!(dir
             .path()
             .join("usr/share/applications/caramos-open-document.desktop")

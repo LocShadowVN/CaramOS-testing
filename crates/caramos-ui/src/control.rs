@@ -957,6 +957,7 @@ pub fn run_post_install() -> Result<(), CaramUiError> {
         }
     }
     for skel_desk in [
+        "/usr/share/applications/install-caramos.desktop",
         "/etc/skel/Desktop/install-caramos.desktop",
         "/etc/skel/Màn hình nền/install-caramos.desktop",
     ] {
@@ -1015,6 +1016,349 @@ pub fn run_post_install() -> Result<(), CaramUiError> {
 
     run_install_bootloader()?;
     Ok(())
+}
+
+pub(crate) fn is_valid_x11_display(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.len() < 2 || trimmed.len() > 32 {
+        return false;
+    }
+    let Some(rest) = trimmed.strip_prefix(':') else {
+        return false;
+    };
+    let mut parts = rest.split('.');
+    let Some(disp) = parts.next() else {
+        return false;
+    };
+    if disp.is_empty() || !disp.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    match parts.next() {
+        None => true,
+        Some(screen) => {
+            !screen.is_empty()
+                && screen.bytes().all(|b| b.is_ascii_digit())
+                && parts.next().is_none()
+        }
+    }
+}
+
+pub(crate) fn is_valid_locale_token(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    !trimmed.is_empty()
+        && trimmed.len() <= 48
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-' | b'@'))
+}
+
+pub(crate) fn parse_proc_status_is_root(raw: &str) -> bool {
+    for line in raw.lines() {
+        if let Some(rest) = line.strip_prefix("Uid:") {
+            let mut cols = rest.split_whitespace();
+            if let Some(euid) = cols.nth(1) {
+                return euid == "0";
+            }
+        }
+    }
+    false
+}
+
+fn is_running_as_root() -> bool {
+    fs::read_to_string("/proc/self/status")
+        .map(|raw| parse_proc_status_is_root(&raw))
+        .unwrap_or(false)
+}
+
+pub(crate) fn resolve_xauthority_from(
+    explicit: Option<&str>,
+    env_xauth: Option<&str>,
+    home: &Path,
+) -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(p) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        let pb = PathBuf::from(p);
+        if pb.is_absolute() && !p.contains("..") && !p.bytes().any(|b| b < 0x20) {
+            candidates.push(pb);
+        }
+    }
+    if let Some(p) = env_xauth.map(str::trim).filter(|s| !s.is_empty()) {
+        if !p.contains("..") && !p.bytes().any(|b| b < 0x20) {
+            let pb = PathBuf::from(p);
+            if pb.is_absolute() {
+                candidates.push(pb);
+            }
+        }
+    }
+    candidates.push(home.join(".Xauthority"));
+    candidates.push(PathBuf::from("/home/user/.Xauthority"));
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+pub(crate) fn resolve_xauthority_path(explicit: Option<&str>, home: &Path) -> Option<PathBuf> {
+    let env_val = env::var("XAUTHORITY").ok();
+    resolve_xauthority_from(explicit, env_val.as_deref(), home)
+}
+
+struct XhostRootGuard {
+    display: String,
+    xauthority: Option<PathBuf>,
+    granted: bool,
+}
+
+impl XhostRootGuard {
+    fn grant(display: &str, xauthority: Option<&Path>) -> Self {
+        let mut cmd = Command::new("xhost");
+        cmd.arg("+si:localuser:root")
+            .env("DISPLAY", display)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if let Some(xa) = xauthority {
+            cmd.env("XAUTHORITY", xa);
+        }
+        let granted = cmd.status().map(|s| s.success()).unwrap_or(false);
+        Self {
+            display: display.to_string(),
+            xauthority: xauthority.map(Path::to_path_buf),
+            granted,
+        }
+    }
+}
+
+impl Drop for XhostRootGuard {
+    fn drop(&mut self) {
+        if !self.granted {
+            return;
+        }
+        let mut cmd = Command::new("xhost");
+        cmd.arg("-si:localuser:root")
+            .env("DISPLAY", &self.display)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if let Some(ref xa) = self.xauthority {
+            cmd.env("XAUTHORITY", xa);
+        }
+        let _ = cmd.status();
+    }
+}
+
+fn notify_installer_error(summary: &str, detail: &str) {
+    let _ = Command::new("notify-send")
+        .args(["-u", "critical", "-i", "caramos-logo", summary, detail])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+fn read_installer_log_tail(path: &Path) -> String {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return String::new();
+    };
+    let mut lines: Vec<&str> = raw
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .rev()
+        .take(4)
+        .collect();
+    lines.reverse();
+    lines.join("\n")
+}
+
+/// Khởi chạy trình cài đặt Calamares an toàn từ màn hình nền / Start Menu:
+/// cấp quyền X11 tạm (`xhost +si:localuser:root`), truyền `DISPLAY`/`XAUTHORITY` rõ ràng
+/// và ưu tiên `sudo -n` trên Live USB (dự phòng `pkexec`), tránh lỗi im lặng khi `pkexec` xóa biến môi trường.
+pub fn run_launch_installer() -> Result<(), CaramUiError> {
+    let calamares_bin = Path::new("/usr/bin/calamares");
+    if !calamares_bin.is_file() {
+        let msg = "Không tìm thấy /usr/bin/calamares trong hệ thống.";
+        notify_installer_error("Không thể mở Trình cài đặt CaramOS", msg);
+        return Err(CaramUiError::SystemCommand(msg.to_string()));
+    }
+
+    let display = env::var("DISPLAY")
+        .ok()
+        .filter(|d| is_valid_x11_display(d))
+        .unwrap_or_else(|| ":0".to_string());
+    let home = user_home();
+    let xauthority = resolve_xauthority_path(None, &home);
+    let lang = env::var("LANG")
+        .ok()
+        .filter(|l| is_valid_locale_token(l))
+        .unwrap_or_else(|| "vi_VN.UTF-8".to_string());
+
+    if is_running_as_root() {
+        return run_calamares(
+            Some(&display),
+            xauthority.as_deref().and_then(Path::to_str),
+            Some(&lang),
+        );
+    }
+
+    let _xhost_guard = XhostRootGuard::grant(&display, xauthority.as_deref());
+
+    let ui_bin = if Path::new("/usr/local/bin/caramos-ui").is_file() {
+        PathBuf::from("/usr/local/bin/caramos-ui")
+    } else {
+        env::current_exe().unwrap_or_else(|_| PathBuf::from("/usr/local/bin/caramos-ui"))
+    };
+
+    let mut sub_args: Vec<String> = vec![
+        "run-calamares".to_string(),
+        "--display".to_string(),
+        display.clone(),
+        "--lang".to_string(),
+        lang.clone(),
+    ];
+    if let Some(xa) = xauthority.as_deref().and_then(Path::to_str) {
+        sub_args.push("--xauthority".to_string());
+        sub_args.push(xa.to_string());
+    }
+
+    let can_nopasswd_sudo = Command::new("sudo")
+        .args(["-n", "true"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+
+    let (escalator, status) = if can_nopasswd_sudo {
+        let st = Command::new("sudo")
+            .arg("-n")
+            .arg(&ui_bin)
+            .args(&sub_args)
+            .env("DISPLAY", &display)
+            .status()
+            .map_err(|e| CaramUiError::Io {
+                context: "Chạy sudo caramos-ui run-calamares".to_string(),
+                source: e,
+            })?;
+        ("sudo", st)
+    } else {
+        let mut cmd = Command::new("pkexec");
+        cmd.arg(&ui_bin).args(&sub_args).env("DISPLAY", &display);
+        if let Some(ref xa) = xauthority {
+            cmd.env("XAUTHORITY", xa);
+        }
+        let st = cmd.status().map_err(|e| CaramUiError::Io {
+            context: "Chạy pkexec caramos-ui run-calamares".to_string(),
+            source: e,
+        })?;
+        ("pkexec", st)
+    };
+
+    if status.success() {
+        return Ok(());
+    }
+
+    let code = status.code().unwrap_or(-1);
+    if escalator == "pkexec" && (code == 126 || code == 127) {
+        return Ok(());
+    }
+
+    let log_tail = read_installer_log_tail(Path::new("/tmp/caramos-installer.log"));
+    let detail = if log_tail.is_empty() {
+        format!(
+            "Tiến trình cài đặt thoát với mã {}. Kiểm tra /tmp/caramos-installer.log.",
+            code
+        )
+    } else {
+        format!(
+            "Mã lỗi {}:\n{}\n(Xem chi tiết: /tmp/caramos-installer.log)",
+            code, log_tail
+        )
+    };
+    notify_installer_error("Không thể mở Trình cài đặt CaramOS", &detail);
+    Err(CaramUiError::SystemCommand(detail))
+}
+
+/// Khởi chạy trực tiếp `/usr/bin/calamares` với quyền `root` cùng môi trường X11/Qt6 đầy đủ và nhật ký lỗi.
+pub fn run_calamares(
+    display: Option<&str>,
+    xauthority: Option<&str>,
+    lang: Option<&str>,
+) -> Result<(), CaramUiError> {
+    let calamares_bin = Path::new("/usr/bin/calamares");
+    if !calamares_bin.is_file() {
+        return Err(CaramUiError::SystemCommand(
+            "Không tìm thấy /usr/bin/calamares".to_string(),
+        ));
+    }
+
+    let eff_display = display
+        .filter(|d| is_valid_x11_display(d))
+        .map(str::to_string)
+        .or_else(|| env::var("DISPLAY").ok().filter(|d| is_valid_x11_display(d)))
+        .unwrap_or_else(|| ":0".to_string());
+    let eff_xauth = resolve_xauthority_path(xauthority, Path::new("/home/user"));
+    let eff_lang = lang
+        .filter(|l| is_valid_locale_token(l))
+        .map(str::to_string)
+        .or_else(|| env::var("LANG").ok().filter(|l| is_valid_locale_token(l)))
+        .unwrap_or_else(|| "vi_VN.UTF-8".to_string());
+
+    let _ = fs::create_dir_all("/root/.cache");
+    let runtime_dir = Path::new("/run/caramos-calamares-runtime");
+    let _ = fs::create_dir_all(runtime_dir);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(runtime_dir, fs::Permissions::from_mode(0o700));
+    }
+
+    let log_path = Path::new("/tmp/caramos-installer.log");
+    let _ = fs::remove_file(log_path);
+    let log_file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(log_path)
+        .ok();
+    #[cfg(unix)]
+    if log_file.is_some() {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(log_path, fs::Permissions::from_mode(0o644));
+    }
+
+    let mut cmd = Command::new(calamares_bin);
+    cmd.env("HOME", "/root")
+        .env("PATH", SYS_PATH)
+        .env("DISPLAY", &eff_display)
+        .env("QT_QPA_PLATFORM", "xcb")
+        .env("NO_AT_BRIDGE", "1")
+        .env("XDG_RUNTIME_DIR", runtime_dir)
+        .env("LANG", &eff_lang)
+        .stdin(Stdio::null());
+    if eff_lang.starts_with("vi") {
+        cmd.env("LANGUAGE", "vi_VN:vi");
+    }
+    if let Some(ref xa) = eff_xauth {
+        cmd.env("XAUTHORITY", xa);
+    }
+    if let Some(f) = log_file {
+        if let Ok(f_err) = f.try_clone() {
+            cmd.stdout(Stdio::from(f)).stderr(Stdio::from(f_err));
+        } else {
+            cmd.stderr(Stdio::from(f));
+        }
+    }
+
+    let status = cmd.status().map_err(|e| CaramUiError::Io {
+        context: "Chạy /usr/bin/calamares".to_string(),
+        source: e,
+    })?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(CaramUiError::SystemCommand(format!(
+            "calamares thoát với mã {}",
+            status.code().unwrap_or(-1)
+        )))
+    }
 }
 
 #[cfg(test)]
@@ -1080,5 +1424,39 @@ mod tests {
 
         let post_ldm = clean_lightdm_conf_post_install(&live_ldm);
         assert!(!post_ldm.contains("autologin-user=user"));
+    }
+
+    #[test]
+    fn validates_x11_display_locale_and_root_status() {
+        assert!(is_valid_x11_display(":0"));
+        assert!(is_valid_x11_display(":0.0"));
+        assert!(is_valid_x11_display(":10"));
+        assert!(!is_valid_x11_display(""));
+        assert!(!is_valid_x11_display("0"));
+        assert!(!is_valid_x11_display(":0;rm -rf /"));
+        assert!(!is_valid_x11_display("unix:0"));
+
+        assert!(is_valid_locale_token("vi_VN.UTF-8"));
+        assert!(is_valid_locale_token("en_US.UTF-8"));
+        assert!(!is_valid_locale_token("vi_VN;id"));
+
+        assert!(parse_proc_status_is_root(
+            "Name:\tcaramos-ui\nUid:\t0\t0\t0\t0\n"
+        ));
+        assert!(!parse_proc_status_is_root(
+            "Name:\tcaramos-ui\nUid:\t1000\t1000\t1000\t1000\n"
+        ));
+
+        let tmp = tempfile::tempdir().unwrap();
+        let xauth = tmp.path().join(".Xauthority");
+        fs::write(&xauth, b"cookie").unwrap();
+        assert_eq!(
+            resolve_xauthority_from(xauth.to_str(), None, tmp.path()),
+            Some(xauth.clone())
+        );
+        assert_eq!(
+            resolve_xauthority_from(Some("../etc/passwd"), None, tmp.path()),
+            Some(xauth)
+        );
     }
 }

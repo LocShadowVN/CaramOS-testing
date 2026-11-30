@@ -608,6 +608,98 @@ fn verify_staged_binaries_in_chroot(
     Ok(())
 }
 
+fn verify_calamares_in_chroot(rootfs: &Path) -> Result<(), CaramCtlError> {
+    let calamares = rootfs.join("usr/bin/calamares");
+    if !calamares.is_file() {
+        return Err(CaramCtlError::InvalidConfig(
+            "Thiếu /usr/bin/calamares trong rootfs sau Stage 1".to_string(),
+        ));
+    }
+    let rootfs_s = rootfs.to_string_lossy().to_string();
+    if rootfs.join("usr/bin/ldd").is_file() {
+        let ldd_out = Command::new("chroot")
+            .args([rootfs_s.as_str(), "/usr/bin/ldd", "/usr/bin/calamares"])
+            .env(
+                "PATH",
+                "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            )
+            .output()
+            .map_err(|e| CaramCtlError::Io {
+                context: "Chạy ldd kiểm tra /usr/bin/calamares".to_string(),
+                source: e,
+            })?;
+        let combined = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&ldd_out.stdout),
+            String::from_utf8_lossy(&ldd_out.stderr)
+        );
+        if !ldd_out.status.success() || combined.contains("not found") {
+            return Err(CaramCtlError::CommandFailed {
+                cmd: "ldd /usr/bin/calamares".to_string(),
+                code: ldd_out.status.code(),
+                detail: combined.trim().to_string(),
+            });
+        }
+    }
+
+    let offscreen = Command::new("chroot")
+        .args([rootfs_s.as_str(), "/usr/bin/calamares", "--help"])
+        .env("QT_QPA_PLATFORM", "offscreen")
+        .env(
+            "PATH",
+            "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        )
+        .output()
+        .map_err(|e| CaramCtlError::Io {
+            context: "Xác thực khởi chạy /usr/bin/calamares trong chroot".to_string(),
+            source: e,
+        })?;
+    if !offscreen.status.success() {
+        return Err(CaramCtlError::CommandFailed {
+            cmd: "QT_QPA_PLATFORM=offscreen calamares --help".to_string(),
+            code: offscreen.status.code(),
+            detail: String::from_utf8_lossy(&offscreen.stderr)
+                .trim()
+                .to_string(),
+        });
+    }
+
+    for req in [
+        "etc/calamares/settings.conf",
+        "etc/calamares/branding/caramos/branding.desc",
+        "etc/calamares/branding/caramos/show.qml",
+        "etc/calamares/modules/shellprocess-caramos.conf",
+        "usr/share/applications/install-caramos.desktop",
+    ] {
+        if !rootfs.join(req).is_file() {
+            return Err(CaramCtlError::InvalidConfig(format!(
+                "Thiếu tệp cấu hình Calamares bắt buộc: '{}'",
+                req
+            )));
+        }
+    }
+    let settings_raw =
+        fs::read_to_string(rootfs.join("etc/calamares/settings.conf")).map_err(|e| {
+            CaramCtlError::Io {
+                context: "Đọc etc/calamares/settings.conf".to_string(),
+                source: e,
+            }
+        })?;
+    for needle in [
+        "branding: caramos",
+        "shellprocess@caramos",
+        "shellprocess-caramos.conf",
+    ] {
+        if !settings_raw.contains(needle) {
+            return Err(CaramCtlError::InvalidConfig(format!(
+                "etc/calamares/settings.conf thiếu cấu hình bắt buộc '{}'",
+                needle
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn is_pkg_installed_in_chroot(rootfs: &Path, pkg: &str) -> bool {
     let rootfs_s = rootfs.to_string_lossy();
     Command::new("chroot")
@@ -1129,14 +1221,43 @@ fn configure_fastfetch_caramos_logo(rootfs: &Path, version: &str) -> Result<(), 
     };
 
     let fastfetch_cfg = r##"{
+  "$schema": "https://github.com/fastfetch-cli/fastfetch/raw/dev/doc/json_schema.json",
   "logo": {
     "type": "file-raw",
     "source": "/usr/share/fastfetch/logos/caramos.txt",
     "padding": { "top": 1, "left": 2, "right": 3 }
   },
   "display": {
+    "separator": ": ",
     "color": { "keys": "yellow", "title": "green" }
-  }
+  },
+  "modules": [
+    "title",
+    "separator",
+    "os",
+    "host",
+    "kernel",
+    "uptime",
+    "packages",
+    "shell",
+    "display",
+    "de",
+    "wm",
+    "theme",
+    "icons",
+    "font",
+    "terminal",
+    "cpu",
+    "gpu",
+    "memory",
+    "swap",
+    "disk",
+    "localip",
+    "battery",
+    "locale",
+    "break",
+    "colors"
+  ]
 }
 "##;
     atomic_write_file(
@@ -1162,11 +1283,16 @@ fn configure_calamares_post_install(rootfs: &Path, version: &str) -> Result<(), 
         "[Desktop Entry]\nType=Application\nVersion=1.0\n\
          Name=Cài đặt CaramOS {v}\n\
          Comment=Cài đặt CaramOS {v} (Debian 13) lên ổ cứng\n\
-         Exec=pkexec /usr/bin/calamares\n\
+         Exec=/usr/local/bin/caramos-ui launch-installer\n\
          Icon=caramos-logo\n\
-         Terminal=false\nCategories=System;\nStartupNotify=true\n",
+         Terminal=false\nCategories=System;\nStartupNotify=true\nStartupWMClass=calamares\n",
         v = version
     );
+    atomic_write_file_mode(
+        &rootfs.join("usr/share/applications/install-caramos.desktop"),
+        install_desktop.as_bytes(),
+        0o644,
+    )?;
     for rel_dir in ["etc/skel/Desktop", "etc/skel/Màn hình nền"] {
         atomic_write_file_mode(
             &rootfs.join(rel_dir).join("install-caramos.desktop"),
@@ -1359,6 +1485,11 @@ impl IsoBuildPipeline {
             let ok = install_fcitx5_lotus_in_chroot(&self.rootfs_dir, &self.config.suite, writer);
             install_staged_extra_debs(&self.rootfs_dir, &staged_debs, writer)?;
             caramos_assets::install_caramos_desktop_assets(&self.rootfs_dir, &version, writer)?;
+            verify_calamares_in_chroot(&self.rootfs_dir)?;
+            let _ = writeln!(
+                writer,
+                "  ✔ Đã xác thực Calamares (ldd, Qt6 offscreen, settings.conf & branding) trong chroot."
+            );
             let _ = run_chroot_if_present(
                 &self.rootfs_dir,
                 "/usr/bin/flatpak",
@@ -2056,7 +2187,13 @@ mod tests {
         assert!(work
             .join("rootfs/etc/skel/.config/fcitx5/conf/lotus.conf")
             .is_file());
-        assert!(work.join("rootfs/etc/fastfetch/config.jsonc").is_file());
+        let ff_cfg = fs::read_to_string(work.join("rootfs/etc/fastfetch/config.jsonc")).unwrap();
+        assert!(ff_cfg.contains("\"modules\""));
+        assert!(ff_cfg.contains("\"os\""));
         assert!(work.join("rootfs/usr/local/bin/neofetch").is_file());
+        let install_entry =
+            fs::read_to_string(work.join("rootfs/usr/share/applications/install-caramos.desktop"))
+                .unwrap();
+        assert!(install_entry.contains("Exec=/usr/local/bin/caramos-ui launch-installer"));
     }
 }
