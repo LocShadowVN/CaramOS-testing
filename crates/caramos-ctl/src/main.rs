@@ -557,6 +557,57 @@ fn run_chroot_if_present(
     run_cmd_checked("chroot", &full_args, label)
 }
 
+fn verify_staged_binaries_in_chroot(
+    rootfs: &Path,
+    stage_bins: &[PathBuf],
+) -> Result<(), CaramCtlError> {
+    let rootfs_s = rootfs.to_string_lossy().to_string();
+    for bin in stage_bins {
+        let Some(name) = bin.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let guest_bin = format!("/usr/local/bin/{}", name);
+        if !rootfs.join("usr/local/bin").join(name).is_file() {
+            continue;
+        }
+        // Kiểm tra liên kết động (ABI glibc / GTK4 / libadwaita) ngay trong chroot Debian 13
+        if rootfs.join("usr/bin/ldd").is_file() {
+            let ldd_out = Command::new("chroot")
+                .args([rootfs_s.as_str(), "/usr/bin/ldd", &guest_bin])
+                .env(
+                    "PATH",
+                    "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                )
+                .output()
+                .map_err(|e| CaramCtlError::Io {
+                    context: format!("Chạy ldd kiểm tra '{}'", guest_bin),
+                    source: e,
+                })?;
+            let combined = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&ldd_out.stdout),
+                String::from_utf8_lossy(&ldd_out.stderr)
+            );
+            let is_static = combined.contains("not a dynamic executable")
+                || combined.contains("statically linked");
+            if !is_static && (!ldd_out.status.success() || combined.contains("not found")) {
+                return Err(CaramCtlError::CommandFailed {
+                    cmd: format!("ldd {}", guest_bin),
+                    code: ldd_out.status.code(),
+                    detail: combined.trim().to_string(),
+                });
+            }
+        }
+        run_chroot_if_present(
+            rootfs,
+            &guest_bin,
+            &["--help"],
+            &format!("xác thực thực thi {} trong chroot Debian 13", guest_bin),
+        )?;
+    }
+    Ok(())
+}
+
 fn is_pkg_installed_in_chroot(rootfs: &Path, pkg: &str) -> bool {
     let rootfs_s = rootfs.to_string_lossy();
     Command::new("chroot")
@@ -1293,6 +1344,12 @@ impl IsoBuildPipeline {
             let _policy_guard = ChrootPolicyRcGuard::activate(&self.rootfs_dir);
             let _dns_guard = ResolvConfGuard::activate(&self.rootfs_dir);
 
+            verify_staged_binaries_in_chroot(&self.rootfs_dir, &self.config.stage_bins)?;
+            let _ = writeln!(
+                writer,
+                "  ✔ Đã xác thực ABI & thực thi toàn bộ nhị phân Rust bên trong chroot Debian 13."
+            );
+
             let _ = run_chroot_if_present(
                 &self.rootfs_dir,
                 "/usr/bin/apt-get",
@@ -1371,12 +1428,25 @@ impl IsoBuildPipeline {
                 &["/usr/share/applications"],
                 "update-desktop-database",
             )?;
-            let _ = run_chroot_if_present(
-                &self.rootfs_dir,
-                "/usr/bin/gtk-update-icon-cache",
-                &["-f", "-t", "/usr/share/icons/hicolor"],
-                "gtk-update-icon-cache",
-            );
+            for icon_dir in [
+                "/usr/share/icons/hicolor",
+                "/usr/share/icons/Tela-circle",
+                "/usr/share/icons/Tela-circle-light",
+                "/usr/share/icons/Tela-circle-dark",
+            ] {
+                if self
+                    .rootfs_dir
+                    .join(icon_dir.trim_start_matches('/'))
+                    .is_dir()
+                {
+                    let _ = run_chroot_if_present(
+                        &self.rootfs_dir,
+                        "/usr/bin/gtk-update-icon-cache",
+                        &["-f", "-t", icon_dir],
+                        "gtk-update-icon-cache",
+                    );
+                }
+            }
             for unit in [
                 "live-config.service",
                 "caramos-live-setup.service",
@@ -1504,6 +1574,7 @@ LIVE_USERNAME="user"
 LIVE_USER_FULLNAME="CaramOS Live"
 LIVE_USER_DEFAULT_GROUPS="audio cdrom dip floppy video plugdev netdev bluetooth input lp sudo"
 "##;
+        atomic_write_file(&etc.join("live/config.conf"), live_conf.as_bytes())?;
         atomic_write_file(
             &etc.join("live/config.conf.d/10-caramos.conf"),
             live_conf.as_bytes(),
@@ -1516,7 +1587,7 @@ Caramos_Live_User ()
 {
     PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
     export PATH
-    /usr/local/bin/caramos-ui live-setup || true
+    /usr/local/bin/caramos-ui live-setup >>/run/caramos-live-setup.log 2>&1 || true
 }
 Caramos_Live_User
 "##;
@@ -1528,18 +1599,19 @@ Caramos_Live_User
             0o755,
         )?;
 
-        // Dịch vụ systemd chặn trước LightDM đảm bảo tài khoản `user` & autologin luôn sẵn sàng trước khi mở màn hình đăng nhập
+        // Dịch vụ systemd chặn trước AccountsService & LightDM đảm bảo tài khoản `user` & autologin luôn sẵn sàng
         let live_setup_unit = r##"[Unit]
 Description=CaramOS Live User & Autologin Setup
 ConditionKernelCommandLine=boot=live
 DefaultDependencies=no
 After=local-fs.target systemd-remount-fs.service systemd-sysusers.service live-config.service
-Before=systemd-user-sessions.service display-manager.service lightdm.service
+Before=accounts-daemon.service systemd-user-sessions.service display-manager.service lightdm.service
 Wants=local-fs.target
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+TimeoutStartSec=45
 Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 ExecStart=/usr/local/bin/caramos-ui live-setup
 
@@ -1774,11 +1846,11 @@ After=live-config.service caramos-live-setup.service systemd-user-sessions.servi
                  export theme\n\
              fi\n\n\
              menuentry \"Bắt đầu CaramOS {v} Cinnamon 64-bit (Dùng thử & Cài đặt)\" {{\n\
-                 linux /live/vmlinuz boot=live components locales=vi_VN.UTF-8 timezone=Asia/Ho_Chi_Minh quiet splash\n\
+                 linux /live/vmlinuz boot=live components username=user hostname=caramos locales=vi_VN.UTF-8 timezone=Asia/Ho_Chi_Minh quiet splash\n\
                  initrd /live/initrd.img\n\
              }}\n\n\
              menuentry \"Bắt đầu CaramOS {v} (Chế độ đồ họa tương thích — nomodeset)\" {{\n\
-                 linux /live/vmlinuz boot=live components locales=vi_VN.UTF-8 timezone=Asia/Ho_Chi_Minh nomodeset\n\
+                 linux /live/vmlinuz boot=live components username=user hostname=caramos locales=vi_VN.UTF-8 timezone=Asia/Ho_Chi_Minh nomodeset\n\
                  initrd /live/initrd.img\n\
              }}\n\n\
              if [ \"${{grub_platform}}\" = \"efi\" ]; then\n\

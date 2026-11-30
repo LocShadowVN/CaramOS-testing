@@ -1903,15 +1903,20 @@ fn summarize_stderr(stderr_bytes: &[u8], fallback: &str) -> String {
 
 fn preseed_mscorefonts_eula() {
     if let Ok(mut child) = Command::new("debconf-set-selections")
+        .env(
+            "PATH",
+            "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        )
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
     {
-        if let Some(ref mut stdin) = child.stdin {
+        if let Some(mut stdin) = child.stdin.take() {
             let _ = stdin.write_all(
                 b"ttf-mscorefonts-installer msttcorefonts/accepted-mscorefonts-eula select true\n",
             );
+            drop(stdin);
         }
         let _ = child.wait();
     }
@@ -1930,6 +1935,10 @@ pub fn run_privileged_apt_install(targets: &[String]) -> Result<(), CaramDesktop
     }
 
     let update_out = Command::new("apt-get")
+        .env(
+            "PATH",
+            "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        )
         .env("DEBIAN_FRONTEND", "noninteractive")
         .args(["-o", "DPkg::Lock::Timeout=120", "update"])
         .output()
@@ -1943,7 +1952,12 @@ pub fn run_privileged_apt_install(targets: &[String]) -> Result<(), CaramDesktop
     }
 
     let mut cmd = Command::new("apt-get");
-    cmd.env("DEBIAN_FRONTEND", "noninteractive").args([
+    cmd.env(
+        "PATH",
+        "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+    )
+    .env("DEBIAN_FRONTEND", "noninteractive")
+    .args([
         "-o",
         "DPkg::Lock::Timeout=120",
         "install",

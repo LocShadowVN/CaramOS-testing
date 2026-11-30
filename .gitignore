@@ -1,5 +1,7 @@
 # Rust workspace & crate build artifacts
 **/target/
+target-trixie/
+.ci-cargo/
 *.rs.bk
 *.pdb
 Cargo.lock

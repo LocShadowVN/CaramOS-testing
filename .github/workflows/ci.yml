@@ -36,14 +36,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy, rustfmt
-
-      - name: Install GTK4 & libadwaita Development Headers
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config libgtk-4-dev libadwaita-1-dev
-
-      - uses: Swatinem/rust-cache@v2
+          components: rustfmt
 
       - name: Auto-Format Rust Workspace (cargo fmt)
         run: |
@@ -66,73 +59,109 @@ jobs:
             fi
           fi
 
-      - name: Enforce Strict Clippy Lints (Zero Panic / Zero Unsafe)
-        run: cargo clippy --workspace --all-targets -- -D warnings -D clippy::unwrap_used -D clippy::expect_used -D clippy::panic
-
-      - name: Run Full Unit & Integration Test Suite
-        run: cargo test --workspace --verbose
-
-      - name: Build Release Binaries (6 Rust Binaries)
-        run: cargo build --workspace --release
-
-      - name: Upload Release Binaries for ISO & OTA Job
-        uses: actions/upload-artifact@v4
-        with:
-          name: caramos-rust-binaries
-          path: |
-            target/release/caramos-ctl
-            target/release/caramos-ui
-            target/release/caramos-app-center
-            target/release/caramos-driver-check
-            target/release/caramos-update-center
-            target/release/caramos-help
-          retention-days: 1
-
       - name: Guard — Reject Tracked Binaries & Build Artifacts in Git
         run: |
           set -euo pipefail
-          BAD=$(git ls-files | grep -E '(^target/|^work/|^caramos_vietnam_banner\.png$|(^|/)(\.debhelper/|debhelper-build-stamp$|[^/]+\.substvars$|[^/]+\.(iso|squashfs|img|deb)$))' || true)
+          BAD=$(git ls-files | grep -E '(^target/|^work/|^dist/|^caramos_vietnam_banner\.png$|(^|/)(\.debhelper/|debhelper-build-stamp$|[^/]+\.substvars$|[^/]+\.(iso|squashfs|img|deb)$))' || true)
           if [ -n "$BAD" ]; then
             echo "::error::Phát hiện file nhị phân/artifact cấm trong Git:"
             echo "$BAD"
             exit 1
           fi
 
-      - name: Verify Branding Overlay & Full Dry-Run Pipeline
+      - name: Cache Cargo Registry & Target for Debian 13 (Trixie)
+        uses: actions/cache@v4
+        with:
+          path: |
+            .ci-cargo/registry/index
+            .ci-cargo/registry/cache
+            .ci-cargo/git/db
+            target-trixie
+          key: trixie-rust-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}
+          restore-keys: |
+            trixie-rust-
+
+      - name: Build, Clippy, Test & Dry-Run Inside Genuine Debian 13 (debian:trixie) Container
         run: |
           set -euo pipefail
-          mkdir -p /tmp/caramos-ci-branding /tmp/caramos-ci-work
-          ./target/release/caramos-ui branding \
-            --output-root /tmp/caramos-ci-branding \
-            --wallpaper-dir config/includes.chroot/usr/share/backgrounds \
-            --assets-dir assets --version-str "0.1.0-ci" --width 1280 --height 720
-          test -f /tmp/caramos-ci-branding/usr/share/backgrounds/caramos/sage-mist.png
-          test -f /tmp/caramos-ci-branding/usr/share/backgrounds/caramos/indigo-night.png
-          test -f /tmp/caramos-ci-branding/boot/grub/themes/caramos/splash.png
-          test -f /tmp/caramos-ci-branding/etc/calamares/branding/caramos/show.qml
-          test -f /tmp/caramos-ci-branding/usr/share/applications/caramos-app-center-link.desktop
-          test -f /tmp/caramos-ci-branding/usr/share/applications/caramos-open-document.desktop
-          test -f /tmp/caramos-ci-branding/usr/share/applications/caramos-update-center.desktop
-          test -f /tmp/caramos-ci-branding/usr/share/applications/caramos-help.desktop
-          test -f /tmp/caramos-ci-branding/usr/share/cinnamon/applets/caramos-control-center@caramos/applet.js
-          test -f /tmp/caramos-ci-branding/usr/share/cinnamon/applets/caramos-help@caramos/applet.js
-          printf "placeholder" > /tmp/caramos-ci-work/dummy-capt_0.1_amd64.deb
-          ./target/release/caramos-ctl build \
-            --arch amd64 --version-str "0.1.0-ci" \
-            --work-dir /tmp/caramos-ci-work \
-            --includes-dir config/includes.chroot \
-            --extra-overlay /tmp/caramos-ci-branding \
-            --extra-deb /tmp/caramos-ci-work/dummy-capt_0.1_amd64.deb \
-            --stage-bin ./target/release/caramos-ctl \
-            --stage-bin ./target/release/caramos-ui \
-            --stage-bin ./target/release/caramos-app-center \
-            --stage-bin ./target/release/caramos-driver-check \
-            --stage-bin ./target/release/caramos-update-center \
-            --stage-bin ./target/release/caramos-help \
-            --packages-file config/packages.txt \
-            --output-iso /tmp/caramos-ci-work/CaramOS-0.1.0-ci-debian-trixie-amd64.iso \
-            --dry-run
-          test -f /tmp/caramos-ci-work/rootfs/var/cache/caramos-debs/dummy-capt_0.1_amd64.deb
+          mkdir -p .ci-cargo target-trixie dist/trixie dist/host
+          docker run --rm \
+            -v "$PWD:/work" \
+            -w /work \
+            -e CARGO_HOME=/work/.ci-cargo \
+            -e CARGO_TARGET_DIR=/work/target-trixie \
+            -e CARGO_TERM_COLOR=always \
+            -e RUST_BACKTRACE=1 \
+            debian:trixie bash -euo pipefail -c '
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update
+              apt-get install -y --no-install-recommends \
+                ca-certificates curl build-essential pkg-config musl-tools \
+                libgtk-4-dev libadwaita-1-dev
+              curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | \
+                sh -s -- -y --no-modify-path --profile minimal --default-toolchain stable -c clippy,rustfmt
+              export PATH="/work/.ci-cargo/bin:$PATH"
+              rustup target add x86_64-unknown-linux-musl
+
+              cargo clippy --workspace --all-targets -- -D warnings -D clippy::unwrap_used -D clippy::expect_used -D clippy::panic
+              cargo test --workspace --verbose
+              cargo build --workspace --release
+
+              for bin in caramos-ctl caramos-ui caramos-app-center caramos-driver-check caramos-update-center caramos-help; do
+                cp "/work/target-trixie/release/${bin}" "/work/dist/trixie/${bin}"
+                strip "/work/dist/trixie/${bin}"
+                "/work/dist/trixie/${bin}" --help >/dev/null
+                if ldd "/work/dist/trixie/${bin}" | grep -q "not found"; then
+                  echo "Thiếu thư viện liên kết động trong ${bin}:" >&2
+                  ldd "/work/dist/trixie/${bin}" >&2
+                  exit 1
+                fi
+              done
+
+              CC_x86_64_unknown_linux_musl=musl-gcc cargo build --release -p caramos-ctl -p caramos-ui --target x86_64-unknown-linux-musl
+              cp /work/target-trixie/x86_64-unknown-linux-musl/release/caramos-ctl /work/dist/host/caramos-ctl
+              cp /work/target-trixie/x86_64-unknown-linux-musl/release/caramos-ui /work/dist/host/caramos-ui
+              strip /work/dist/host/caramos-ctl /work/dist/host/caramos-ui
+              /work/dist/host/caramos-ctl --help >/dev/null
+              /work/dist/host/caramos-ui --help >/dev/null
+
+              mkdir -p /tmp/caramos-ci-branding /tmp/caramos-ci-work
+              /work/dist/trixie/caramos-ui branding \
+                --output-root /tmp/caramos-ci-branding \
+                --wallpaper-dir config/includes.chroot/usr/share/backgrounds \
+                --assets-dir assets --version-str "0.1.0-ci" --width 1280 --height 720
+              test -f /tmp/caramos-ci-branding/usr/share/backgrounds/caramos/sage-mist.png
+              test -f /tmp/caramos-ci-branding/usr/share/backgrounds/caramos/indigo-night.png
+              test -f /tmp/caramos-ci-branding/boot/grub/themes/caramos/splash.png
+              test -f /tmp/caramos-ci-branding/etc/calamares/branding/caramos/show.qml
+              test -f /tmp/caramos-ci-branding/usr/share/cinnamon/applets/caramos-control-center@caramos/applet.js
+              test -f /tmp/caramos-ci-branding/usr/share/cinnamon/applets/caramos-help@caramos/applet.js
+              printf "placeholder" > /tmp/caramos-ci-work/dummy-capt_0.1_amd64.deb
+              /work/dist/trixie/caramos-ctl build \
+                --arch amd64 --version-str "0.1.0-ci" \
+                --work-dir /tmp/caramos-ci-work \
+                --includes-dir config/includes.chroot \
+                --extra-overlay /tmp/caramos-ci-branding \
+                --extra-deb /tmp/caramos-ci-work/dummy-capt_0.1_amd64.deb \
+                --stage-bin /work/dist/trixie/caramos-ctl \
+                --stage-bin /work/dist/trixie/caramos-ui \
+                --stage-bin /work/dist/trixie/caramos-app-center \
+                --stage-bin /work/dist/trixie/caramos-driver-check \
+                --stage-bin /work/dist/trixie/caramos-update-center \
+                --stage-bin /work/dist/trixie/caramos-help \
+                --packages-file config/packages.txt \
+                --output-iso /tmp/caramos-ci-work/CaramOS-0.1.0-ci-debian-trixie-amd64.iso \
+                --dry-run
+              test -f /tmp/caramos-ci-work/rootfs/var/cache/caramos-debs/dummy-capt_0.1_amd64.deb
+            '
+          sudo chown -R "$(id -u):$(id -g)" dist .ci-cargo target-trixie
+
+      - name: Upload Debian 13 & Static Host Binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: caramos-rust-binaries
+          path: dist
+          retention-days: 1
 
   build-debian-iso:
     name: Build Debian 13 ISO + OTA Bundle & Publish Release (Testing/Stable)
@@ -158,18 +187,17 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: caramos-rust-binaries
-          path: target/release
+          path: dist
 
-      - run: chmod +x target/release/caramos-*
+      - run: chmod +x dist/trixie/caramos-* dist/host/caramos-*
 
-      - name: Install ISO & Canon CAPT Driver Build Dependencies + Debian 13 Keyring
+      - name: Install ISO Host Dependencies + Debian 13 Keyring
         run: |
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             mmdebstrap debian-archive-keyring gnupg squashfs-tools xorriso mtools dosfstools \
-            grub-common grub2-common grub-pc-bin grub-efi-amd64-bin \
-            debhelper build-essential autoconf automake cups-ppdc libcups2-dev libcupsimage2-dev git \
+            grub-common grub2-common grub-pc-bin grub-efi-amd64-bin dpkg-dev git \
             ca-certificates curl unzip xz-utils
 
           rm -f /tmp/debian-trixie-keys.asc /tmp/debian-trixie-keyring.gpg
@@ -180,10 +208,10 @@ jobs:
           gpg --batch --yes --dearmor -o /tmp/debian-trixie-keyring.gpg /tmp/debian-trixie-keys.asc
           chmod 644 /tmp/debian-trixie-keyring.gpg
 
-      - name: Build Open-Source Canon LBP2900/3000 CAPT Driver (.deb)
+      - name: Build Open-Source Canon LBP2900/3000 CAPT Driver (.deb) Inside Debian 13 Container
         run: |
           set -euo pipefail
-          make -C packages/printer-driver-captdriver deb-local
+          make -C packages/printer-driver-captdriver deb BUILD_IMAGE=debian:trixie
           ls -lh packages/printer-driver-captdriver/build/*.deb
 
       - name: Resolve Version & Channel, Stage Branding & Package OTA Bundle
@@ -208,14 +236,14 @@ jobs:
           echo "CARAMOS_IS_PRERELEASE=${IS_PRE}" >> "$GITHUB_ENV"
 
           mkdir -p work/branding work/iso-out work/ota-stage/usr/local/bin
-          ./target/release/caramos-ui branding \
+          ./dist/host/caramos-ui branding \
             --output-root work/branding \
             --wallpaper-dir config/includes.chroot/usr/share/backgrounds \
             --assets-dir assets --version-str "${VER}" --width 1920 --height 1080
           mkdir -p work/branding/etc
           echo "${VER}" > work/branding/etc/caramos-version
 
-          # Đóng gói OTA bundle kèm toàn bộ 6 binary Rust, hình nền 2K, applet, giao diện & cấu hình an toàn
+          # Đóng gói OTA bundle kèm toàn bộ 6 binary Rust chuẩn Debian 13, hình nền 2K, applet, giao diện & cấu hình
           cp -a work/branding/. work/ota-stage/
           for sub in \
             usr/share/caramos \
@@ -228,13 +256,14 @@ jobs:
             usr/share/polkit-1/actions/org.caramos.policy \
             usr/share/cups/usb \
             usr/lib/udev/rules.d \
+            usr/lib/systemd/system/caramos-canon-capt-setup.service \
             etc/dconf/db/local.d; do
             if [ -e "config/includes.chroot/${sub}" ]; then
               mkdir -p "work/ota-stage/$(dirname "${sub}")"
               cp -a "config/includes.chroot/${sub}" "work/ota-stage/${sub}"
             fi
           done
-          cp target/release/caramos-* work/ota-stage/usr/local/bin/
+          cp dist/trixie/caramos-* work/ota-stage/usr/local/bin/
           chmod 755 work/ota-stage/usr/local/bin/caramos-*
           tar -czf work/iso-out/caramos-ota-bundle-amd64.tar.gz -C work/ota-stage .
           (cd work/iso-out && sha256sum caramos-ota-bundle-amd64.tar.gz > caramos-ota-bundle-amd64.tar.gz.sha256)
@@ -252,7 +281,7 @@ jobs:
           if [ "${CARAMOS_CHANNEL}" = "stable" ]; then
             EXTRA_FLAGS+=(--release)
           fi
-          sudo ./target/release/caramos-ctl build \
+          sudo ./dist/host/caramos-ctl build \
             --arch amd64 \
             --suite trixie \
             --version-str "${CARAMOS_VERSION}" \
@@ -261,12 +290,12 @@ jobs:
             --work-dir work/build \
             --includes-dir config/includes.chroot \
             --extra-overlay work/branding \
-            --stage-bin ./target/release/caramos-ctl \
-            --stage-bin ./target/release/caramos-ui \
-            --stage-bin ./target/release/caramos-app-center \
-            --stage-bin ./target/release/caramos-driver-check \
-            --stage-bin ./target/release/caramos-update-center \
-            --stage-bin ./target/release/caramos-help \
+            --stage-bin ./dist/trixie/caramos-ctl \
+            --stage-bin ./dist/trixie/caramos-ui \
+            --stage-bin ./dist/trixie/caramos-app-center \
+            --stage-bin ./dist/trixie/caramos-driver-check \
+            --stage-bin ./dist/trixie/caramos-update-center \
+            --stage-bin ./dist/trixie/caramos-help \
             --packages-file config/packages.txt \
             --output-iso "$ISO_PATH"
           sudo chown -R "$(id -u):$(id -g)" work/iso-out

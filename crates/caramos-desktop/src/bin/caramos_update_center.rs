@@ -1067,6 +1067,14 @@ fn main() -> ExitCode {
                 rest.first().map(String::as_str).unwrap_or(""),
             ))
         }
+        Some("--help") | Some("-h") => {
+            println!(
+                "caramos-update-center [--check]\n\
+                 \n\
+                 Trung tâm cập nhật hệ thống CaramOS (OTA, Debian 13 & Flathub)."
+            );
+            return ExitCode::SUCCESS;
+        }
         Some("--check") => {
             if is_live_environment() {
                 return ExitCode::SUCCESS;

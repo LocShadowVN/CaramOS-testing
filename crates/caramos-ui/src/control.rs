@@ -637,8 +637,79 @@ fn copy_skel_missing(src: &Path, dst: &Path) {
     }
 }
 
+pub(crate) fn patch_lightdm_conf_for_live(raw: &str) -> String {
+    let mut out = Vec::new();
+    let mut in_seat = false;
+    let mut injected = false;
+    let live_block = [
+        "autologin-user=user",
+        "autologin-user-timeout=0",
+        "autologin-session=cinnamon",
+        "user-session=cinnamon",
+        "greeter-session=slick-greeter",
+        "greeter-hide-users=false",
+    ];
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            if in_seat && !injected {
+                for item in live_block {
+                    out.push(item.to_string());
+                }
+                injected = true;
+            }
+            in_seat = trimmed == "[Seat:*]" || trimmed == "[SeatDefaults]";
+            out.push(line.to_string());
+            continue;
+        }
+        if in_seat {
+            let active_override = [
+                "autologin-user=",
+                "autologin-user-timeout=",
+                "autologin-session=",
+                "user-session=",
+                "greeter-session=",
+                "greeter-hide-users=",
+            ]
+            .iter()
+            .any(|prefix| trimmed.starts_with(prefix));
+            if active_override {
+                continue;
+            }
+        }
+        out.push(line.to_string());
+    }
+
+    if in_seat && !injected {
+        for item in live_block {
+            out.push(item.to_string());
+        }
+    } else if !injected {
+        out.push(String::new());
+        out.push("[Seat:*]".to_string());
+        for item in live_block {
+            out.push(item.to_string());
+        }
+    }
+    format!("{}\n", out.join("\n"))
+}
+
+pub(crate) fn clean_lightdm_conf_post_install(raw: &str) -> String {
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed == "autologin-user=user" || trimmed == "autologin-user-timeout=0" {
+            continue;
+        }
+        out.push(line);
+    }
+    format!("{}\n", out.join("\n"))
+}
+
 /// Thiết lập người dùng `user` (mật khẩu `live`), nhóm thiết bị, Polkit Live và tự đăng nhập Cinnamon trên Live USB.
 pub fn run_live_setup() -> Result<(), CaramUiError> {
+    let _ = fs::remove_file("/etc/nologin");
     let _ = run_quiet("modprobe", &["uinput"]);
     let _ = run_quiet("modprobe", &["i2c-dev"]);
     for grp in ["lotus", "i2c", "autologin", "nopasswdlogin"] {
@@ -670,7 +741,7 @@ pub fn run_live_setup() -> Result<(), CaramUiError> {
         }
     }
 
-    // Luôn đặt mật khẩu `live` và mở khóa shadow để PAM lightdm-autologin / screensaver không bao giờ báo sai mật khẩu
+    // Đóng rõ ràng đầu ghi `stdin` (`take()` + `drop()`) để `chpasswd` nhận EOF ngay và mở khóa shadow
     if let Ok(mut child) = Command::new(resolve_sys_bin("chpasswd"))
         .env("PATH", SYS_PATH)
         .stdin(Stdio::piped())
@@ -678,8 +749,9 @@ pub fn run_live_setup() -> Result<(), CaramUiError> {
         .stderr(Stdio::null())
         .spawn()
     {
-        if let Some(ref mut stdin) = child.stdin {
+        if let Some(mut stdin) = child.stdin.take() {
             let _ = stdin.write_all(b"user:live\n");
+            drop(stdin);
         }
         let _ = child.wait();
     }
@@ -687,7 +759,15 @@ pub fn run_live_setup() -> Result<(), CaramUiError> {
 
     let live_home = Path::new("/home/user");
     copy_skel_missing(Path::new("/etc/skel"), live_home);
+    let _ = atomic_write_bytes(&live_home.join(".dmrc"), b"[Desktop]\nSession=cinnamon\n");
     let _ = run_quiet("chown", &["-R", "user:user", "/home/user"]);
+
+    // Ghi hồ sơ AccountsService để Slick Greeter và LightDM nhận diện `user` + phiên `cinnamon` ngay lập tức
+    let accounts_user = "[User]\nSession=cinnamon\nXSession=cinnamon\nSystemAccount=false\n";
+    let _ = atomic_write_bytes(
+        Path::new("/var/lib/AccountsService/users/user"),
+        accounts_user.as_bytes(),
+    );
 
     for grp in [
         "sudo",
@@ -730,6 +810,24 @@ polkit.addRule(function(action, subject) {
         0o644,
     );
 
+    let pam_autologin = Path::new("/etc/pam.d/lightdm-autologin");
+    if !pam_autologin.is_file() {
+        let pam_content = r##"#%PAM-1.0
+auth      requisite pam_nologin.so
+auth      required  pam_succeed_if.so user != root quiet_success
+auth      required  pam_permit.so
+@include common-account
+session   optional  pam_keyinit.so force revoke
+session   required  pam_limits.so
+session   required  pam_env.so readenv=1
+session   required  pam_env.so readenv=1 envfile=/etc/default/locale
+@include common-session
+session   optional  pam_gnome_keyring.so auto_start
+@include common-password
+"##;
+        let _ = atomic_write_bytes(pam_autologin, pam_content.as_bytes());
+    }
+
     if !user_exists("user") {
         let _ = fs::remove_file("/etc/lightdm/lightdm.conf.d/60-caramos-live-autologin.conf");
         return Err(CaramUiError::SystemCommand(
@@ -738,6 +836,9 @@ polkit.addRule(function(action, subject) {
     }
 
     let autologin = "[Seat:*]\n\
+        pam-service=lightdm\n\
+        pam-autologin-service=lightdm-autologin\n\
+        pam-greeter-service=lightdm-greeter\n\
         autologin-user=user\n\
         autologin-user-timeout=0\n\
         autologin-session=cinnamon\n\
@@ -747,7 +848,14 @@ polkit.addRule(function(action, subject) {
     atomic_write_bytes(
         Path::new("/etc/lightdm/lightdm.conf.d/60-caramos-live-autologin.conf"),
         autologin.as_bytes(),
-    )
+    )?;
+
+    let main_lightdm = Path::new("/etc/lightdm/lightdm.conf");
+    if let Ok(raw_ldm) = fs::read_to_string(main_lightdm) {
+        let patched_ldm = patch_lightdm_conf_for_live(&raw_ldm);
+        let _ = atomic_write_bytes(main_lightdm, patched_ldm.as_bytes());
+    }
+    Ok(())
 }
 
 /// Đảm bảo mọi tài khoản người dùng thật (kể cả tài khoản tạo thêm sau khi cài đặt) đều có quyền `input,lotus`
@@ -873,6 +981,17 @@ pub fn run_post_install() -> Result<(), CaramUiError> {
         let _ = fs::remove_file(live_artifact);
     }
 
+    let main_lightdm = Path::new("/etc/lightdm/lightdm.conf");
+    if let Ok(raw_ldm) = fs::read_to_string(main_lightdm) {
+        let cleaned = clean_lightdm_conf_post_install(&raw_ldm);
+        if cleaned != raw_ldm {
+            let _ = atomic_write_bytes(main_lightdm, cleaned.as_bytes());
+        }
+    }
+    if !user_exists("user") {
+        let _ = fs::remove_file("/var/lib/AccountsService/users/user");
+    }
+
     let locale_path = Path::new("/etc/default/locale");
     if let Ok(raw_loc) = fs::read_to_string(locale_path) {
         let normalized = normalize_locale_file_content(&raw_loc);
@@ -951,5 +1070,15 @@ mod tests {
         fs::write(skel.join("Desktop/install-caramos.desktop"), b"live").unwrap();
         copy_skel_missing(&skel, &home);
         assert!(home.join("Desktop/install-caramos.desktop").is_file());
+
+        let ldm = "[LightDM]\n\n[Seat:*]\n#autologin-user=\ngreeter-hide-users=true\n";
+        let live_ldm = patch_lightdm_conf_for_live(ldm);
+        assert!(live_ldm.contains("autologin-user=user\n"));
+        assert!(live_ldm.contains("autologin-session=cinnamon\n"));
+        assert!(live_ldm.contains("greeter-hide-users=false\n"));
+        assert!(!live_ldm.contains("greeter-hide-users=true"));
+
+        let post_ldm = clean_lightdm_conf_post_install(&live_ldm);
+        assert!(!post_ldm.contains("autologin-user=user"));
     }
 }
