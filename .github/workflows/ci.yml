@@ -218,6 +218,7 @@ jobs:
           # Đóng gói OTA bundle kèm toàn bộ 6 binary Rust, hình nền 2K, applet, giao diện & cấu hình an toàn
           cp -a work/branding/. work/ota-stage/
           for sub in \
+            usr/share/caramos \
             usr/share/backgrounds/caramos \
             usr/share/cinnamon-background-properties \
             usr/share/gnome-background-properties \

@@ -40,8 +40,31 @@ fn user_state_dir() -> PathBuf {
         .unwrap_or_else(|| user_home().join(".local/state"))
 }
 
+const SYS_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+
+fn resolve_sys_bin(bin: &str) -> PathBuf {
+    if bin.contains('/') {
+        return PathBuf::from(bin);
+    }
+    for dir in [
+        "/usr/local/sbin",
+        "/usr/local/bin",
+        "/usr/sbin",
+        "/usr/bin",
+        "/sbin",
+        "/bin",
+    ] {
+        let candidate = Path::new(dir).join(bin);
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    PathBuf::from(bin)
+}
+
 fn cmd_stdout(bin: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new(bin)
+    let out = Command::new(resolve_sys_bin(bin))
+        .env("PATH", SYS_PATH)
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -55,7 +78,8 @@ fn cmd_stdout(bin: &str, args: &[&str]) -> Option<String> {
 }
 
 fn run_quiet(bin: &str, args: &[&str]) -> bool {
-    Command::new(bin)
+    Command::new(resolve_sys_bin(bin))
+        .env("PATH", SYS_PATH)
         .args(args)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -65,7 +89,8 @@ fn run_quiet(bin: &str, args: &[&str]) -> bool {
 }
 
 fn spawn_detached(bin: &str, args: &[&str]) {
-    let _ = Command::new(bin)
+    let _ = Command::new(resolve_sys_bin(bin))
+        .env("PATH", SYS_PATH)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -562,31 +587,107 @@ pub fn run_control_command(action: ControlAction) -> Result<(), CaramUiError> {
     }
 }
 
-/// Thiết lập người dùng `user` (mật khẩu `live`), nhóm thiết bị và tự đăng nhập Cinnamon trên Live USB.
+fn passwd_has_user(passwd_content: &str, username: &str) -> bool {
+    passwd_content
+        .lines()
+        .any(|line| line.split(':').next() == Some(username))
+}
+
+fn user_exists(username: &str) -> bool {
+    if let Ok(raw) = fs::read_to_string("/etc/passwd") {
+        if passwd_has_user(&raw, username) {
+            return true;
+        }
+    }
+    run_quiet("id", &["-u", username])
+}
+
+fn group_exists(group: &str) -> bool {
+    if let Ok(raw) = fs::read_to_string("/etc/group") {
+        if raw
+            .lines()
+            .any(|line| line.split(':').next() == Some(group))
+        {
+            return true;
+        }
+    }
+    run_quiet("getent", &["group", group])
+}
+
+fn copy_skel_missing(src: &Path, dst: &Path) {
+    let Ok(rd) = fs::read_dir(src) else {
+        return;
+    };
+    let _ = fs::create_dir_all(dst);
+    for entry in rd.flatten() {
+        let src_path = entry.path();
+        let dst_path = dst.join(entry.file_name());
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_dir() {
+            copy_skel_missing(&src_path, &dst_path);
+        } else if ft.is_file() && !dst_path.exists() {
+            if let Ok(meta) = fs::metadata(&src_path) {
+                if fs::copy(&src_path, &dst_path).is_ok() {
+                    let _ = fs::set_permissions(&dst_path, meta.permissions());
+                }
+            }
+        }
+    }
+}
+
+/// Thiết lập người dùng `user` (mật khẩu `live`), nhóm thiết bị, Polkit Live và tự đăng nhập Cinnamon trên Live USB.
 pub fn run_live_setup() -> Result<(), CaramUiError> {
     let _ = run_quiet("modprobe", &["uinput"]);
     let _ = run_quiet("modprobe", &["i2c-dev"]);
-    let _ = run_quiet("groupadd", &["-f", "lotus"]);
-    let _ = run_quiet("groupadd", &["-f", "autologin"]);
-    let _ = run_quiet("groupadd", &["-f", "i2c"]);
+    for grp in ["lotus", "i2c", "autologin", "nopasswdlogin"] {
+        let _ = run_quiet("groupadd", &["-r", "-f", grp]);
+    }
 
-    if !run_quiet("id", &["-u", "user"]) {
-        let _ = run_quiet(
+    if !user_exists("user") {
+        let created = run_quiet(
+            "useradd",
+            &[
+                "-m",
+                "-u",
+                "1000",
+                "-s",
+                "/bin/bash",
+                "-c",
+                "CaramOS Live",
+                "user",
+            ],
+        ) || run_quiet(
             "useradd",
             &["-m", "-s", "/bin/bash", "-c", "CaramOS Live", "user"],
         );
-        if let Ok(mut child) = Command::new("chpasswd")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        {
-            if let Some(ref mut stdin) = child.stdin {
-                let _ = stdin.write_all(b"user:live\n");
-            }
-            let _ = child.wait();
+        if !created && !user_exists("user") {
+            let _ = fs::remove_file("/etc/lightdm/lightdm.conf.d/60-caramos-live-autologin.conf");
+            return Err(CaramUiError::SystemCommand(
+                "Không thể tạo tài khoản Live 'user'".to_string(),
+            ));
         }
     }
+
+    // Luôn đặt mật khẩu `live` và mở khóa shadow để PAM lightdm-autologin / screensaver không bao giờ báo sai mật khẩu
+    if let Ok(mut child) = Command::new(resolve_sys_bin("chpasswd"))
+        .env("PATH", SYS_PATH)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        if let Some(ref mut stdin) = child.stdin {
+            let _ = stdin.write_all(b"user:live\n");
+        }
+        let _ = child.wait();
+    }
+    let _ = run_quiet("passwd", &["-u", "user"]);
+
+    let live_home = Path::new("/home/user");
+    copy_skel_missing(Path::new("/etc/skel"), live_home);
+    let _ = run_quiet("chown", &["-R", "user:user", "/home/user"]);
 
     for grp in [
         "sudo",
@@ -600,10 +701,12 @@ pub fn run_live_setup() -> Result<(), CaramUiError> {
         "input",
         "lotus",
         "i2c",
+        "lp",
         "lpadmin",
         "autologin",
+        "nopasswdlogin",
     ] {
-        if run_quiet("getent", &["group", grp]) {
+        if group_exists(grp) {
             let _ = run_quiet("usermod", &["-aG", grp, "user"]);
         }
     }
@@ -614,8 +717,33 @@ pub fn run_live_setup() -> Result<(), CaramUiError> {
         0o440,
     )?;
 
-    let autologin =
-        "[Seat:*]\nautologin-user=user\nautologin-user-timeout=0\nautologin-session=cinnamon\n";
+    let live_polkit = r##"// CaramOS Live USB: mở trình cài đặt Calamares & công cụ phần cứng không hỏi mật khẩu
+polkit.addRule(function(action, subject) {
+    if (subject.user == "user" || subject.isInGroup("sudo")) {
+        return polkit.Result.YES;
+    }
+});
+"##;
+    let _ = atomic_write_bytes_with_mode(
+        Path::new("/etc/polkit-1/rules.d/49-caramos-live.rules"),
+        live_polkit.as_bytes(),
+        0o644,
+    );
+
+    if !user_exists("user") {
+        let _ = fs::remove_file("/etc/lightdm/lightdm.conf.d/60-caramos-live-autologin.conf");
+        return Err(CaramUiError::SystemCommand(
+            "Không tìm thấy tài khoản Live 'user' trong /etc/passwd".to_string(),
+        ));
+    }
+
+    let autologin = "[Seat:*]\n\
+        autologin-user=user\n\
+        autologin-user-timeout=0\n\
+        autologin-session=cinnamon\n\
+        user-session=cinnamon\n\
+        greeter-session=slick-greeter\n\
+        greeter-hide-users=false\n";
     atomic_write_bytes(
         Path::new("/etc/lightdm/lightdm.conf.d/60-caramos-live-autologin.conf"),
         autologin.as_bytes(),
@@ -731,9 +859,19 @@ pub fn run_post_install() -> Result<(), CaramUiError> {
         "systemctl",
         &["disable", "fcitx5-lotus-server@user.service"],
     );
-    let _ = fs::remove_file("/etc/lightdm/lightdm.conf.d/60-caramos-live-autologin.conf");
-    let _ = fs::remove_file("/etc/sudoers.d/caramos-live");
-    let _ = fs::remove_file("/usr/lib/live/config/0035-caramos-live-user");
+    let _ = run_quiet("systemctl", &["disable", "caramos-live-setup.service"]);
+    for live_artifact in [
+        "/etc/lightdm/lightdm.conf.d/60-caramos-live-autologin.conf",
+        "/etc/sudoers.d/caramos-live",
+        "/etc/polkit-1/rules.d/49-caramos-live.rules",
+        "/usr/lib/live/config/0035-caramos-live-user",
+        "/usr/lib/systemd/system/caramos-live-setup.service",
+        "/etc/systemd/system/multi-user.target.wants/caramos-live-setup.service",
+        "/etc/systemd/system/graphical.target.wants/caramos-live-setup.service",
+        "/etc/systemd/system/lightdm.service.d/10-caramos-live-order.conf",
+    ] {
+        let _ = fs::remove_file(live_artifact);
+    }
 
     let locale_path = Path::new("/etc/default/locale");
     if let Ok(raw_loc) = fs::read_to_string(locale_path) {
@@ -797,5 +935,21 @@ mod tests {
 
         let vi = "LANG=vi_VN.UTF-8\nLANGUAGE=vi_VN:vi\n";
         assert_eq!(normalize_locale_file_content(vi), vi);
+    }
+
+    #[test]
+    fn checks_passwd_user_and_copies_missing_skel_entries() {
+        let sample =
+            "root:x:0:0:root:/root:/bin/bash\nuser:x:1000:1000:Live:/home/user:/bin/bash\n";
+        assert!(passwd_has_user(sample, "user"));
+        assert!(!passwd_has_user(sample, "user2"));
+
+        let tmp = tempfile::tempdir().unwrap();
+        let skel = tmp.path().join("skel");
+        let home = tmp.path().join("home");
+        fs::create_dir_all(skel.join("Desktop")).unwrap();
+        fs::write(skel.join("Desktop/install-caramos.desktop"), b"live").unwrap();
+        copy_skel_missing(&skel, &home);
+        assert!(home.join("Desktop/install-caramos.desktop").is_file());
     }
 }

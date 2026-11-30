@@ -41,6 +41,8 @@ pub enum CaramUiError {
     Image { context: String, detail: String },
     #[error("Tham số không hợp lệ: {0}")]
     InvalidArgs(String),
+    #[error("Lệnh hệ thống thất bại: {0}")]
+    SystemCommand(String),
 }
 
 #[derive(Debug, Parser)]
@@ -895,7 +897,7 @@ Type=Application
 Name=CaramOS Session Setup
 Comment=Đồng bộ giao diện, biểu tượng Màn hình nền và thư mục Mẫu của CaramOS
 Exec=/usr/local/bin/caramos-ui apply-theme
-X-GNOME-Autostart-Phase=Desktop
+X-GNOME-Autostart-enabled=true
 NoDisplay=true
 OnlyShowIn=X-Cinnamon;
 "##,

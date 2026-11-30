@@ -142,11 +142,22 @@ fn sync_xdg_office_templates(home: &Path) {
     let is_vi = env::var("LANG")
         .map(|l| l.starts_with("vi"))
         .unwrap_or(true);
-    let src_dir = if is_vi && Path::new("/usr/share/caramos/templates/vi").is_dir() {
-        Path::new("/usr/share/caramos/templates/vi")
-    } else if Path::new("/usr/share/caramos/templates/en").is_dir() {
-        Path::new("/usr/share/caramos/templates/en")
+    let candidates: &[&str] = if is_vi {
+        &[
+            "/usr/share/caramos/templates/vi",
+            "/usr/share/caramos/caramos-ota/templates/vi",
+            "/usr/share/caramos/templates/en",
+            "/usr/share/caramos/caramos-ota/templates/en",
+        ]
     } else {
+        &[
+            "/usr/share/caramos/templates/en",
+            "/usr/share/caramos/caramos-ota/templates/en",
+            "/usr/share/caramos/templates/vi",
+            "/usr/share/caramos/caramos-ota/templates/vi",
+        ]
+    };
+    let Some(src_dir) = candidates.iter().map(Path::new).find(|p| p.is_dir()) else {
         return;
     };
 
@@ -259,6 +270,7 @@ pub fn run_apply_theme(force: bool) -> Result<(), CaramUiError> {
         .status();
 
     if Path::new("/usr/bin/flatpak").is_file() {
+        // Chạy nền (`.spawn()`) để không bao giờ treo phiên đăng nhập Cinnamon khi chưa có mạng Internet
         let _ = Command::new("flatpak")
             .args([
                 "remote-add",
@@ -267,9 +279,10 @@ pub fn run_apply_theme(force: bool) -> Result<(), CaramUiError> {
                 "flathub",
                 "https://dl.flathub.org/repo/flathub.flatpakrepo",
             ])
+            .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status();
+            .spawn();
     }
 
     atomic_write_bytes(&marker, b"1\n")

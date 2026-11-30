@@ -1,9 +1,8 @@
 [Desktop Entry]
 Type=Application
-Name=CaramOS Theme Applier
-Comment=Áp dụng giao diện CaramOS chuẩn ở lần đăng nhập đầu tiên
+Name=CaramOS Session Setup
+Comment=Đồng bộ giao diện, biểu tượng Màn hình nền và thư mục Mẫu của CaramOS
 Exec=/usr/local/bin/caramos-ui apply-theme
-AutostartCondition=unless-exists .config/caramos-theme-applied
-X-GNOME-Autostart-Phase=Desktop
+X-GNOME-Autostart-enabled=true
 NoDisplay=true
 OnlyShowIn=X-Cinnamon;

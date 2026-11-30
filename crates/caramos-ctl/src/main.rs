@@ -520,6 +520,11 @@ struct IsoBuildPipeline {
 
 fn run_cmd_checked(bin: &str, args: &[&str], label: &str) -> Result<(), CaramCtlError> {
     let out = Command::new(bin)
+        .env(
+            "PATH",
+            "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        )
+        .env("DEBIAN_FRONTEND", "noninteractive")
         .args(args)
         .output()
         .map_err(|e| CaramCtlError::Io {
@@ -1372,23 +1377,28 @@ impl IsoBuildPipeline {
                 &["-f", "-t", "/usr/share/icons/hicolor"],
                 "gtk-update-icon-cache",
             );
-            let _ = run_chroot_if_present(
-                &self.rootfs_dir,
-                "/usr/bin/systemctl",
-                &[
-                    "enable",
-                    "lightdm",
-                    "NetworkManager",
-                    "earlyoom",
-                    "power-profiles-daemon",
-                    "cups",
-                    "avahi-daemon",
-                    "bluetooth",
-                    "caramos-lotus-users.service",
-                    "caramos-apt-refresh.timer",
-                ],
-                "systemctl enable",
-            );
+            for unit in [
+                "live-config.service",
+                "caramos-live-setup.service",
+                "NetworkManager.service",
+                "systemd-timesyncd.service",
+                "earlyoom.service",
+                "upower.service",
+                "power-profiles-daemon.service",
+                "cups.service",
+                "avahi-daemon.service",
+                "bluetooth.service",
+                "spice-vdagentd.service",
+                "caramos-lotus-users.service",
+                "caramos-apt-refresh.timer",
+            ] {
+                let _ = run_chroot_if_present(
+                    &self.rootfs_dir,
+                    "/usr/bin/systemctl",
+                    &["enable", unit],
+                    "systemctl enable",
+                );
+            }
             let _ = run_chroot_if_present(
                 &self.rootfs_dir,
                 "/usr/bin/apt-get",
@@ -1492,15 +1502,24 @@ impl IsoBuildPipeline {
         let live_conf = r##"LIVE_HOSTNAME="caramos"
 LIVE_USERNAME="user"
 LIVE_USER_FULLNAME="CaramOS Live"
-LIVE_USER_DEFAULT_GROUPS="audio cdrom dip floppy video plugdev netdev powerdev scanner bluetooth input i2c lpadmin sudo"
+LIVE_USER_DEFAULT_GROUPS="audio cdrom dip floppy video plugdev netdev bluetooth input lp sudo"
 "##;
         atomic_write_file(
             &etc.join("live/config.conf.d/10-caramos.conf"),
             live_conf.as_bytes(),
         )?;
 
-        // Hook 2 dòng gọi thẳng backend Rust `caramos-ui live-setup` để thiết lập phiên Live an toàn
-        let live_user_hook = b"#!/bin/sh\nexec /usr/local/bin/caramos-ui live-setup\n";
+        // LƯU Ý QUAN TRỌNG: `/bin/live-config` dùng dấu chấm (`. ${_SCRIPT}`) để source từng script!
+        // Tuyệt đối KHÔNG dùng `exec` hay `exit` ở đây vì sẽ kết thúc sớm tiến trình `/bin/live-config`.
+        let live_user_hook = br##"#!/bin/sh
+Caramos_Live_User ()
+{
+    PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    export PATH
+    /usr/local/bin/caramos-ui live-setup || true
+}
+Caramos_Live_User
+"##;
         atomic_write_file_mode(
             &self
                 .rootfs_dir
@@ -1508,6 +1527,68 @@ LIVE_USER_DEFAULT_GROUPS="audio cdrom dip floppy video plugdev netdev powerdev s
             live_user_hook,
             0o755,
         )?;
+
+        // Dịch vụ systemd chặn trước LightDM đảm bảo tài khoản `user` & autologin luôn sẵn sàng trước khi mở màn hình đăng nhập
+        let live_setup_unit = r##"[Unit]
+Description=CaramOS Live User & Autologin Setup
+ConditionKernelCommandLine=boot=live
+DefaultDependencies=no
+After=local-fs.target systemd-remount-fs.service systemd-sysusers.service live-config.service
+Before=systemd-user-sessions.service display-manager.service lightdm.service
+Wants=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/usr/local/bin/caramos-ui live-setup
+
+[Install]
+WantedBy=multi-user.target graphical.target
+"##;
+        atomic_write_file(
+            &self
+                .rootfs_dir
+                .join("usr/lib/systemd/system/caramos-live-setup.service"),
+            live_setup_unit.as_bytes(),
+        )?;
+
+        let lightdm_order = r##"[Unit]
+After=live-config.service caramos-live-setup.service systemd-user-sessions.service plymouth-quit.service
+"##;
+        atomic_write_file(
+            &etc.join("systemd/system/lightdm.service.d/10-caramos-live-order.conf"),
+            lightdm_order.as_bytes(),
+        )?;
+
+        // Đăng ký Display Manager chuẩn Debian (`/etc/X11/default-display-manager` + `display-manager.service`)
+        atomic_write_file(
+            &etc.join("X11/default-display-manager"),
+            b"/usr/sbin/lightdm\n",
+        )?;
+        #[cfg(unix)]
+        {
+            let dm_link = etc.join("systemd/system/display-manager.service");
+            let _ = fs::remove_file(&dm_link);
+            if let Some(p) = dm_link.parent() {
+                let _ = fs::create_dir_all(p);
+            }
+            let _ = symlink("/lib/systemd/system/lightdm.service", &dm_link);
+
+            for target_wants in [
+                "systemd/system/multi-user.target.wants",
+                "systemd/system/graphical.target.wants",
+            ] {
+                let wants_dir = etc.join(target_wants);
+                let _ = fs::create_dir_all(&wants_dir);
+                let link_path = wants_dir.join("caramos-live-setup.service");
+                let _ = fs::remove_file(&link_path);
+                let _ = symlink(
+                    "/usr/lib/systemd/system/caramos-live-setup.service",
+                    &link_path,
+                );
+            }
+        }
 
         atomic_write_file(
             &etc.join("locale.gen"),
@@ -1883,9 +1964,23 @@ mod tests {
                 .trim(),
             "testing"
         );
+        let live_hook =
+            fs::read_to_string(work.join("rootfs/usr/lib/live/config/0035-caramos-live-user"))
+                .unwrap();
+        assert!(!live_hook.contains("\nexec "));
+        assert!(live_hook.contains("/usr/local/bin/caramos-ui live-setup"));
         assert!(work
-            .join("rootfs/usr/lib/live/config/0035-caramos-live-user")
+            .join("rootfs/usr/lib/systemd/system/caramos-live-setup.service")
             .is_file());
+        assert!(work
+            .join("rootfs/etc/systemd/system/lightdm.service.d/10-caramos-live-order.conf")
+            .is_file());
+        assert_eq!(
+            fs::read_to_string(work.join("rootfs/etc/X11/default-display-manager"))
+                .unwrap()
+                .trim(),
+            "/usr/sbin/lightdm"
+        );
         assert!(work
             .join("rootfs/etc/skel/.config/fcitx5/conf/lotus.conf")
             .is_file());
