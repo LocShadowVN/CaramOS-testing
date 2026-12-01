@@ -945,6 +945,159 @@ pub fn normalize_locale_file_content(raw: &str) -> String {
     out
 }
 
+/// Trích xuất mọi giá trị locale (`LANG=`, `LC_*=`) từ `/etc/default/locale` hoặc `/etc/locale.conf`.
+pub(crate) fn extract_locale_tokens(raw: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some((key, val)) = trimmed.split_once('=') {
+            let k = key.trim();
+            if k == "LANG" || (k.starts_with("LC_") && k != "LC_ALL") {
+                let clean = val.trim().trim_matches(['"', '\'']).trim();
+                if !clean.is_empty()
+                    && clean != "C"
+                    && clean != "POSIX"
+                    && is_valid_locale_token(clean)
+                    && !out.iter().any(|existing| existing == clean)
+                {
+                    out.push(clean.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Giữ nguyên toàn bộ danh sách locale được chú thích trong `/etc/locale.gen` của Debian
+/// đồng thời mở chú thích (hoặc bổ sung) mọi locale UTF-8 cần thiết để `gnome-terminal-server` không thoát mã 8/9.
+pub(crate) fn ensure_locale_gen_for_tokens(existing: &str, extra_tokens: &[String]) -> String {
+    let mut required: Vec<(String, String)> = vec![
+        ("vi_VN".to_string(), "UTF-8".to_string()),
+        ("vi_VN.UTF-8".to_string(), "UTF-8".to_string()),
+        ("en_US.UTF-8".to_string(), "UTF-8".to_string()),
+        ("C.UTF-8".to_string(), "UTF-8".to_string()),
+    ];
+    for tok in extra_tokens {
+        let trimmed = tok.trim();
+        if trimmed.is_empty() || trimmed == "C" || trimmed == "POSIX" {
+            continue;
+        }
+        if !required.iter().any(|(l, _)| l == trimmed) {
+            required.push((trimmed.to_string(), "UTF-8".to_string()));
+        }
+    }
+
+    let mut satisfied: Vec<bool> = vec![false; required.len()];
+    let mut out = String::with_capacity(existing.len().saturating_add(128));
+    for line in existing.lines() {
+        let trimmed = line.trim();
+        let (is_commented, body) = if let Some(rest) = trimmed.strip_prefix('#') {
+            (true, rest.trim())
+        } else {
+            (false, trimmed)
+        };
+        let mut parts = body.split_whitespace();
+        let matched_idx = match (parts.next(), parts.next()) {
+            (Some(loc), Some(charset)) if parts.next().is_none() => required
+                .iter()
+                .position(|(rl, rc)| rl == loc && rc.eq_ignore_ascii_case(charset)),
+            _ => None,
+        };
+        if let Some(idx) = matched_idx {
+            if let Some(flag) = satisfied.get_mut(idx) {
+                *flag = true;
+            }
+            if is_commented {
+                out.push_str(body);
+                out.push('\n');
+                continue;
+            }
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+
+    for (idx, (loc, charset)) in required.iter().enumerate() {
+        if !satisfied.get(idx).copied().unwrap_or(false) {
+            out.push_str(loc);
+            out.push(' ');
+            out.push_str(charset);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Bảo đảm `/etc/apt/sources.list` sau khi cài Calamares giữ đủ `main contrib non-free non-free-firmware`
+/// và vô hiệu hóa dòng `deb cdrom:` (tránh `sources-final` của `calamares-settings-debian` cắt mất `contrib`/`non-free`).
+pub(crate) fn ensure_debian_sources_list_content(raw: &str) -> String {
+    const REQ: &[&str] = &["main", "contrib", "non-free", "non-free-firmware"];
+    let mut out = String::with_capacity(raw.len().saturating_add(128));
+    let mut has_active_deb = false;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("deb cdrom:") || trimmed.starts_with("deb-src cdrom:") {
+            out.push_str("# ");
+            out.push_str(trimmed);
+            out.push('\n');
+            continue;
+        }
+        if !trimmed.starts_with("deb ") && !trimmed.starts_with("deb-src ") {
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
+        if trimmed.starts_with("deb ") {
+            has_active_deb = true;
+        }
+        let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+        let mut uri_idx = 1usize;
+        if let Some(tok) = tokens.get(uri_idx) {
+            if tok.starts_with('[') {
+                while let Some(t) = tokens.get(uri_idx) {
+                    uri_idx = uri_idx.saturating_add(1);
+                    if t.ends_with(']') {
+                        break;
+                    }
+                }
+            }
+        }
+        let uri = tokens.get(uri_idx).copied().unwrap_or("");
+        let suite = tokens.get(uri_idx.saturating_add(1)).copied().unwrap_or("");
+        let comp_start = uri_idx.saturating_add(2);
+        let is_debian = uri.contains("debian.org")
+            || suite == "trixie"
+            || suite == "trixie-updates"
+            || suite == "trixie-security"
+            || suite == "trixie-backports";
+        if !is_debian || comp_start >= tokens.len() {
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
+        let existing: Vec<&str> = tokens.iter().skip(comp_start).copied().collect();
+        let mut merged = tokens.clone();
+        for &c in REQ {
+            if !existing.contains(&c) {
+                merged.push(c);
+            }
+        }
+        out.push_str(&merged.join(" "));
+        out.push('\n');
+    }
+    if !has_active_deb {
+        out.push_str(
+            "deb http://deb.debian.org/debian trixie main contrib non-free non-free-firmware\n\
+deb http://deb.debian.org/debian trixie-updates main contrib non-free non-free-firmware\n\
+deb http://security.debian.org/debian-security trixie-security main contrib non-free non-free-firmware\n",
+        );
+    }
+    out
+}
+
 pub fn run_post_install() -> Result<(), CaramUiError> {
     let _ = run_quiet("systemd-sysusers", &[]);
     run_ensure_lotus_users()?;
@@ -993,12 +1146,46 @@ pub fn run_post_install() -> Result<(), CaramUiError> {
         let _ = fs::remove_file("/var/lib/AccountsService/users/user");
     }
 
-    let locale_path = Path::new("/etc/default/locale");
-    if let Ok(raw_loc) = fs::read_to_string(locale_path) {
-        let normalized = normalize_locale_file_content(&raw_loc);
-        if normalized != raw_loc {
-            let _ = atomic_write_bytes(locale_path, normalized.as_bytes());
+    let mut all_locale_tokens: Vec<String> = Vec::new();
+    for loc_file in ["/etc/default/locale", "/etc/locale.conf"] {
+        let p = Path::new(loc_file);
+        if let Ok(raw_loc) = fs::read_to_string(p) {
+            let normalized = normalize_locale_file_content(&raw_loc);
+            if normalized != raw_loc {
+                let _ = atomic_write_bytes(p, normalized.as_bytes());
+            }
+            for tok in extract_locale_tokens(&normalized) {
+                if !all_locale_tokens.iter().any(|t| t == &tok) {
+                    all_locale_tokens.push(tok);
+                }
+            }
         }
+    }
+
+    // Biên dịch đủ toàn bộ locale xuất hiện trong /etc/default/locale & /etc/locale.conf + vi_VN/vi_VN.UTF-8/en_US.UTF-8
+    // để ngăn gnome-terminal-server thoát ngầm với mã 8/9 ("Locale not supported" / "Non UTF-8 locale").
+    let locale_gen_path = Path::new("/etc/locale.gen");
+    let existing_lg = fs::read_to_string(locale_gen_path).unwrap_or_default();
+    let updated_lg = ensure_locale_gen_for_tokens(&existing_lg, &all_locale_tokens);
+    if updated_lg != existing_lg {
+        let _ = atomic_write_bytes(locale_gen_path, updated_lg.as_bytes());
+    }
+    if Path::new("/usr/sbin/locale-gen").is_file() {
+        let _ = run_quiet("/usr/sbin/locale-gen", &[]);
+    }
+
+    // Đảm bảo kho nguồn Debian sau khi Calamares chạy `sources-final` vẫn bật `contrib non-free non-free-firmware`
+    let sources_list = Path::new("/etc/apt/sources.list");
+    if let Ok(raw_src) = fs::read_to_string(sources_list) {
+        let patched_src = ensure_debian_sources_list_content(&raw_src);
+        if patched_src != raw_src {
+            let _ = atomic_write_bytes(sources_list, patched_src.as_bytes());
+        }
+    } else if !Path::new("/etc/apt/sources.list.d/debian.sources").is_file() {
+        let _ = atomic_write_bytes(
+            sources_list,
+            ensure_debian_sources_list_content("").as_bytes(),
+        );
     }
 
     if Path::new("/usr/bin/flatpak").is_file() {
@@ -1398,6 +1585,24 @@ mod tests {
 
         let vi = "LANG=vi_VN.UTF-8\nLANGUAGE=vi_VN:vi\n";
         assert_eq!(normalize_locale_file_content(vi), vi);
+
+        let tokens = extract_locale_tokens("LANG=\"en_GB.UTF-8\"\nLC_TIME=vi_VN\n");
+        assert_eq!(tokens, vec!["en_GB.UTF-8", "vi_VN"]);
+
+        let sample_lg = "# C.UTF-8 UTF-8\n# en_GB.UTF-8 UTF-8\n# en_US.UTF-8 UTF-8\n# fr_FR.UTF-8 UTF-8\n# vi_VN UTF-8\n";
+        let updated_lg = ensure_locale_gen_for_tokens(sample_lg, &tokens);
+        assert!(updated_lg.contains("\nvi_VN UTF-8\n"));
+        assert!(updated_lg.contains("\nvi_VN.UTF-8 UTF-8\n"));
+        assert!(updated_lg.contains("\nen_GB.UTF-8 UTF-8\n"));
+        assert!(updated_lg.contains("# fr_FR.UTF-8 UTF-8\n"));
+
+        let patched_src = ensure_debian_sources_list_content(
+            "deb cdrom:[Debian 13]/ trixie main\ndeb http://deb.debian.org/debian trixie main non-free-firmware\n",
+        );
+        assert!(patched_src.contains("# deb cdrom:[Debian 13]/ trixie main"));
+        assert!(patched_src.contains(
+            "deb http://deb.debian.org/debian trixie main non-free-firmware contrib non-free"
+        ));
     }
 
     #[test]

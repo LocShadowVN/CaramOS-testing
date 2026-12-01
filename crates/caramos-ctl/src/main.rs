@@ -1470,6 +1470,38 @@ script:
     Ok(())
 }
 
+fn enable_locales_in_locale_gen(existing: &str, required: &[&str]) -> String {
+    let mut satisfied: Vec<bool> = vec![false; required.len()];
+    let mut out = String::with_capacity(existing.len().saturating_add(128));
+    for line in existing.lines() {
+        let trimmed = line.trim();
+        let (is_commented, body) = if let Some(rest) = trimmed.strip_prefix('#') {
+            (true, rest.trim())
+        } else {
+            (false, trimmed)
+        };
+        if let Some(idx) = required.iter().position(|&req| req == body) {
+            if let Some(flag) = satisfied.get_mut(idx) {
+                *flag = true;
+            }
+            if is_commented {
+                out.push_str(body);
+                out.push('\n');
+                continue;
+            }
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    for (idx, &req) in required.iter().enumerate() {
+        if !satisfied.get(idx).copied().unwrap_or(false) {
+            out.push_str(req);
+            out.push('\n');
+        }
+    }
+    out
+}
+
 fn pick_existing_theme(base: &Path, candidates: &[&str], marker: &str) -> String {
     for &name in candidates {
         if base.join(name).join(marker).exists() {
@@ -1949,10 +1981,20 @@ After=live-config.service caramos-live-setup.service systemd-user-sessions.servi
             }
         }
 
-        atomic_write_file(
-            &etc.join("locale.gen"),
-            b"vi_VN.UTF-8 UTF-8\nen_US.UTF-8 UTF-8\n",
-        )?;
+        // Giữ nguyên toàn bộ các dòng `# <locale>` của gói `locales` Debian để Calamares có thể mở bất kỳ ngôn ngữ nào,
+        // đồng thời bật sẵn cả `vi_VN UTF-8` (tên chuẩn trong `/usr/share/i18n/SUPPORTED`), `vi_VN.UTF-8`, `en_US.UTF-8` và `C.UTF-8`.
+        let locale_gen_path = etc.join("locale.gen");
+        let existing_lg = fs::read_to_string(&locale_gen_path).unwrap_or_default();
+        let updated_lg = enable_locales_in_locale_gen(
+            &existing_lg,
+            &[
+                "vi_VN UTF-8",
+                "vi_VN.UTF-8 UTF-8",
+                "en_US.UTF-8 UTF-8",
+                "C.UTF-8 UTF-8",
+            ],
+        );
+        atomic_write_file(&locale_gen_path, updated_lg.as_bytes())?;
         atomic_write_file(
             &etc.join("default/locale"),
             b"LANG=vi_VN.UTF-8\nLANGUAGE=vi_VN:vi\n",
@@ -2352,6 +2394,30 @@ mod tests {
             fs::read_to_string(work.join("rootfs/usr/share/applications/install-caramos.desktop"))
                 .unwrap();
         assert!(install_entry.contains("Exec=/usr/local/bin/caramos-ui launch-installer"));
+        let lg = fs::read_to_string(work.join("rootfs/etc/locale.gen")).unwrap();
+        assert!(lg.contains("vi_VN UTF-8"));
+        assert!(lg.contains("vi_VN.UTF-8 UTF-8"));
+        assert!(lg.contains("en_US.UTF-8 UTF-8"));
+        assert!(lg.contains("C.UTF-8 UTF-8"));
+    }
+
+    #[test]
+    fn locale_gen_helper_preserves_other_debian_locales() {
+        let orig = "# C.UTF-8 UTF-8\n# en_GB.UTF-8 UTF-8\n# en_US.UTF-8 UTF-8\n# vi_VN UTF-8\n";
+        let updated = enable_locales_in_locale_gen(
+            orig,
+            &[
+                "vi_VN UTF-8",
+                "vi_VN.UTF-8 UTF-8",
+                "en_US.UTF-8 UTF-8",
+                "C.UTF-8 UTF-8",
+            ],
+        );
+        assert!(updated.contains("# en_GB.UTF-8 UTF-8\n"));
+        assert!(updated.contains("vi_VN UTF-8\n"));
+        assert!(updated.contains("vi_VN.UTF-8 UTF-8\n"));
+        assert!(updated.contains("en_US.UTF-8 UTF-8\n"));
+        assert!(updated.contains("C.UTF-8 UTF-8\n"));
     }
 
     #[test]

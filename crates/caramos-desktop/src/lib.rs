@@ -1922,19 +1922,121 @@ fn preseed_mscorefonts_eula() {
     }
 }
 
-pub fn run_privileged_apt_install(targets: &[String]) -> Result<(), CaramDesktopError> {
-    if targets.is_empty() {
-        return Ok(());
+const DEBIAN_DEFAULT_SOURCES: &str = "\
+deb http://deb.debian.org/debian trixie main contrib non-free non-free-firmware
+deb http://deb.debian.org/debian trixie-updates main contrib non-free non-free-firmware
+deb http://security.debian.org/debian-security trixie-security main contrib non-free non-free-firmware
+";
+
+const REQUIRED_DEBIAN_COMPONENTS: &[&str] = &["main", "contrib", "non-free", "non-free-firmware"];
+
+/// Đảm bảo các dòng kho Debian trong `/etc/apt/sources.list` có đủ `main contrib non-free non-free-firmware`
+/// và vô hiệu hóa dòng `deb cdrom:` (ngăn lỗi thiếu `ttf-mscorefonts-installer` / `nvidia-driver` sau khi cài Calamares).
+pub fn patch_debian_sources_list(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().saturating_add(128));
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("deb cdrom:") || trimmed.starts_with("deb-src cdrom:") {
+            out.push_str("# ");
+            out.push_str(trimmed);
+            out.push('\n');
+            continue;
+        }
+        if !trimmed.starts_with("deb ") && !trimmed.starts_with("deb-src ") {
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
+        let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+        // Bỏ qua khối tùy chọn `[...]` nếu có ngay sau `deb` / `deb-src`
+        let mut uri_idx = 1usize;
+        if let Some(tok) = tokens.get(uri_idx) {
+            if tok.starts_with('[') {
+                while let Some(t) = tokens.get(uri_idx) {
+                    uri_idx = uri_idx.saturating_add(1);
+                    if t.ends_with(']') {
+                        break;
+                    }
+                }
+            }
+        }
+        let uri = tokens.get(uri_idx).copied().unwrap_or("");
+        let suite = tokens.get(uri_idx.saturating_add(1)).copied().unwrap_or("");
+        let comp_start = uri_idx.saturating_add(2);
+        let is_debian = uri.contains("debian.org")
+            || suite == "trixie"
+            || suite == "trixie-updates"
+            || suite == "trixie-security"
+            || suite == "trixie-backports";
+        if !is_debian || comp_start >= tokens.len() {
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
+        let existing_comps: Vec<&str> = tokens.iter().skip(comp_start).copied().collect();
+        let mut merged: Vec<&str> = tokens.clone();
+        for &req in REQUIRED_DEBIAN_COMPONENTS {
+            if !existing_comps.contains(&req) {
+                merged.push(req);
+            }
+        }
+        out.push_str(&merged.join(" "));
+        out.push('\n');
     }
-    for t in targets {
-        validate_apt_target(t)?;
+    out
+}
+
+/// Đảm bảo tệp nguồn Deb822 (`/etc/apt/sources.list.d/debian.sources`) bật đủ `contrib non-free non-free-firmware`.
+pub fn patch_debian_deb822_sources(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().saturating_add(64));
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("Components:") {
+            let mut comps: Vec<&str> = rest.split_whitespace().collect();
+            for &req in REQUIRED_DEBIAN_COMPONENTS {
+                if !comps.contains(&req) {
+                    comps.push(req);
+                }
+            }
+            out.push_str("Components: ");
+            out.push_str(&comps.join(" "));
+            out.push('\n');
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+pub fn ensure_debian_contrib_nonfree_sources() {
+    let deb822 = Path::new("/etc/apt/sources.list.d/debian.sources");
+    let has_deb822 = deb822.is_file();
+    if has_deb822 {
+        if let Ok(raw) = fs::read_to_string(deb822) {
+            let patched = patch_debian_deb822_sources(&raw);
+            if patched != raw {
+                let _ = fs::write(deb822, patched.as_bytes());
+            }
+        }
     }
 
-    if targets.iter().any(|t| t == "ttf-mscorefonts-installer") {
-        preseed_mscorefonts_eula();
+    let list_path = Path::new("/etc/apt/sources.list");
+    if let Ok(raw) = fs::read_to_string(list_path) {
+        let patched = patch_debian_sources_list(&raw);
+        let has_active_deb = patched.lines().any(|l| l.trim_start().starts_with("deb "));
+        if !has_active_deb && !has_deb822 {
+            let _ = fs::write(list_path, DEBIAN_DEFAULT_SOURCES.as_bytes());
+        } else if patched != raw {
+            let _ = fs::write(list_path, patched.as_bytes());
+        }
+    } else if !has_deb822 {
+        let _ = fs::write(list_path, DEBIAN_DEFAULT_SOURCES.as_bytes());
     }
+}
 
-    let update_out = Command::new("apt-get")
+fn run_apt_get_update_once() {
+    if let Ok(update_out) = Command::new("apt-get")
         .env(
             "PATH",
             "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
@@ -1942,15 +2044,16 @@ pub fn run_privileged_apt_install(targets: &[String]) -> Result<(), CaramDesktop
         .env("DEBIAN_FRONTEND", "noninteractive")
         .args(["-o", "DPkg::Lock::Timeout=120", "update"])
         .output()
-        .map_err(|e| CaramDesktopError::SpawnFailed {
-            binary: "apt-get".to_string(),
-            source: e,
-        })?;
-    if !update_out.status.success() {
-        let hint = summarize_stderr(&update_out.stderr, "apt-get update gặp cảnh báo kho nguồn");
-        eprintln!("[WARN] apt-get update: {}", hint);
+    {
+        if !update_out.status.success() {
+            let hint =
+                summarize_stderr(&update_out.stderr, "apt-get update gặp cảnh báo kho nguồn");
+            eprintln!("[WARN] apt-get update: {}", hint);
+        }
     }
+}
 
+fn run_apt_get_install_targets(targets: &[String]) -> Result<(), CaramDesktopError> {
     let mut cmd = Command::new("apt-get");
     cmd.env(
         "PATH",
@@ -1985,6 +2088,124 @@ pub fn run_privileged_apt_install(targets: &[String]) -> Result<(), CaramDesktop
             detail: summarize_stderr(&output.stderr, "Cài đặt gói APT/.deb thất bại"),
         })
     }
+}
+
+pub fn run_privileged_apt_install(targets: &[String]) -> Result<(), CaramDesktopError> {
+    if targets.is_empty() {
+        return Ok(());
+    }
+    for t in targets {
+        validate_apt_target(t)?;
+    }
+
+    ensure_debian_contrib_nonfree_sources();
+    if targets.iter().any(|t| t == "ttf-mscorefonts-installer") {
+        preseed_mscorefonts_eula();
+    }
+
+    run_apt_get_update_once();
+    run_apt_get_install_targets(targets)
+}
+
+/// Cài đặt nhiều nhóm ứng dụng APT/`.deb` trong MỘT phiên `pkexec` duy nhất:
+/// thử cài gộp một lượt cho nhanh; nếu có gói lỗi, tự tách cài riêng từng ứng dụng để không kéo hỏng các ứng dụng khác.
+pub fn run_privileged_apt_batch(groups: &[Vec<String>]) -> Result<(), CaramDesktopError> {
+    if groups.is_empty() {
+        return Ok(());
+    }
+    let mut all_targets: Vec<String> = Vec::new();
+    for grp in groups {
+        if grp.is_empty() {
+            return Err(CaramDesktopError::InvalidTarget {
+                arg: String::new(),
+                reason: "Nhóm gói cài đặt rỗng",
+            });
+        }
+        for t in grp {
+            validate_apt_target(t)?;
+            all_targets.push(t.clone());
+        }
+    }
+
+    ensure_debian_contrib_nonfree_sources();
+    if all_targets.iter().any(|t| t == "ttf-mscorefonts-installer") {
+        preseed_mscorefonts_eula();
+    }
+    run_apt_get_update_once();
+
+    if run_apt_get_install_targets(&all_targets).is_ok() {
+        for idx in 0..groups.len() {
+            println!("CARAMOS_BATCH_OK:{}", idx);
+        }
+        return Ok(());
+    }
+
+    let mut any_failed = false;
+    for (idx, grp) in groups.iter().enumerate() {
+        match run_apt_get_install_targets(grp) {
+            Ok(()) => println!("CARAMOS_BATCH_OK:{}", idx),
+            Err(e) => {
+                any_failed = true;
+                let clean = e.to_string().replace(['\r', '\n'], " ");
+                println!("CARAMOS_BATCH_ERR:{}:{}", idx, clean);
+            }
+        }
+    }
+    if any_failed {
+        Err(CaramDesktopError::CommandFailed {
+            action: "apt-get install".to_string(),
+            detail: "Một hoặc nhiều ứng dụng APT/.deb cài đặt thất bại".to_string(),
+        })
+    } else {
+        Ok(())
+    }
+}
+
+pub fn split_batch_args(raw: &[String]) -> Vec<Vec<String>> {
+    let mut groups: Vec<Vec<String>> = Vec::new();
+    let mut current: Vec<String> = Vec::new();
+    for item in raw {
+        if item == "--next" {
+            if !current.is_empty() {
+                groups.push(std::mem::take(&mut current));
+            }
+        } else {
+            current.push(item.clone());
+        }
+    }
+    if !current.is_empty() {
+        groups.push(current);
+    }
+    groups
+}
+
+pub fn parse_batch_install_output(
+    stdout: &str,
+    group_count: usize,
+    fallback_err: &str,
+) -> Vec<Result<(), String>> {
+    let mut results: Vec<Option<Result<(), String>>> = vec![None; group_count];
+    for line in stdout.lines() {
+        if let Some(rest) = line.strip_prefix("CARAMOS_BATCH_OK:") {
+            if let Ok(idx) = rest.trim().parse::<usize>() {
+                if let Some(slot) = results.get_mut(idx) {
+                    *slot = Some(Ok(()));
+                }
+            }
+        } else if let Some(rest) = line.strip_prefix("CARAMOS_BATCH_ERR:") {
+            if let Some((idx_s, msg)) = rest.split_once(':') {
+                if let Ok(idx) = idx_s.trim().parse::<usize>() {
+                    if let Some(slot) = results.get_mut(idx) {
+                        *slot = Some(Err(msg.trim().to_string()));
+                    }
+                }
+            }
+        }
+    }
+    results
+        .into_iter()
+        .map(|slot| slot.unwrap_or_else(|| Err(fallback_err.to_string())))
+        .collect()
 }
 
 pub fn run_privileged_apt_remove(packages: &[String]) -> Result<(), CaramDesktopError> {
@@ -2292,6 +2513,38 @@ pub fn invoke_self_pkexec(flag: &str, args: &[String]) -> Result<(), CaramDeskto
         action: format!("pkexec {}", flag),
         detail: summarize_stderr(&output.stderr, "Thao tác quản trị thất bại"),
     })
+}
+
+pub fn invoke_self_pkexec_batch(
+    groups: &[Vec<String>],
+) -> Result<Vec<Result<(), String>>, CaramDesktopError> {
+    let exe = env::current_exe().map_err(|e| CaramDesktopError::Io {
+        context: "Xác định đường dẫn tệp thực thi hiện tại".to_string(),
+        source: e,
+    })?;
+    let mut cmd = Command::new("pkexec");
+    cmd.arg(exe).arg("--pkexec-install-batch");
+    for (idx, grp) in groups.iter().enumerate() {
+        if idx > 0 {
+            cmd.arg("--next");
+        }
+        for target in grp {
+            cmd.arg(target);
+        }
+    }
+    let output = cmd.output().map_err(|e| CaramDesktopError::SpawnFailed {
+        binary: "pkexec".to_string(),
+        source: e,
+    })?;
+    if matches!(output.status.code(), Some(126) | Some(127)) {
+        return Err(CaramDesktopError::AuthCancelled);
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    if output.status.success() && !stdout.contains("CARAMOS_BATCH_ERR:") {
+        return Ok(vec![Ok(()); groups.len()]);
+    }
+    let fallback = summarize_stderr(&output.stderr, "Thao tác quản trị thất bại");
+    Ok(parse_batch_install_output(&stdout, groups.len(), &fallback))
 }
 
 // ============================================================================
@@ -3551,5 +3804,33 @@ mod tests {
             cats.insert(entry.category);
         }
         assert_eq!(cats.len(), AppCategory::ALL.len());
+    }
+
+    #[test]
+    fn debian_sources_patcher_enables_contrib_and_nonfree_cleanly() {
+        let minimal = "deb cdrom:[Debian 13]/ trixie main\ndeb http://deb.debian.org/debian trixie main non-free-firmware\ndeb http://security.debian.org/debian-security/ trixie-security main\n";
+        let patched = patch_debian_sources_list(minimal);
+        assert!(patched.contains("# deb cdrom:[Debian 13]/ trixie main"));
+        assert!(patched.contains(
+            "deb http://deb.debian.org/debian trixie main non-free-firmware contrib non-free"
+        ));
+        assert!(patched.contains("deb http://security.debian.org/debian-security/ trixie-security main contrib non-free non-free-firmware"));
+
+        let deb822 = "Types: deb\nURIs: https://deb.debian.org/debian\nSuites: trixie\nComponents: main non-free-firmware\n";
+        let patched822 = patch_debian_deb822_sources(deb822);
+        assert!(patched822.contains("Components: main non-free-firmware contrib non-free"));
+
+        let groups = split_batch_args(&[
+            "/tmp/caramos-chrome.deb".to_string(),
+            "--next".to_string(),
+            "ttf-mscorefonts-installer".to_string(),
+        ]);
+        assert_eq!(groups.len(), 2);
+        let parsed = parse_batch_install_output(
+            "CARAMOS_BATCH_OK:0\nCARAMOS_BATCH_ERR:1:E: missing\n",
+            2,
+            "fallback",
+        );
+        assert_eq!(parsed, vec![Ok(()), Err("E: missing".to_string())]);
     }
 }

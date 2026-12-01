@@ -19,10 +19,11 @@ use caramos_desktop::{
     build_caramos_logo_image, detect_installed_catalog_ids, download_direct_deb_to_tmp,
     download_github_deb_to_tmp, fetch_flathub_app_meta, find_catalog_app_by_flathub_id,
     format_size_mb, install_caramos_css, install_flatpak_app, invoke_self_pkexec,
-    is_flatpak_installed, is_live_environment, launch_caramos_help_bug, matches_vietnamese_query,
-    open_external_url, parse_install_link, remove_flatpak_app, run_privileged_apt_install,
-    run_privileged_apt_remove, AppCategory, AppEntry, CaramDesktopError, FlathubAppMeta,
-    InstallSource, StepSelectionMode, CARAMOS_APP_CATALOG, CARAMOS_LINK_PREFIX, VNLF_APPS_URL,
+    invoke_self_pkexec_batch, is_flatpak_installed, is_live_environment, launch_caramos_help_bug,
+    matches_vietnamese_query, open_external_url, parse_install_link, remove_flatpak_app,
+    run_privileged_apt_batch, run_privileged_apt_install, run_privileged_apt_remove,
+    split_batch_args, AppCategory, AppEntry, CaramDesktopError, FlathubAppMeta, InstallSource,
+    StepSelectionMode, CARAMOS_APP_CATALOG, CARAMOS_LINK_PREFIX, VNLF_APPS_URL,
 };
 use gtk4::{gio, glib};
 use libadwaita as adw;
@@ -299,6 +300,17 @@ fn main() -> ExitCode {
     if args.get(1).map(String::as_str) == Some("--pkexec-install") {
         let targets: Vec<String> = args.into_iter().skip(2).collect();
         return match run_privileged_apt_install(&targets) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{}", e);
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if args.get(1).map(String::as_str) == Some("--pkexec-install-batch") {
+        let raw_args: Vec<String> = args.into_iter().skip(2).collect();
+        let groups = split_batch_args(&raw_args);
+        return match run_privileged_apt_batch(&groups) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("{}", e);
@@ -1713,8 +1725,7 @@ fn execute_batch_install(entries: Vec<&'static AppEntry>, tx: async_channel::Sen
     let total = entries.len().max(1) as f64;
     let mut succeeded: Vec<String> = Vec::new();
     let mut failed: Vec<(String, String)> = Vec::new();
-    let mut apt_targets: Vec<String> = Vec::new();
-    let mut apt_names: Vec<String> = Vec::new();
+    let mut apt_groups: Vec<(String, Vec<String>)> = Vec::new();
     let mut temp_debs: Vec<PathBuf> = Vec::new();
     let mut flatpak_entries: Vec<&'static AppEntry> = Vec::new();
 
@@ -1723,10 +1734,10 @@ fn execute_batch_install(entries: Vec<&'static AppEntry>, tx: async_channel::Sen
         match entry.source {
             InstallSource::Preinstalled { .. } => {}
             InstallSource::Apt { packages, .. } => {
-                for p in packages {
-                    apt_targets.push((*p).to_string());
+                let pkgs: Vec<String> = packages.iter().map(|p| (*p).to_string()).collect();
+                if !pkgs.is_empty() {
+                    apt_groups.push((entry.name.to_string(), pkgs));
                 }
-                apt_names.push(entry.name.to_string());
             }
             InstallSource::GithubDeb { repo, .. } => {
                 let _ = tx.send_blocking(WorkerEvent::Progress {
@@ -1736,8 +1747,7 @@ fn execute_batch_install(entries: Vec<&'static AppEntry>, tx: async_channel::Sen
                 });
                 match download_github_deb_to_tmp(repo, entry.id) {
                     Ok(path) => {
-                        apt_targets.push(path.display().to_string());
-                        apt_names.push(entry.name.to_string());
+                        apt_groups.push((entry.name.to_string(), vec![path.display().to_string()]));
                         temp_debs.push(path);
                     }
                     Err(e) => failed.push((entry.name.to_string(), e.to_string())),
@@ -1751,8 +1761,7 @@ fn execute_batch_install(entries: Vec<&'static AppEntry>, tx: async_channel::Sen
                 });
                 match download_direct_deb_to_tmp(url, entry.id) {
                     Ok(path) => {
-                        apt_targets.push(path.display().to_string());
-                        apt_names.push(entry.name.to_string());
+                        apt_groups.push((entry.name.to_string(), vec![path.display().to_string()]));
                         temp_debs.push(path);
                     }
                     Err(e) => failed.push((entry.name.to_string(), e.to_string())),
@@ -1763,29 +1772,54 @@ fn execute_batch_install(entries: Vec<&'static AppEntry>, tx: async_channel::Sen
     }
 
     if !flatpak_entries.is_empty() && detect_flatpak_status() == FlatpakStatus::MissingBinary {
-        apt_targets.push("flatpak".to_string());
-        apt_names.push("Flatpak".to_string());
+        apt_groups.push(("Flatpak".to_string(), vec!["flatpak".to_string()]));
     }
 
-    if !apt_targets.is_empty() {
+    if !apt_groups.is_empty() {
+        let apt_names: Vec<String> = apt_groups.iter().map(|(n, _)| n.clone()).collect();
+        let group_targets: Vec<Vec<String>> = apt_groups.iter().map(|(_, t)| t.clone()).collect();
+        let flat_targets: Vec<String> = group_targets.iter().flatten().cloned().collect();
         let _ = tx.send_blocking(WorkerEvent::Progress {
             fraction: 0.5,
             headline: format!(
                 "Đang cài {} (chỉ hỏi mật khẩu quản trị một lần)...",
                 apt_names.join(", ")
             ),
-            log_line: format!("pkexec apt-get install {}", apt_targets.join(" ")),
+            log_line: format!("pkexec apt-get install {}", flat_targets.join(" ")),
         });
-        match invoke_self_pkexec("--pkexec-install", &apt_targets) {
-            Ok(()) => succeeded.extend(apt_names),
-            Err(CaramDesktopError::AuthCancelled) => {
-                for name in apt_names {
-                    failed.push((name, "Đã hủy xác thực quyền quản trị".to_string()));
+        if apt_groups.len() == 1 {
+            match invoke_self_pkexec("--pkexec-install", &flat_targets) {
+                Ok(()) => succeeded.extend(apt_names),
+                Err(CaramDesktopError::AuthCancelled) => {
+                    for name in apt_names {
+                        failed.push((name, "Đã hủy xác thực quyền quản trị".to_string()));
+                    }
+                }
+                Err(e) => {
+                    for name in apt_names {
+                        failed.push((name, e.to_string()));
+                    }
                 }
             }
-            Err(e) => {
-                for name in apt_names {
-                    failed.push((name, e.to_string()));
+        } else {
+            match invoke_self_pkexec_batch(&group_targets) {
+                Ok(outcomes) => {
+                    for (name, res) in apt_names.into_iter().zip(outcomes) {
+                        match res {
+                            Ok(()) => succeeded.push(name),
+                            Err(msg) => failed.push((name, msg)),
+                        }
+                    }
+                }
+                Err(CaramDesktopError::AuthCancelled) => {
+                    for name in apt_names {
+                        failed.push((name, "Đã hủy xác thực quyền quản trị".to_string()));
+                    }
+                }
+                Err(e) => {
+                    for name in apt_names {
+                        failed.push((name, e.to_string()));
+                    }
                 }
             }
         }
