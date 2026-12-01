@@ -139,11 +139,11 @@ fn sync_xdg_desktop_launchers(home: &Path) {
     }
 }
 
-/// Nâng cấp cấu hình fastfetch của người dùng nếu đang thiếu mảng `"modules"` (khiến fastfetch chỉ hiện logo).
+/// Nâng cấp cấu hình fastfetch của người dùng nếu đang thiếu mảng `"modules"` hoặc `"disableLinewrap"`.
 fn sync_user_fastfetch_config(home: &Path) {
     let user_cfg = home.join(".config/fastfetch/config.jsonc");
     let needs_upgrade = match fs::read_to_string(&user_cfg) {
-        Ok(raw) => !raw.contains("\"modules\""),
+        Ok(raw) => !raw.contains("\"modules\"") || !raw.contains("\"disableLinewrap\""),
         Err(_) => true,
     };
     if !needs_upgrade {
@@ -154,7 +154,7 @@ fn sync_user_fastfetch_config(home: &Path) {
         Path::new("/etc/xdg/fastfetch/config.jsonc"),
     ] {
         if let Ok(raw) = fs::read_to_string(sys_cfg) {
-            if raw.contains("\"modules\"") {
+            if raw.contains("\"modules\"") && raw.contains("\"disableLinewrap\"") {
                 let _ = atomic_write_bytes(&user_cfg, raw.as_bytes());
                 break;
             }

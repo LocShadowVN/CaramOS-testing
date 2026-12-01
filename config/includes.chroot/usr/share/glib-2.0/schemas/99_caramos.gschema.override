@@ -124,3 +124,7 @@ area-screenshot-clip=@as []
 
 [org.cinnamon.desktop.keybindings]
 custom-list=['custom0', 'custom1']
+
+[org.gnome.Terminal.Legacy.Profile]
+default-size-columns=110
+default-size-rows=28

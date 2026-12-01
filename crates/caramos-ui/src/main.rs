@@ -531,51 +531,55 @@ fn build_caramos_branding_overlay(
         ("Unifont Regular 16", "Unifont Regular 16")
     };
     let grub_theme = format!(
-        "desktop-image: \"splash.png\"\n\
-         desktop-image-scale-method: \"padding\"\n\
-         desktop-color: \"#000000\"\n\
-         title-text: \"\"\n\
-         message-font: \"{msg}\"\n\
-         terminal-font: \"Unifont Regular 16\"\n\n\
-         + boot_menu {{\n\
-             left = 8%\n\
-             width = 84%\n\
-             top = 52%\n\
-             height = 48%-92\n\
-             item_font = \"{item}\"\n\
-             selected_item_font = \"{item}\"\n\
-             item_color = \"#b4b4b4\"\n\
-             selected_item_color = \"#f6a623\"\n\
-             item_height = 34\n\
-             item_padding = 0\n\
-             item_spacing = 4\n\
-             icon_width = 0\n\
-             icon_height = 0\n\
-             item_icon_space = 0\n\
-         }}\n\n\
-         + progress_bar {{\n\
-             id = \"__timeout__\"\n\
-             left = 15%\n\
-             width = 70%\n\
-             top = 100%-88\n\
-             height = 28\n\
-             font = \"{msg}\"\n\
-             text_color = \"#000000\"\n\
-             fg_color = \"#f6a623\"\n\
-             bg_color = \"#a8a8a8\"\n\
-             border_color = \"#ffffff\"\n\
-             text = \"CaramOS tự khởi động sau %d giây\"\n\
-         }}\n\n\
-         + label {{\n\
-             top = 100%-48\n\
-             left = 0\n\
-             width = 100%\n\
-             height = 26\n\
-             align = \"center\"\n\
-             color = \"#ffffff\"\n\
-             font = \"{msg}\"\n\
-             text = \"Enter: khởi động · e: tùy chọn · c: dòng lệnh (Esc để quay lại)\"\n\
-         }}\n",
+        r##"desktop-image: "splash.png"
+desktop-image-scale-method: "padding"
+desktop-color: "#000000"
+title-text: ""
+message-font: "{msg}"
+terminal-font: "Unifont Regular 16"
+
++ boot_menu {{
+    left = 8%
+    width = 84%
+    top = 52%
+    height = 48%-92
+    item_font = "{item}"
+    selected_item_font = "{item}"
+    item_color = "#b4b4b4"
+    selected_item_color = "#f6a623"
+    item_height = 34
+    item_padding = 0
+    item_spacing = 4
+    icon_width = 0
+    icon_height = 0
+    item_icon_space = 0
+}}
+
++ progress_bar {{
+    id = "__timeout__"
+    left = 15%
+    width = 70%
+    top = 100%-88
+    height = 28
+    font = "{msg}"
+    text_color = "#000000"
+    fg_color = "#f6a623"
+    bg_color = "#a8a8a8"
+    border_color = "#ffffff"
+    text = "CaramOS tự khởi động sau %d giây"
+}}
+
++ label {{
+    top = 100%-48
+    left = 0
+    width = 100%
+    height = 26
+    align = "center"
+    color = "#ffffff"
+    font = "{msg}"
+    text = "Enter: khởi động · e: tùy chọn · c: dòng lệnh (Esc để quay lại)"
+}}
+"##,
         item = menu_font,
         msg = msg_font
     );
@@ -611,39 +615,44 @@ logo.sprite.SetY(Window.GetHeight() / 2 - logo.image.GetHeight() / 2);
         )?;
     }
 
-    // 5. Calamares Branding + Slideshow QtQuick (tương thích cả QtQuick 2 / Qt6)
+    // 5. Calamares Branding + Slideshow QtQuick (tương thích cả QtQuick 2 / Qt6; dùng raw string giữ nguyên thụt lề YAML)
     let calamares_desc = format!(
-        "---\n\
-         componentName: caramos\n\
-         welcomeStyleCalamares: true\n\
-         welcomeExpandingLogo: true\n\
-         windowExpanding: normal\n\
-         windowSize: 920px,580px\n\
-         windowPlacement: center\n\
-         sidebar: widget\n\
-         navigation: widget\n\n\
-         strings:\n\
-             productName:         \"CaramOS\"\n\
-             shortProductName:    \"CaramOS\"\n\
-             version:             \"{v}\"\n\
-             shortVersion:        \"{v}\"\n\
-             versionedName:       \"CaramOS {v} (Debian 13)\"\n\
-             shortVersionedName:  \"CaramOS {v}\"\n\
-             bootloaderEntryName: \"CaramOS\"\n\
-             productUrl:          \"https://caramos.vietnamlinuxfamily.net/\"\n\
-             supportUrl:          \"https://vietnamlinuxfamily.net/\"\n\n\
-         images:\n\
-             productLogo:         \"logo.png\"\n\
-             productIcon:         \"logo.png\"\n\
-             productWelcome:      \"welcome.png\"\n\n\
-         slideshow:               \"show.qml\"\n\
-         slideshowAPI:            2\n\n\
-         style:\n\
-             sidebarBackground:        \"#1f4f32\"\n\
-             sidebarText:              \"#fffaf0\"\n\
-             sidebarTextCurrent:       \"#ffffff\"\n\
-             sidebarTextHighlight:     \"#ffffff\"\n\
-             sidebarBackgroundCurrent: \"#f59f22\"\n",
+        r##"---
+componentName: caramos
+welcomeStyleCalamares: true
+welcomeExpandingLogo: true
+windowExpanding: normal
+windowSize: 920px,580px
+windowPlacement: center
+sidebar: widget
+navigation: widget
+
+strings:
+    productName:         "CaramOS"
+    shortProductName:    "CaramOS"
+    version:             "{v}"
+    shortVersion:        "{v}"
+    versionedName:       "CaramOS {v} (Debian 13)"
+    shortVersionedName:  "CaramOS {v}"
+    bootloaderEntryName: "CaramOS"
+    productUrl:          "https://caramos.vietnamlinuxfamily.net/"
+    supportUrl:          "https://vietnamlinuxfamily.net/"
+
+images:
+    productLogo:         "logo.png"
+    productIcon:         "logo.png"
+    productWelcome:      "welcome.png"
+
+slideshow:               "show.qml"
+slideshowAPI:            2
+
+style:
+    sidebarBackground:        "#1f4f32"
+    sidebarText:              "#fffaf0"
+    sidebarTextCurrent:       "#ffffff"
+    sidebarTextHighlight:     "#ffffff"
+    sidebarBackgroundCurrent: "#f59f22"
+"##,
         v = version
     );
 
@@ -778,15 +787,16 @@ Item {{
     )?;
     atomic_write_bytes(&calamares_dir.join("show.qml"), calamares_qml.as_bytes())?;
 
-    // 5b. Cấu hình Fastfetch chuẩn kèm đầy đủ danh sách modules (kể cả khi cập nhật qua OTA)
+    // 5b. Cấu hình Fastfetch chuẩn kèm đầy đủ danh sách modules & tắt ngắt dòng tự động (kể cả khi cập nhật qua OTA)
     let fastfetch_cfg = r##"{
   "$schema": "https://github.com/fastfetch-cli/fastfetch/raw/dev/doc/json_schema.json",
   "logo": {
     "type": "file-raw",
     "source": "/usr/share/fastfetch/logos/caramos.txt",
-    "padding": { "top": 1, "left": 2, "right": 3 }
+    "padding": { "top": 1, "left": 1, "right": 2 }
   },
   "display": {
+    "disableLinewrap": true,
     "separator": ": ",
     "color": { "keys": "yellow", "title": "green" }
   },
@@ -1178,7 +1188,24 @@ mod tests {
             .path()
             .join("etc/calamares/branding/caramos/show.qml")
             .is_file());
+        assert!(dir
+            .path()
+            .join("etc/calamares/branding/caramos/logo.png")
+            .is_file());
+        assert!(dir
+            .path()
+            .join("etc/calamares/branding/caramos/welcome.png")
+            .is_file());
+        let desc = fs::read_to_string(
+            dir.path()
+                .join("etc/calamares/branding/caramos/branding.desc"),
+        )
+        .unwrap();
+        assert!(desc.contains("strings:\n    productName:"));
+        assert!(desc.contains("images:\n    productLogo:"));
+        assert!(desc.contains("style:\n    sidebarBackground:"));
         let ff = fs::read_to_string(dir.path().join("etc/fastfetch/config.jsonc")).unwrap();
+        assert!(ff.contains("\"disableLinewrap\": true"));
         assert!(ff.contains("\"modules\""));
         assert!(dir
             .path()

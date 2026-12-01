@@ -20,7 +20,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tempfile::NamedTempFile;
 use thiserror::Error;
 use walkdir::WalkDir;
@@ -608,6 +608,70 @@ fn verify_staged_binaries_in_chroot(
     Ok(())
 }
 
+/// Kiểm tra cấu trúc YAML của `branding.desc`: mọi khối map (`strings:`, `images:`, `style:`)
+/// bắt buộc phải có phần tử con thụt lề (ngăn lỗi `yaml-cpp: Branding configuration is not a map`).
+fn validate_calamares_branding_desc(raw: &str) -> Result<(), String> {
+    let lines: Vec<&str> = raw.lines().collect();
+    if !lines.iter().any(|l| l.trim() == "componentName: caramos") {
+        return Err("Thiếu 'componentName: caramos' trong branding.desc".to_string());
+    }
+
+    for (section, required_keys) in [
+        (
+            "strings:",
+            &[
+                "productName:",
+                "shortProductName:",
+                "version:",
+                "shortVersion:",
+                "versionedName:",
+                "shortVersionedName:",
+                "bootloaderEntryName:",
+            ][..],
+        ),
+        (
+            "images:",
+            &["productLogo:", "productIcon:", "productWelcome:"][..],
+        ),
+        ("style:", &["sidebarBackground:", "sidebarText:"][..]),
+    ] {
+        let Some(idx) = lines.iter().position(|l| l.trim() == section) else {
+            return Err(format!("Thiếu khối '{}' trong branding.desc", section));
+        };
+        let section_indent = lines
+            .get(idx)
+            .map(|l| l.chars().take_while(|c| c.is_whitespace()).count())
+            .unwrap_or(0);
+        let mut child_lines: Vec<&str> = Vec::new();
+        for &sub in lines.iter().skip(idx + 1) {
+            let trimmed = sub.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let indent = sub.chars().take_while(|c| c.is_whitespace()).count();
+            if indent <= section_indent {
+                break;
+            }
+            child_lines.push(trimmed);
+        }
+        if child_lines.is_empty() {
+            return Err(format!(
+                "Khối '{}' trong branding.desc không có phần tử con thụt lề (không phải YAML map)",
+                section
+            ));
+        }
+        for &req_key in required_keys {
+            if !child_lines.iter().any(|l| l.starts_with(req_key)) {
+                return Err(format!(
+                    "Khối '{}' trong branding.desc thiếu khóa bắt buộc '{}'",
+                    section, req_key
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn verify_calamares_in_chroot(rootfs: &Path) -> Result<(), CaramCtlError> {
     let calamares = rootfs.join("usr/bin/calamares");
     if !calamares.is_file() {
@@ -668,6 +732,8 @@ fn verify_calamares_in_chroot(rootfs: &Path) -> Result<(), CaramCtlError> {
         "etc/calamares/settings.conf",
         "etc/calamares/branding/caramos/branding.desc",
         "etc/calamares/branding/caramos/show.qml",
+        "etc/calamares/branding/caramos/logo.png",
+        "etc/calamares/branding/caramos/welcome.png",
         "etc/calamares/modules/shellprocess-caramos.conf",
         "usr/share/applications/install-caramos.desktop",
     ] {
@@ -678,6 +744,18 @@ fn verify_calamares_in_chroot(rootfs: &Path) -> Result<(), CaramCtlError> {
             )));
         }
     }
+
+    let branding_raw = fs::read_to_string(
+        rootfs.join("etc/calamares/branding/caramos/branding.desc"),
+    )
+    .map_err(|e| CaramCtlError::Io {
+        context: "Đọc etc/calamares/branding/caramos/branding.desc".to_string(),
+        source: e,
+    })?;
+    if let Err(msg) = validate_calamares_branding_desc(&branding_raw) {
+        return Err(CaramCtlError::InvalidConfig(msg));
+    }
+
     let settings_raw =
         fs::read_to_string(rootfs.join("etc/calamares/settings.conf")).map_err(|e| {
             CaramCtlError::Io {
@@ -695,6 +773,83 @@ fn verify_calamares_in_chroot(rootfs: &Path) -> Result<(), CaramCtlError> {
                 "etc/calamares/settings.conf thiếu cấu hình bắt buộc '{}'",
                 needle
             )));
+        }
+    }
+
+    // Kiểm tra khởi động thực tế của Calamares dưới chế độ offscreen (4 giây) để bắt ngay mọi lỗi YAML/branding FATAL
+    let log_tmp = NamedTempFile::new().map_err(|e| CaramCtlError::Io {
+        context: "Tạo tệp nhật ký tạm cho kiểm thử Calamares".to_string(),
+        source: e,
+    })?;
+    let stdout_f = log_tmp.reopen().map_err(|e| CaramCtlError::Io {
+        context: "Mở tệp nhật ký stdout cho Calamares".to_string(),
+        source: e,
+    })?;
+    let stderr_f = log_tmp.reopen().map_err(|e| CaramCtlError::Io {
+        context: "Mở tệp nhật ký stderr cho Calamares".to_string(),
+        source: e,
+    })?;
+    let mut child = Command::new("chroot")
+        .args([rootfs_s.as_str(), "/usr/bin/calamares", "-d"])
+        .env("QT_QPA_PLATFORM", "offscreen")
+        .env("HOME", "/root")
+        .env("XDG_RUNTIME_DIR", "/tmp")
+        .env("NO_AT_BRIDGE", "1")
+        .env(
+            "PATH",
+            "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        )
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(stdout_f))
+        .stderr(Stdio::from(stderr_f))
+        .spawn()
+        .map_err(|e| CaramCtlError::Io {
+            context: "Khởi chạy kiểm thử Calamares offscreen trong chroot".to_string(),
+            source: e,
+        })?;
+
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let mut early_exit = None;
+    while Instant::now() < deadline {
+        match child.try_wait() {
+            Ok(Some(st)) => {
+                early_exit = Some(st);
+                break;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Err(_) => break,
+        }
+    }
+    if early_exit.is_none() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    let smoke_log = fs::read_to_string(log_tmp.path()).unwrap_or_default();
+    if smoke_log.contains("ERROR: FATAL") {
+        let fatal_tail: Vec<&str> = smoke_log
+            .lines()
+            .filter(|l| {
+                let t = l.trim();
+                t.contains("FATAL") || t.contains("yaml-cpp") || t.contains("ERROR:")
+            })
+            .take(8)
+            .collect();
+        return Err(CaramCtlError::CommandFailed {
+            cmd: "QT_QPA_PLATFORM=offscreen calamares -d".to_string(),
+            code: early_exit.and_then(|s| s.code()),
+            detail: fatal_tail.join(" | "),
+        });
+    }
+    if let Some(st) = early_exit {
+        if !st.success() {
+            let tail: Vec<&str> = smoke_log.lines().rev().take(8).collect();
+            let ordered: Vec<&str> = tail.into_iter().rev().collect();
+            return Err(CaramCtlError::CommandFailed {
+                cmd: "QT_QPA_PLATFORM=offscreen calamares -d".to_string(),
+                code: st.code(),
+                detail: ordered.join(" | "),
+            });
         }
     }
     Ok(())
@@ -1225,9 +1380,10 @@ fn configure_fastfetch_caramos_logo(rootfs: &Path, version: &str) -> Result<(), 
   "logo": {
     "type": "file-raw",
     "source": "/usr/share/fastfetch/logos/caramos.txt",
-    "padding": { "top": 1, "left": 2, "right": 3 }
+    "padding": { "top": 1, "left": 1, "right": 2 }
   },
   "display": {
+    "disableLinewrap": true,
     "separator": ": ",
     "color": { "keys": "yellow", "title": "green" }
   },
@@ -2188,6 +2344,7 @@ mod tests {
             .join("rootfs/etc/skel/.config/fcitx5/conf/lotus.conf")
             .is_file());
         let ff_cfg = fs::read_to_string(work.join("rootfs/etc/fastfetch/config.jsonc")).unwrap();
+        assert!(ff_cfg.contains("\"disableLinewrap\": true"));
         assert!(ff_cfg.contains("\"modules\""));
         assert!(ff_cfg.contains("\"os\""));
         assert!(work.join("rootfs/usr/local/bin/neofetch").is_file());
@@ -2195,5 +2352,31 @@ mod tests {
             fs::read_to_string(work.join("rootfs/usr/share/applications/install-caramos.desktop"))
                 .unwrap();
         assert!(install_entry.contains("Exec=/usr/local/bin/caramos-ui launch-installer"));
+    }
+
+    #[test]
+    fn calamares_branding_desc_validator_catches_flattened_yaml() {
+        let broken = "---\ncomponentName: caramos\nstrings:\nproductName: \"CaramOS\"\nimages:\nproductLogo: \"logo.png\"\nstyle:\nsidebarBackground: \"#1f4f32\"\n";
+        assert!(validate_calamares_branding_desc(broken).is_err());
+
+        let valid = r##"---
+componentName: caramos
+strings:
+    productName: "CaramOS"
+    shortProductName: "CaramOS"
+    version: "0.1.0"
+    shortVersion: "0.1.0"
+    versionedName: "CaramOS 0.1.0"
+    shortVersionedName: "CaramOS 0.1.0"
+    bootloaderEntryName: "CaramOS"
+images:
+    productLogo: "logo.png"
+    productIcon: "logo.png"
+    productWelcome: "welcome.png"
+style:
+    sidebarBackground: "#1f4f32"
+    sidebarText: "#fffaf0"
+"##;
+        assert!(validate_calamares_branding_desc(valid).is_ok());
     }
 }
