@@ -162,6 +162,68 @@ fn sync_user_fastfetch_config(home: &Path) {
     }
 }
 
+/// Nâng cấp cấu hình Fcitx5 (tách trạng thái gõ theo từng ứng dụng để Terminal không dính Telex khi nhập sudo),
+/// đồng bộ cấu hình Ghostty và đảm bảo `~/.bashrc` nạp script bảo vệ `sudo`.
+fn sync_user_fcitx5_and_terminal_config(home: &Path) {
+    let fcitx_cfg = home.join(".config/fcitx5/config");
+    if let Ok(raw) = fs::read_to_string(&fcitx_cfg) {
+        if raw.contains("ShareInputState=All") {
+            let updated = raw.replace("ShareInputState=All", "ShareInputState=Program");
+            let _ = atomic_write_bytes(&fcitx_cfg, updated.as_bytes());
+        }
+    }
+
+    let user_ghostty = home.join(".config/ghostty/config");
+    if !user_ghostty.is_file() {
+        for sys_ghostty in [
+            Path::new("/etc/xdg/ghostty/config"),
+            Path::new("/etc/skel/.config/ghostty/config"),
+        ] {
+            if let Ok(raw) = fs::read_to_string(sys_ghostty) {
+                let _ = atomic_write_bytes(&user_ghostty, raw.as_bytes());
+                break;
+            }
+        }
+    }
+
+    // Đảm bảo shell tương tác không-login (Ghostty) luôn nạp lớp bảo vệ tắt Telex khi gõ sudo/su/passwd
+    let guard_snippet = "\n# CaramOS: tắt Telex trong terminal khi gõ mật khẩu sudo\nif [ -f /etc/profile.d/caramos-terminal-sudo.sh ]; then\n    . /etc/profile.d/caramos-terminal-sudo.sh\nfi\n";
+    let bashrc = home.join(".bashrc");
+    let current_bashrc = fs::read_to_string(&bashrc).unwrap_or_default();
+    if !current_bashrc.contains("caramos-terminal-sudo.sh") {
+        let mut next = current_bashrc;
+        next.push_str(guard_snippet);
+        let _ = atomic_write_bytes(&bashrc, next.as_bytes());
+    }
+
+    // Nâng cấp Terminal mặc định của người dùng cũ từ gnome-terminal sang Ghostty (caramos-terminal)
+    if Path::new("/usr/local/bin/caramos-terminal").is_file() {
+        let cur_term = Command::new("gsettings")
+            .args([
+                "get",
+                "org.cinnamon.desktop.default-applications.terminal",
+                "exec",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default();
+        if cur_term.contains("gnome-terminal") || cur_term.is_empty() {
+            gsettings_set(
+                "org.cinnamon.desktop.default-applications.terminal",
+                "exec",
+                "caramos-terminal",
+            );
+            gsettings_set(
+                "org.cinnamon.desktop.default-applications.terminal",
+                "exec-arg",
+                "-e",
+            );
+        }
+    }
+}
+
 /// Sao chép bộ mẫu tài liệu Word, Excel, PowerPoint, Văn bản vào `~/Mẫu` (hoặc `~/Templates`)
 /// để menu chuột phải Nemo "Tạo tài liệu mới" hoạt động ngay như trên Windows & CaramOS gốc.
 fn sync_xdg_office_templates(home: &Path) {
@@ -215,10 +277,11 @@ pub fn run_apply_theme(force: bool) -> Result<(), CaramUiError> {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/tmp"));
 
-    // Luôn đồng bộ thư mục Màn hình nền, Mẫu tài liệu & cấu hình fastfetch ở mọi phiên đăng nhập
+    // Luôn đồng bộ thư mục Màn hình nền, Mẫu tài liệu, cấu hình fastfetch & Ghostty/Fcitx5 ở mọi phiên đăng nhập
     sync_xdg_desktop_launchers(&home);
     sync_xdg_office_templates(&home);
     sync_user_fastfetch_config(&home);
+    sync_user_fcitx5_and_terminal_config(&home);
 
     let marker = home.join(".config/caramos-theme-applied");
     if !force && marker.exists() {

@@ -646,7 +646,7 @@ pub fn redact_sensitive_log(raw: &str) -> String {
     }
 }
 
-/// Lưu nhật ký lỗi đã ẩn danh và mở cửa sổ `caramos-help --type bug` để người dùng gửi tới VNLF.
+/// Lưu nhật ký lỗi đã ẩn danh và mở cửa sổ `caramos-help --type bug` để tạo GitHub Issue trên repo CaramOS.
 pub fn launch_caramos_help_bug(default_message: &str, log_name: &str, log_body: &str) {
     let cache_base = env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
@@ -698,8 +698,18 @@ pub fn build_caramos_logo_image(pixel_size: i32) -> gtk4::Image {
 // 4. DANH MỤC ỨNG DỤNG CARAMOS APP CENTER (6 NHÓM CHUẨN CARAMOS GỐC — GIAO DIỆN 1 TRANG)
 // ============================================================================
 
+pub const CARAMOS_REPO_URL: &str = "https://github.com/LocShadowVN/CaramOS-testing";
+pub const CARAMOS_ISSUES_URL: &str = "https://github.com/LocShadowVN/CaramOS-testing/issues";
 pub const VNLF_APPS_URL: &str = "https://apps.vietnamlinuxfamily.net/?from=caramos";
 pub const CARAMOS_LINK_PREFIX: &str = "caramos-app://install/";
+
+pub fn caramos_issues_url() -> String {
+    env::var("CARAMOS_ISSUES_URL")
+        .ok()
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| s.starts_with("https://"))
+        .unwrap_or_else(|| CARAMOS_ISSUES_URL.to_string())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StepSelectionMode {

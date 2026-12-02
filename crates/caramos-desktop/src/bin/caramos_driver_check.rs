@@ -14,11 +14,11 @@
 //! (thẻ tổng quan, lưới 2 cột 6 nhóm phần cứng chính, máy in Canon CAPT / vân tay, thanh dưới cố định).
 
 use caramos_desktop::{
-    build_caramos_logo_image, install_caramos_css, invoke_self_pkexec, launch_caramos_help_bug,
-    load_saved_fingerprint, read_caramos_version, redact_sensitive_log, run_full_hardware_scan,
-    run_privileged_apt_install, run_privileged_install_canon_capt_v271, save_fingerprint,
-    user_xdg_desktop_dir, CanonCaptAction, CaramDesktopError, DriverScanReport, DriverStatus,
-    HardwareCategory, HardwareFinding,
+    build_caramos_logo_image, install_caramos_css, invoke_self_pkexec, is_live_environment,
+    launch_caramos_help_bug, load_saved_fingerprint, read_caramos_version, redact_sensitive_log,
+    run_full_hardware_scan, run_privileged_apt_install, run_privileged_install_canon_capt_v271,
+    save_fingerprint, user_xdg_desktop_dir, CanonCaptAction, CaramDesktopError, DriverScanReport,
+    DriverStatus, HardwareCategory, HardwareFinding,
 };
 use gtk4::{gio, glib};
 use libadwaita as adw;
@@ -71,9 +71,38 @@ fn print_usage() {
         "caramos-driver-check [--autostart | --check-changes | --hotplug]\n\
          \n\
          Kiểm tra Wi-Fi, mạng dây, đồ họa, âm thanh, Bluetooth, webcam, máy in Canon CAPT và đầu đọc vân tay.\n\
-         --autostart / --check-changes  Chỉ mở cửa sổ khi phần cứng thay đổi và có thiết bị cần xử lý\n\
+         --autostart / --check-changes  Luôn mở ở lần khởi động đầu tiên sau khi cài; các lần sau chỉ mở khi phần cứng đổi và có lỗi\n\
          --hotplug                      Chỉ mở cửa sổ khi máy in vừa cắm còn thiếu driver"
     );
+}
+
+fn first_boot_marker_path() -> Option<PathBuf> {
+    let base = env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| !p.as_os_str().is_empty())
+        .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    Some(base.join("caramos").join("driver-check-first-boot-done"))
+}
+
+fn should_force_first_boot_scan(is_live: bool, marker_exists: bool) -> bool {
+    !is_live && !marker_exists
+}
+
+fn consume_first_boot_driver_scan() -> bool {
+    if is_live_environment() {
+        return false;
+    }
+    let Some(marker) = first_boot_marker_path() else {
+        return false;
+    };
+    if !should_force_first_boot_scan(false, marker.exists()) {
+        return false;
+    }
+    if let Some(parent) = marker.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(&marker, b"1\n");
+    true
 }
 
 fn main() -> ExitCode {
@@ -107,17 +136,23 @@ fn main() -> ExitCode {
         }
         Some(report)
     } else if autostart {
+        let first_boot = consume_first_boot_driver_scan();
         let report = run_full_hardware_scan();
         let fp = report.fingerprint();
-        if report.issue_count() == 0 {
+        if first_boot {
             let _ = save_fingerprint(&fp);
-            return ExitCode::SUCCESS;
+            Some(report)
+        } else {
+            if report.issue_count() == 0 {
+                let _ = save_fingerprint(&fp);
+                return ExitCode::SUCCESS;
+            }
+            if load_saved_fingerprint().as_deref() == Some(fp.as_str()) {
+                return ExitCode::SUCCESS;
+            }
+            let _ = save_fingerprint(&fp);
+            Some(report)
         }
-        if load_saved_fingerprint().as_deref() == Some(fp.as_str()) {
-            return ExitCode::SUCCESS;
-        }
-        let _ = save_fingerprint(&fp);
-        Some(report)
     } else {
         None
     };
@@ -274,7 +309,7 @@ fn confirm_canon_capt(window: &adw::ApplicationWindow, launcher: &Launcher) {
 
 fn show_failure_dialog(window: &adw::ApplicationWindow, detail: &str, report_text: String) {
     let body = format!(
-        "{}\n\nBạn có thể gửi nhật ký (đã ẩn tên người dùng và tên máy) để cộng đồng Vietnam Linux Family giúp.",
+        "{}\n\nBạn có thể gửi nhật ký (đã ẩn tên người dùng và tên máy) lên GitHub Issues CaramOS để nhà phát triển kiểm tra và sửa lỗi.",
         detail
     );
     let dlg = adw::MessageDialog::new(Some(window), Some("Chưa cài được driver"), Some(&body));

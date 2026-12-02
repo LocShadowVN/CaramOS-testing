@@ -132,11 +132,14 @@ metacity-common
 libcanberra-pulse
 libgtk-4-1
 libadwaita-1-0
+libgtk4-layer-shell0
+libgl1-mesa-dri
+libegl1
+ncurses-term
 adwaita-icon-theme
 arc-theme
 papirus-icon-theme
 breeze-cursor-theme
-gnome-terminal
 gnome-disk-utility
 fastfetch
 inxi

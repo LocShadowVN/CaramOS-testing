@@ -90,6 +90,11 @@ enum Commands {
     EnsureLotusUsers,
     /// Khởi chạy trình cài đặt Calamares từ giao diện người dùng (cấp quyền X11 + sudo/pkexec an toàn)
     LaunchInstaller,
+    /// Khởi chạy Terminal mặc định Ghostty kèm tự động dự phòng OpenGL phần mềm (Mesa llvmpipe)
+    LaunchTerminal {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Nội bộ (chạy dưới quyền root): nạp biến môi trường X11/Qt6 đầy đủ rồi chạy `/usr/bin/calamares`
     RunCalamares {
         #[arg(long)]
@@ -635,8 +640,8 @@ strings:
     versionedName:       "CaramOS {v} (Debian 13)"
     shortVersionedName:  "CaramOS {v}"
     bootloaderEntryName: "CaramOS"
-    productUrl:          "https://caramos.vietnamlinuxfamily.net/"
-    supportUrl:          "https://vietnamlinuxfamily.net/"
+    productUrl:          "https://github.com/LocShadowVN/CaramOS-testing"
+    supportUrl:          "https://github.com/LocShadowVN/CaramOS-testing/issues"
 
 images:
     productLogo:         "logo.png"
@@ -951,15 +956,31 @@ StartupWMClass=org.caramos.UpdateCenter
             r##"[Desktop Entry]
 Type=Application
 Version=1.0
-Name=Góp ý & hỗ trợ CaramOS
-GenericName=Hỗ trợ cộng đồng Vietnam Linux Family
-Comment=Nhờ cộng đồng VNLF giúp đỡ, báo lỗi hoặc gửi góp ý cho CaramOS
+Name=Báo lỗi & Góp ý CaramOS
+GenericName=Báo lỗi GitHub Issues CaramOS
+Comment=Báo lỗi, hỗ trợ driver hoặc gửi góp ý trực tiếp lên GitHub Issues (LocShadowVN/CaramOS-testing)
 Exec=/usr/local/bin/caramos-help
 Icon=dialog-question
 Terminal=false
 Categories=System;Utility;
 StartupNotify=true
 StartupWMClass=org.caramos.Help
+"##,
+        ),
+        (
+            "caramos-guide.desktop",
+            r##"[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Hướng dẫn CaramOS
+GenericName=Hướng dẫn làm quen lần đầu
+Comment=Khám phá phím tắt, bộ gõ Tiếng Việt, Ghostty Terminal, kiểm tra driver và App Center trên CaramOS
+Exec=/usr/local/bin/caramos-help --guide
+Icon=caramos-logo
+Terminal=false
+Categories=System;Utility;Documentation;
+StartupNotify=true
+StartupWMClass=org.caramos.Guide
 "##,
         ),
     ];
@@ -981,23 +1002,25 @@ OnlyShowIn=X-Cinnamon;
 "##,
         ),
         (
-            "caramos-app-center-firstboot.desktop",
-            r##"[Desktop Entry]
-Type=Application
-Name=CaramOS App Center First Boot
-Exec=/usr/local/bin/caramos-app-center --first-boot
-X-GNOME-Autostart-enabled=true
-NoDisplay=true
-OnlyShowIn=X-Cinnamon;
-"##,
-        ),
-        (
             "caramos-driver-check-autostart.desktop",
             r##"[Desktop Entry]
 Type=Application
 Name=CaramOS Driver Check Autostart
 Exec=/usr/local/bin/caramos-driver-check --autostart
 X-GNOME-Autostart-enabled=true
+X-GNOME-Autostart-Delay=2
+NoDisplay=true
+OnlyShowIn=X-Cinnamon;
+"##,
+        ),
+        (
+            "caramos-guide-firstboot.desktop",
+            r##"[Desktop Entry]
+Type=Application
+Name=CaramOS First-Boot Guide
+Exec=/usr/local/bin/caramos-help --first-boot-guide
+X-GNOME-Autostart-enabled=true
+X-GNOME-Autostart-Delay=4
 NoDisplay=true
 OnlyShowIn=X-Cinnamon;
 "##,
@@ -1134,6 +1157,7 @@ fn main() -> ExitCode {
         Commands::LiveSetup => control::run_live_setup(),
         Commands::EnsureLotusUsers => control::run_ensure_lotus_users(),
         Commands::LaunchInstaller => control::run_launch_installer(),
+        Commands::LaunchTerminal { args } => control::run_launch_terminal(&args),
         Commands::RunCalamares {
             display,
             xauthority,
@@ -1214,6 +1238,18 @@ mod tests {
         assert!(dir
             .path()
             .join("usr/share/applications/caramos-help.desktop")
+            .is_file());
+        assert!(dir
+            .path()
+            .join("usr/share/applications/caramos-guide.desktop")
+            .is_file());
+        assert!(dir
+            .path()
+            .join("etc/xdg/autostart/caramos-guide-firstboot.desktop")
+            .is_file());
+        assert!(dir
+            .path()
+            .join("etc/xdg/autostart/caramos-driver-check-autostart.desktop")
             .is_file());
         assert!(dir
             .path()

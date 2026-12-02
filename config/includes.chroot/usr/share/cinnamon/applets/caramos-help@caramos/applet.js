@@ -85,10 +85,10 @@ function listed(request, now) {
 
 // In the words of the window's list (ui/requests.py); nothing while it is open and not answered.
 function statusOf(request) {
-    if (request.status === 'GONE') return ['action-unavailable-symbolic', _('No longer on VNLF')];
-    if (request.replied === true) return ['mail-replied-symbolic', _('VNLF answered')];
+    if (request.status === 'GONE') return ['action-unavailable-symbolic', 'Đã gỡ trên GitHub'];
+    if (request.replied === true) return ['mail-replied-symbolic', 'Có phản hồi trên GitHub'];
     switch (request.status) {
-    case 'IN_REVIEW': return ['view-reveal-symbolic', _('VNLF is looking at it')];
+    case 'IN_REVIEW': return ['view-reveal-symbolic', 'Đang xem xét'];
     case 'RESOLVED': return ['emblem-ok-symbolic', _('Resolved')];
     case 'CLOSED': return ['window-close-symbolic', _('Closed')];
     default: return null;
@@ -164,12 +164,14 @@ class CaramOSHelpApplet extends Applet.IconApplet {
 
         this.menu.addActor(this._header());
         this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
-        this._addAction(this._themed('help-browser-symbolic'), _('Ask for help'),
-            _('Something does not work and you need advice'), ['/usr/local/bin/caramos-help', '--type', 'os']);
+        this._addAction(this._themed('help-contents-symbolic'), 'Hướng dẫn CaramOS',
+            'Phím tắt, bộ gõ Tiếng Việt, Ghostty & thiết lập nhanh', ['/usr/local/bin/caramos-help', '--guide']);
         this._addAction(this._symbolic('caramos-bug-symbolic.svg'), _('Report a bug'),
-            _('CaramOS or one of its apps does something wrong'), ['/usr/local/bin/caramos-help', '--type', 'bug']);
+            'Tạo Issue báo lỗi trực tiếp trên GitHub (LocShadowVN/CaramOS-testing)', ['/usr/local/bin/caramos-help', '--type', 'bug']);
+        this._addAction(this._themed('help-browser-symbolic'), _('Ask for help'),
+            'Hỏi đáp về cách dùng hoặc sự cố trên CaramOS', ['/usr/local/bin/caramos-help', '--type', 'os']);
         this._addAction(this._themed('chat-symbolic'), _('Send feedback'),
-            _('An idea or a wish for CaramOS'), ['/usr/local/bin/caramos-help', '--type', 'feedback']);
+            'Đề xuất tính năng hoặc ý tưởng cải tiến CaramOS', ['/usr/local/bin/caramos-help', '--type', 'feedback']);
         this._addAction(this._themed('computer-symbolic'), _('Driver Check'),
             _('See which drivers this computer is missing'), ['/usr/local/bin/caramos-driver-check']);
         this._requests = new PopupMenu.PopupMenuSection();
@@ -250,7 +252,7 @@ class CaramOSHelpApplet extends Applet.IconApplet {
     _header() {
         const header = new St.BoxLayout({ style_class: 'popup-menu-item' });
         const [row] = twoLines(this._themed(ICON), _('Feedback & Help'),
-            _('Write to the Vietnam Linux Family community'));
+            'GitHub Issues · LocShadowVN/CaramOS-testing');
         header.add_child(row);
         return header;
     }

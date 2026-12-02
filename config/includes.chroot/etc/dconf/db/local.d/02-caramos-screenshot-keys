@@ -1,5 +1,5 @@
 [org/cinnamon/desktop/keybindings]
-custom-list=['custom0', 'custom1']
+custom-list=['custom0', 'custom1', 'custom2']
 
 [org/cinnamon/desktop/keybindings/media-keys]
 screenshot=@as []
@@ -18,3 +18,8 @@ binding=['<Super><Shift>s']
 name='Flameshot (Print Screen)'
 command='flameshot gui'
 binding=['Print']
+
+[org/cinnamon/desktop/keybindings/custom-keybindings/custom2]
+name='Ghostty Terminal (Ctrl+Alt+T)'
+command='caramos-terminal'
+binding=['<Primary><Alt>t']

@@ -661,7 +661,9 @@ operations:
     - input
     - lotus
     - i2c
-    - sudo
+    - name: sudo
+      must_exist: true
+      system: true
     - adm
     - cdrom
     - dip
@@ -674,7 +676,7 @@ doAutologin: false
 sudoersGroup: sudo
 sudoersConfigureWithGroup: true
 setRootPassword: false
-doReusePassword: true
+doReusePassword: false
 allowWeakPasswords: true
 allowWeakPasswordsDefault: true
 

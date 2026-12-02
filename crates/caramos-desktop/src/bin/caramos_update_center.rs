@@ -1218,7 +1218,7 @@ fn build_window(app: &adw::Application) {
     let header = adw::HeaderBar::new();
     header.set_title_widget(Some(&adw::WindowTitle::new(
         "CaramOS - Trung tâm cập nhật",
-        "Vietnam Linux Family",
+        "Debian 13 · LocShadowVN",
     )));
     let refresh_btn = gtk4::Button::from_icon_name("view-refresh-symbolic");
     refresh_btn.set_tooltip_text(Some("Kiểm tra lại"));

@@ -1085,6 +1085,248 @@ fn install_fcitx5_lotus_in_chroot<W: Write>(rootfs: &Path, suite: &str, writer: 
     false
 }
 
+fn pick_ghostty_deb_asset<'a>(
+    assets: &'a [LotusAsset],
+    suite: &str,
+    arch: &str,
+) -> Option<&'a LotusAsset> {
+    let suite_l = suite.to_ascii_lowercase();
+    let arch_l = arch.to_ascii_lowercase();
+    assets
+        .iter()
+        .find(|a| {
+            let l = a.name.to_ascii_lowercase();
+            l.ends_with(".deb")
+                && !l.contains("dbgsym")
+                && l.contains(&arch_l)
+                && l.contains(&suite_l)
+        })
+        .or_else(|| {
+            assets.iter().find(|a| {
+                let l = a.name.to_ascii_lowercase();
+                l.ends_with(".deb")
+                    && !l.contains("dbgsym")
+                    && l.contains(&arch_l)
+                    && l.contains("debian")
+            })
+        })
+}
+
+fn install_ghostty_in_chroot<W: Write>(
+    rootfs: &Path,
+    suite: &str,
+    arch: &str,
+    writer: &mut W,
+) -> Result<(), CaramCtlError> {
+    let rootfs_s = rootfs.to_string_lossy().to_string();
+    if !is_pkg_installed_in_chroot(rootfs, "ghostty") {
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(20))
+            .timeout_read(Duration::from_secs(240))
+            .build();
+        let gh_token = env::var("GITHUB_TOKEN")
+            .ok()
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty());
+
+        let sources = [
+            "https://api.github.com/repos/mkasberg/ghostty-ubuntu/releases/latest",
+            "https://api.github.com/repos/dariogriffo/ghostty-debian/releases/latest",
+        ];
+
+        'repo_loop: for api in sources {
+            let mut req = agent
+                .get(api)
+                .set("User-Agent", "caramos-ctl/0.1")
+                .set("Accept", "application/vnd.github+json");
+            if let Some(ref tok) = gh_token {
+                req = req.set("Authorization", &format!("Bearer {}", tok));
+            }
+            let Ok(resp) = req.call() else {
+                continue;
+            };
+            let Ok(rel) = resp.into_json::<LotusRelease>() else {
+                continue;
+            };
+            let Some(asset) = pick_ghostty_deb_asset(&rel.assets, suite, arch) else {
+                continue;
+            };
+            let mut dl_req = agent
+                .get(&asset.browser_download_url)
+                .set("User-Agent", "caramos-ctl/0.1");
+            if let Some(ref tok) = gh_token {
+                dl_req = dl_req.set("Authorization", &format!("Bearer {}", tok));
+            }
+            let Ok(dl) = dl_req.call() else {
+                continue;
+            };
+            let mut data = Vec::new();
+            if dl.into_reader().read_to_end(&mut data).is_err() || data.is_empty() {
+                continue;
+            }
+            let digest_ok = asset
+                .digest
+                .as_deref()
+                .and_then(|d| d.trim().strip_prefix("sha256:"))
+                .map(|exp| sha256_bytes(&data) == exp.to_ascii_lowercase())
+                .unwrap_or(true);
+            if !digest_ok {
+                let _ = writeln!(
+                    writer,
+                    "  [WARN] Sai chữ ký SHA-256 khi tải {}, thử nguồn dự phòng...",
+                    asset.name
+                );
+                continue;
+            }
+            let tmp_deb = rootfs.join("tmp/ghostty.deb");
+            if atomic_write_file(&tmp_deb, &data).is_err() {
+                continue;
+            }
+            let _ = Command::new("chroot")
+                .args([
+                    rootfs_s.as_str(),
+                    "/usr/bin/apt-get",
+                    "install",
+                    "-y",
+                    "--no-install-recommends",
+                    "/tmp/ghostty.deb",
+                ])
+                .env("DEBIAN_FRONTEND", "noninteractive")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            let _ = fs::remove_file(&tmp_deb);
+            if is_pkg_installed_in_chroot(rootfs, "ghostty") {
+                let _ = writeln!(
+                    writer,
+                    "  ✔ Đã cài đặt Ghostty Terminal ({}) thay thế hoàn toàn GNOME Terminal.",
+                    asset.name
+                );
+                break 'repo_loop;
+            }
+        }
+    }
+
+    if !rootfs.join("usr/bin/ghostty").is_file() {
+        return Err(CaramCtlError::CommandFailed {
+            cmd: "install ghostty".to_string(),
+            code: Some(1),
+            detail: format!(
+                "Không cài được gói Ghostty .deb cho Debian {} ({}) từ GitHub Releases",
+                suite, arch
+            ),
+        });
+    }
+
+    let ldd_out = Command::new("chroot")
+        .args([rootfs_s.as_str(), "/usr/bin/ldd", "/usr/bin/ghostty"])
+        .output()
+        .map_err(|e| CaramCtlError::Io {
+            context: "Kiểm tra ldd cho /usr/bin/ghostty".to_string(),
+            source: e,
+        })?;
+    let ldd_txt = String::from_utf8_lossy(&ldd_out.stdout);
+    if !ldd_out.status.success() || ldd_txt.contains("not found") {
+        let missing: Vec<&str> = ldd_txt
+            .lines()
+            .filter(|l| l.contains("not found"))
+            .collect();
+        return Err(CaramCtlError::CommandFailed {
+            cmd: "ldd /usr/bin/ghostty".to_string(),
+            code: ldd_out.status.code(),
+            detail: format!("Thiếu thư viện chạy cho Ghostty: {}", missing.join(" | ")),
+        });
+    }
+    Ok(())
+}
+
+pub(crate) fn patch_ghostty_desktop_entry(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().saturating_add(64));
+    let mut saw_dbus = false;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("DBusActivatable=") {
+            out.push_str("DBusActivatable=false\n");
+            saw_dbus = true;
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("Exec=") {
+            let trimmed_rest = rest.trim();
+            if trimmed_rest == "ghostty" || trimmed_rest == "/usr/bin/ghostty" {
+                out.push_str("Exec=/usr/local/bin/caramos-terminal\n");
+                continue;
+            }
+            if let Some(args) = trimmed_rest
+                .strip_prefix("/usr/bin/ghostty ")
+                .or_else(|| trimmed_rest.strip_prefix("ghostty "))
+            {
+                out.push_str("Exec=/usr/local/bin/caramos-terminal ");
+                out.push_str(args.trim());
+                out.push('\n');
+                continue;
+            }
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    if !saw_dbus && out.contains("[Desktop Entry]") {
+        out = out.replacen(
+            "[Desktop Entry]\n",
+            "[Desktop Entry]\nDBusActivatable=false\n",
+            1,
+        );
+    }
+    out
+}
+
+fn configure_ghostty_terminal(rootfs: &Path) -> Result<(), CaramCtlError> {
+    let ghostty_cfg = r##"# CaramOS — Cấu hình mặc định cho Ghostty Terminal (Debian 13)
+window-width = 110
+window-height = 28
+window-padding-x = 12
+window-padding-y = 10
+font-family = DejaVu Sans Mono
+font-size = 11
+background = #1e2124
+foreground = #f2efe9
+cursor-color = #f59f22
+selection-background = #2f7048
+selection-foreground = #ffffff
+gtk-titlebar = true
+gtk-single-instance = false
+confirm-close-surface = false
+mouse-hide-while-typing = true
+"##;
+    for rel in ["etc/skel/.config/ghostty/config", "etc/xdg/ghostty/config"] {
+        atomic_write_file(&rootfs.join(rel), ghostty_cfg.as_bytes())?;
+    }
+
+    let wrapper = b"#!/bin/sh\nexec /usr/local/bin/caramos-ui launch-terminal \"$@\"\n";
+    atomic_write_file_mode(
+        &rootfs.join("usr/local/bin/caramos-terminal"),
+        wrapper,
+        0o755,
+    )?;
+
+    let _ = fs::remove_file(rootfs.join("usr/share/applications/org.gnome.Terminal.desktop"));
+    let ghostty_desktop = rootfs.join("usr/share/applications/com.mitchellh.ghostty.desktop");
+    if let Ok(raw) = fs::read_to_string(&ghostty_desktop) {
+        let patched = patch_ghostty_desktop_entry(&raw);
+        atomic_write_file_mode(&ghostty_desktop, patched.as_bytes(), 0o644)?;
+    }
+
+    // Bảo đảm mọi người dùng mới tạo qua Calamares đều tự nạp script tắt Telex cho terminal & sudo
+    let skel_bashrc = rootfs.join("etc/skel/.bashrc");
+    let guard_snippet = "\n# CaramOS: tắt Telex trong terminal khi gõ mật khẩu sudo\nif [ -f /etc/profile.d/caramos-terminal-sudo.sh ]; then\n    . /etc/profile.d/caramos-terminal-sudo.sh\nfi\n";
+    let cur_bashrc = fs::read_to_string(&skel_bashrc).unwrap_or_default();
+    if !cur_bashrc.contains("caramos-terminal-sudo.sh") {
+        let mut next = cur_bashrc;
+        next.push_str(guard_snippet);
+        atomic_write_file(&skel_bashrc, next.as_bytes())?;
+    }
+    Ok(())
+}
+
 fn stage_and_collect_extra_debs(
     rootfs: &Path,
     explicit_debs: &[PathBuf],
@@ -1226,7 +1468,7 @@ EnumerateSkipFirst=False
 
 [Behavior]
 ActiveByDefault=True
-ShareInputState=All
+ShareInputState=Program
 PreeditEnabledByDefault=True
 ShowInputMethodInformation=True
 ShowInputMethodInformationWhenFocusIn=False
@@ -1671,8 +1913,37 @@ impl IsoBuildPipeline {
                 "apt-get update",
             );
             let ok = install_fcitx5_lotus_in_chroot(&self.rootfs_dir, &self.config.suite, writer);
+            install_ghostty_in_chroot(
+                &self.rootfs_dir,
+                &self.config.suite,
+                &self.config.arch,
+                writer,
+            )?;
             install_staged_extra_debs(&self.rootfs_dir, &staged_debs, writer)?;
             caramos_assets::install_caramos_desktop_assets(&self.rootfs_dir, &version, writer)?;
+            configure_ghostty_terminal(&self.rootfs_dir)?;
+            let _ = run_chroot_if_present(
+                &self.rootfs_dir,
+                "/usr/bin/update-alternatives",
+                &[
+                    "--install",
+                    "/usr/bin/x-terminal-emulator",
+                    "x-terminal-emulator",
+                    "/usr/local/bin/caramos-terminal",
+                    "70",
+                ],
+                "update-alternatives install caramos-terminal",
+            );
+            let _ = run_chroot_if_present(
+                &self.rootfs_dir,
+                "/usr/bin/update-alternatives",
+                &[
+                    "--set",
+                    "x-terminal-emulator",
+                    "/usr/local/bin/caramos-terminal",
+                ],
+                "update-alternatives set caramos-terminal",
+            );
             verify_calamares_in_chroot(&self.rootfs_dir)?;
             let _ = writeln!(
                 writer,
@@ -1723,6 +1994,7 @@ impl IsoBuildPipeline {
         };
 
         write_fcitx5_profile_and_config(&self.rootfs_dir, lotus_installed)?;
+        configure_ghostty_terminal(&self.rootfs_dir)?;
         self.configure_cinnamon_caramos_desktop()?;
 
         if !self.config.dry_run {
@@ -1811,8 +2083,8 @@ impl IsoBuildPipeline {
              VERSION_CODENAME={s}\n\
              ID=caramos\n\
              ID_LIKE=debian\n\
-             HOME_URL=\"https://caramos.vietnamlinuxfamily.net/\"\n\
-             SUPPORT_URL=\"https://vietnamlinuxfamily.net/\"\n\
+             HOME_URL=\"https://github.com/LocShadowVN/CaramOS-testing\"\n\
+             SUPPORT_URL=\"https://github.com/LocShadowVN/CaramOS-testing/issues\"\n\
              BUG_REPORT_URL=\"https://github.com/LocShadowVN/CaramOS-testing/issues\"\n",
             v = version,
             s = self.config.suite
@@ -2399,6 +2671,44 @@ mod tests {
         assert!(lg.contains("vi_VN.UTF-8 UTF-8"));
         assert!(lg.contains("en_US.UTF-8 UTF-8"));
         assert!(lg.contains("C.UTF-8 UTF-8"));
+        let fcitx_cfg =
+            fs::read_to_string(work.join("rootfs/etc/skel/.config/fcitx5/config")).unwrap();
+        assert!(fcitx_cfg.contains("ShareInputState=Program"));
+        assert!(work.join("rootfs/usr/local/bin/caramos-terminal").is_file());
+        let ghostty_cfg =
+            fs::read_to_string(work.join("rootfs/etc/skel/.config/ghostty/config")).unwrap();
+        assert!(ghostty_cfg.contains("window-width = 110"));
+        assert!(ghostty_cfg.contains("gtk-single-instance = false"));
+        let skel_bashrc = fs::read_to_string(work.join("rootfs/etc/skel/.bashrc")).unwrap();
+        assert!(skel_bashrc.contains("caramos-terminal-sudo.sh"));
+    }
+
+    #[test]
+    fn ghostty_asset_picker_and_desktop_patcher_work() {
+        let assets = vec![
+            LotusAsset {
+                name: "ghostty-dbgsym_1.4.0_amd64_trixie.deb".to_string(),
+                browser_download_url: "https://example.invalid/dbg.deb".to_string(),
+                digest: None,
+            },
+            LotusAsset {
+                name: "ghostty_1.4.0-0~ppa2_arm64_trixie.deb".to_string(),
+                browser_download_url: "https://example.invalid/arm.deb".to_string(),
+                digest: None,
+            },
+            LotusAsset {
+                name: "ghostty_1.4.0-0~ppa2_amd64_trixie.deb".to_string(),
+                browser_download_url: "https://example.invalid/amd64.deb".to_string(),
+                digest: None,
+            },
+        ];
+        let picked = pick_ghostty_deb_asset(&assets, "trixie", "amd64").unwrap();
+        assert_eq!(picked.name, "ghostty_1.4.0-0~ppa2_amd64_trixie.deb");
+
+        let desktop = "[Desktop Entry]\nName=Ghostty\nExec=/usr/bin/ghostty --gtk-single-instance=true\nDBusActivatable=true\n";
+        let patched = patch_ghostty_desktop_entry(desktop);
+        assert!(patched.contains("Exec=/usr/local/bin/caramos-terminal --gtk-single-instance=true"));
+        assert!(patched.contains("DBusActivatable=false"));
     }
 
     #[test]

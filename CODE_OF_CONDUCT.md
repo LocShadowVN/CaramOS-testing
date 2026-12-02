@@ -30,7 +30,7 @@ Quy tắc này áp dụng trong tất cả các không gian của dự án: GitH
 
 ## Thực thi
 
-Các trường hợp vi phạm có thể được báo cáo qua [Issues](https://github.com/VN-Linux-Family/CaramOS/issues) hoặc liên hệ trực tiếp với đội ngũ quản lý dự án. Mọi báo cáo sẽ được xem xét và xử lý phù hợp.
+Các trường hợp vi phạm hoặc báo cáo sự cố có thể được gửi qua [GitHub Issues](https://github.com/LocShadowVN/CaramOS-testing/issues) hoặc liên hệ trực tiếp với đội ngũ phát triển. Mọi báo cáo sẽ được xem xét và xử lý phù hợp.
 
 Đội ngũ quản lý có quyền xoá, chỉnh sửa, hoặc từ chối comment, commit, code, issue, và các đóng góp khác không phù hợp với quy tắc ứng xử này.
 
@@ -42,5 +42,5 @@ Quy tắc này được điều chỉnh từ [Contributor Covenant](https://www.
 
 <p align="center">
   <strong>CaramOS</strong> — Sweet & Simple Linux<br>
-  <a href="https://github.com/VN-Linux-Family/CaramOS">github.com/VN-Linux-Family/CaramOS</a>
+  <a href="https://github.com/LocShadowVN/CaramOS-testing">github.com/LocShadowVN/CaramOS-testing</a>
 </p>

@@ -6,12 +6,16 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use std::time::{Duration, Instant};
+
 #[derive(Debug, Subcommand)]
 pub enum ControlAction {
     /// Xuất trạng thái hiện tại dạng JSON gọn
     Status,
     /// Đổi chế độ Sáng / Tối đồng bộ GTK, Cinnamon, WM, Portal, biểu tượng & hình nền mặc định
     ToggleDark,
+    /// Đặt tường minh chế độ Sáng hoặc Tối (`dark` / `light` / `true` / `false`)
+    SetDark { mode: String },
     /// Áp màu nhấn CaramOS (#RRGGBB) cho Control Center & ứng dụng GTK3/GTK4
     SetAccent { hex: String },
     /// Chuyển chế độ nguồn (performance | balanced | power-saver)
@@ -271,8 +275,22 @@ fn is_caramos_default_wallpaper(uri: &str) -> bool {
         || cleaned.ends_with("/default.png")
 }
 
+fn parse_dark_mode_arg(raw: &str) -> Result<bool, CaramUiError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "dark" | "true" | "1" | "on" | "yes" => Ok(true),
+        "light" | "false" | "0" | "off" | "no" => Ok(false),
+        other => Err(CaramUiError::InvalidArgs(format!(
+            "Chế độ giao diện không hợp lệ '{}'. Dùng 'dark' hoặc 'light'.",
+            other
+        ))),
+    }
+}
+
 fn toggle_dark_mode() {
-    let next_dark = !is_dark_mode();
+    set_dark_mode(!is_dark_mode());
+}
+
+fn set_dark_mode(next_dark: bool) {
     let light_wp = find_themed_wallpaper(false);
     let dark_wp = find_themed_wallpaper(true);
     let current_wp = cmd_stdout(
@@ -540,6 +558,7 @@ fn run_whitelisted_action(name: &str) -> Result<(), CaramUiError> {
         "drivers" => spawn_detached("/usr/local/bin/caramos-driver-check", &[]),
         "updates" => spawn_detached("/usr/local/bin/caramos-update-center", &[]),
         "help" => spawn_detached("/usr/local/bin/caramos-help", &[]),
+        "guide" => spawn_detached("/usr/local/bin/caramos-help", &["--guide"]),
         "settings" => spawn_detached("cinnamon-settings", &[]),
         "network" => spawn_detached("cinnamon-settings", &["network"]),
         "bluetooth" => spawn_detached("blueman-manager", &[]),
@@ -566,6 +585,11 @@ pub fn run_control_command(action: ControlAction) -> Result<(), CaramUiError> {
         }
         ControlAction::ToggleDark => {
             toggle_dark_mode();
+            Ok(())
+        }
+        ControlAction::SetDark { mode } => {
+            let dark = parse_dark_mode_arg(&mode)?;
+            set_dark_mode(dark);
             Ok(())
         }
         ControlAction::SetAccent { hex } => set_accent_color(&hex),
@@ -1098,9 +1122,56 @@ deb http://security.debian.org/debian-security trixie-security main contrib non-
     out
 }
 
+/// Kiểm tra nội dung `/etc/sudoers` đã có quy tắc cấp quyền cho nhóm `%sudo` hay chưa.
+pub(crate) fn sudoers_content_grants_sudo_group(raw: &str) -> bool {
+    raw.lines().any(|line| {
+        let trimmed = line.trim();
+        !trimmed.starts_with('#') && trimmed.starts_with("%sudo") && trimmed.contains("ALL")
+    })
+}
+
+/// Bảo đảm người dùng vừa cài đặt có đủ nhóm `sudo`, tệp `/etc/sudoers.d/10-installer` hợp lệ
+/// và hệ thống luôn cấp quyền `sudo` chuẩn Debian.
+fn ensure_installed_users_sudo_and_sudoers() {
+    let _ = run_quiet("groupadd", &["-r", "-f", "sudo"]);
+    if let Ok(passwd) = fs::read_to_string("/etc/passwd") {
+        for (username, _) in parse_passwd_human_users(&passwd) {
+            if username != "user" {
+                let _ = run_quiet("usermod", &["-aG", "sudo", &username]);
+            }
+        }
+    }
+
+    let installer_dropin = Path::new("/etc/sudoers.d/10-installer");
+    if installer_dropin.is_file() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(installer_dropin, fs::Permissions::from_mode(0o440));
+        }
+        if Path::new("/usr/sbin/visudo").is_file()
+            && !run_quiet("/usr/sbin/visudo", &["-cf", "/etc/sudoers.d/10-installer"])
+        {
+            let _ = fs::remove_file(installer_dropin);
+        }
+    }
+
+    let main_sudoers_ok = fs::read_to_string("/etc/sudoers")
+        .map(|raw| sudoers_content_grants_sudo_group(&raw))
+        .unwrap_or(false);
+    if !main_sudoers_ok && !installer_dropin.is_file() {
+        let _ = atomic_write_bytes_with_mode(
+            Path::new("/etc/sudoers.d/10-caramos-sudo"),
+            b"%sudo ALL=(ALL:ALL) ALL\n",
+            0o440,
+        );
+    }
+}
+
 pub fn run_post_install() -> Result<(), CaramUiError> {
     let _ = run_quiet("systemd-sysusers", &[]);
     run_ensure_lotus_users()?;
+    ensure_installed_users_sudo_and_sudoers();
 
     if let Ok(passwd) = fs::read_to_string("/etc/passwd") {
         for (_, home_dir) in parse_passwd_human_users(&passwd) {
@@ -1548,6 +1619,66 @@ pub fn run_calamares(
     }
 }
 
+/// Quyết định xem có nên thử lại Ghostty ở chế độ OpenGL phần mềm (`llvmpipe` — OpenGL 4.5 trên Mesa 25)
+/// khi tiến trình vừa thoát lỗi nhanh (< 4 giây) trên GPU đời cũ hoặc máy ảo không hỗ trợ OpenGL 4.3 phần cứng.
+pub(crate) fn should_retry_ghostty_software_gl(
+    exit_code: Option<i32>,
+    elapsed: Duration,
+    already_software: bool,
+) -> bool {
+    !already_software && exit_code != Some(0) && elapsed < Duration::from_secs(4)
+}
+
+/// Khởi chạy Terminal mặc định của CaramOS (**Ghostty**) với cơ chế tự chuyển sang Mesa `llvmpipe`
+/// nếu GPU phần cứng hoặc máy ảo thiếu ngữ cảnh OpenGL 4.3.
+pub fn run_launch_terminal(args: &[String]) -> Result<(), CaramUiError> {
+    let ghostty_bin = ["/usr/bin/ghostty", "/usr/local/bin/ghostty", "ghostty"]
+        .into_iter()
+        .find(|p| !p.starts_with('/') || Path::new(p).is_file())
+        .unwrap_or("ghostty");
+
+    let already_software = env::var("LIBGL_ALWAYS_SOFTWARE")
+        .map(|v| matches!(v.trim(), "1" | "true" | "TRUE"))
+        .unwrap_or(false);
+
+    let started = Instant::now();
+    let status = Command::new(ghostty_bin)
+        .args(args)
+        .status()
+        .map_err(|e| CaramUiError::Io {
+            context: format!("Khởi chạy Ghostty ({})", ghostty_bin),
+            source: e,
+        })?;
+
+    if status.success() {
+        return Ok(());
+    }
+
+    if should_retry_ghostty_software_gl(status.code(), started.elapsed(), already_software) {
+        let retry_status = Command::new(ghostty_bin)
+            .args(args)
+            .env("LIBGL_ALWAYS_SOFTWARE", "1")
+            .env("GALLIUM_DRIVER", "llvmpipe")
+            .status()
+            .map_err(|e| CaramUiError::Io {
+                context: "Khởi chạy lại Ghostty với Mesa llvmpipe".to_string(),
+                source: e,
+            })?;
+        if retry_status.success() {
+            return Ok(());
+        }
+        return Err(CaramUiError::SystemCommand(format!(
+            "Ghostty thoát với mã {} (kể cả chế độ OpenGL phần mềm)",
+            retry_status.code().unwrap_or(-1)
+        )));
+    }
+
+    Err(CaramUiError::SystemCommand(format!(
+        "Ghostty thoát với mã {}",
+        status.code().unwrap_or(-1)
+    )))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod tests {
@@ -1663,5 +1794,40 @@ mod tests {
             resolve_xauthority_from(Some("../etc/passwd"), None, tmp.path()),
             Some(xauth)
         );
+    }
+
+    #[test]
+    fn dark_mode_sudoers_and_ghostty_fallback_helpers_work() {
+        assert_eq!(parse_dark_mode_arg("dark").ok(), Some(true));
+        assert_eq!(parse_dark_mode_arg("LIGHT").ok(), Some(false));
+        assert!(parse_dark_mode_arg("sepia").is_err());
+
+        assert!(sudoers_content_grants_sudo_group(
+            "# comment\n%sudo   ALL=(ALL:ALL) ALL\n"
+        ));
+        assert!(!sudoers_content_grants_sudo_group(
+            "# %sudo ALL=(ALL:ALL) ALL\nroot ALL=(ALL:ALL) ALL\n"
+        ));
+
+        assert!(should_retry_ghostty_software_gl(
+            Some(1),
+            Duration::from_millis(800),
+            false
+        ));
+        assert!(!should_retry_ghostty_software_gl(
+            Some(1),
+            Duration::from_millis(800),
+            true
+        ));
+        assert!(!should_retry_ghostty_software_gl(
+            Some(1),
+            Duration::from_secs(10),
+            false
+        ));
+        assert!(!should_retry_ghostty_software_gl(
+            Some(0),
+            Duration::from_millis(300),
+            false
+        ));
     }
 }

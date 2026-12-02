@@ -112,7 +112,8 @@ font-message='Be Vietnam Pro 14'
 font-time='Be Vietnam Pro 64'
 
 [org.cinnamon.desktop.default-applications.terminal]
-exec='gnome-terminal'
+exec='caramos-terminal'
+exec-arg='-e'
 
 [org.cinnamon.desktop.keybindings.media-keys]
 screenshot=@as []
@@ -123,8 +124,4 @@ area-screenshot=@as []
 area-screenshot-clip=@as []
 
 [org.cinnamon.desktop.keybindings]
-custom-list=['custom0', 'custom1']
-
-[org.gnome.Terminal.Legacy.Profile]
-default-size-columns=110
-default-size-rows=28
+custom-list=['custom0', 'custom1', 'custom2']
