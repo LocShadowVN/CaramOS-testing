@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Báo lỗi &amp; Góp ý — CaramOS</title>
+  <meta name="description" content="Cổng gửi báo lỗi, hỗ trợ driver và góp ý chính thức cho CaramOS (Debian 13) — không cần tài khoản GitHub.">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <div class="brand">
+        <div class="brand-badge" aria-hidden="true">★</div>
+        <div>
+          <h1>CaramOS · Báo lỗi &amp; Góp ý</h1>
+          <p class="subtitle">Gửi trực tiếp tới nhà phát triển — không cần tài khoản GitHub</p>
+        </div>
+      </div>
+      <nav class="tabs" role="tablist" aria-label="Chế độ cổng báo cáo">
+        <button id="tab-submit" class="tab active" type="button" role="tab" aria-selected="true">Gửi báo cáo</button>
+        <button id="tab-track" class="tab" type="button" role="tab" aria-selected="false">Tra cứu mã phiếu</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <section id="panel-submit" class="card">
+      <h2>Soạn báo lỗi hoặc góp ý</h2>
+      <p class="muted">
+        Thông tin của bạn sẽ được chuyển thẳng vào danh sách xử lý của CaramOS và cấp ngay một mã theo dõi (ví dụ: <code>#12</code>).
+        Nếu bạn đang dùng CaramOS, ứng dụng <strong>Báo lỗi &amp; Góp ý</strong> (biểu tượng <code>?</code> ở góc phải thanh tác vụ) sẽ tự động đính kèm cấu hình phần cứng đã ẩn danh.
+      </p>
+
+      <form id="report-form" novalidate>
+        <div class="honeypot" aria-hidden="true">
+          <label for="website">Website</label>
+          <input id="website" name="website" type="text" tabindex="-1" autocomplete="off">
+        </div>
+
+        <fieldset class="kind-grid">
+          <legend>Chọn loại báo cáo</legend>
+          <label class="kind-pill">
+            <input type="radio" name="kind" value="bug" checked>
+            <span><strong>Báo lỗi</strong><small>Ứng dụng hoặc hệ thống gặp sự cố</small></span>
+          </label>
+          <label class="kind-pill">
+            <input type="radio" name="kind" value="driver">
+            <span><strong>Hỗ trợ driver</strong><small>Wi-Fi, âm thanh, GPU, máy in</small></span>
+          </label>
+          <label class="kind-pill">
+            <input type="radio" name="kind" value="os">
+            <span><strong>Hỏi đáp</strong><small>Cần hướng dẫn cách sử dụng</small></span>
+          </label>
+          <label class="kind-pill">
+            <input type="radio" name="kind" value="feedback">
+            <span><strong>Góp ý</strong><small>Ý tưởng cải tiến CaramOS</small></span>
+          </label>
+        </fieldset>
+
+        <div class="field">
+          <label for="title">Tiêu đề ngắn <span class="muted">(không bắt buộc)</span></label>
+          <input id="title" name="title" type="text" maxlength="120" placeholder="Ví dụ: Không kết nối được Wi-Fi sau khi cài đặt...">
+        </div>
+
+        <div class="field">
+          <div class="field-head">
+            <label for="message">Mô tả chi tiết <span class="req">*</span></label>
+            <span id="char-count" class="muted">0 / 5000</span>
+          </div>
+          <textarea id="message" name="message" rows="6" maxlength="5000" required placeholder="Kể rõ thao tác bạn vừa làm, lỗi hiển thị và kết quả bạn mong đợi..."></textarea>
+        </div>
+
+        <div class="grid-2">
+          <div class="field">
+            <label for="version">Phiên bản CaramOS</label>
+            <input id="version" name="version" type="text" maxlength="80" placeholder="Ví dụ: 0.1.0-testing.9">
+          </div>
+          <div class="field">
+            <label for="contact">Liên hệ bổ sung <span class="muted">(không bắt buộc)</span></label>
+            <input id="contact" name="contact" type="text" maxlength="200" placeholder="Email, Telegram hoặc GitHub nếu muốn trao đổi thêm">
+          </div>
+        </div>
+
+        <details class="diag-box">
+          <summary>Đính kèm nhật ký lỗi / thông tin phần cứng (không bắt buộc)</summary>
+          <textarea id="diagnostics" name="diagnostics" rows="6" maxlength="25000" placeholder="Dán báo cáo phần cứng từ Trình kiểm tra driver hoặc log lỗi (nhớ ẩn thông tin cá nhân nếu có)..."></textarea>
+        </details>
+
+        <div id="turnstile-wrap" class="turnstile-wrap" hidden></div>
+
+        <div id="form-error" class="alert alert-error" hidden></div>
+
+        <div class="actions">
+          <span id="form-hint" class="muted">Nhập tối thiểu 10 ký tự để gửi.</span>
+          <button id="submit-btn" class="btn btn-primary" type="submit" disabled>Gửi báo cáo</button>
+        </div>
+      </form>
+
+      <div id="submit-success" class="result-box" hidden>
+        <h3 id="success-title">Đã gửi báo cáo thành công!</h3>
+        <p id="success-desc"></p>
+        <div class="actions-inline">
+          <a id="success-track-link" class="btn btn-primary" href="#">Xem trạng thái phiếu</a>
+          <button id="new-report-btn" class="btn btn-outline" type="button">Viết báo cáo khác</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="panel-track" class="card" hidden>
+      <h2>Tra cứu trạng thái báo cáo</h2>
+      <p class="muted">Nhập mã số phiếu bạn nhận được sau khi gửi (ví dụ: <code>12</code> hoặc <code>#12</code>) để xem tiến độ xử lý và phản hồi từ đội ngũ CaramOS.</p>
+
+      <form id="track-form" class="track-row">
+        <input id="ticket-input" type="text" inputmode="numeric" placeholder="Nhập mã phiếu, ví dụ: 12" required>
+        <button id="track-btn" class="btn btn-primary" type="submit">Kiểm tra</button>
+      </form>
+
+      <div id="track-error" class="alert alert-error" hidden></div>
+      <div id="track-result" class="ticket-view" hidden></div>
+    </section>
+  </main>
+
+  <footer class="footer container">
+    <span>CaramOS Report Portal · Host miễn phí trên Cloudflare Pages</span>
+  </footer>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>

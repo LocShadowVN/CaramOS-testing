@@ -406,27 +406,38 @@ fn scan_apt_upgradable() -> Vec<(String, String)> {
 
 fn scan_flatpak_updates() -> Vec<(String, String)> {
     let mut items = Vec::new();
-    let Ok(out) = Command::new("flatpak")
-        .args(["remote-ls", "--updates", "--columns=application,name"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-    else {
-        return items;
-    };
-    for line in String::from_utf8_lossy(&out.stdout).lines() {
-        let mut cols = line.split('\t');
-        let app_id = cols.next().unwrap_or("").trim().to_string();
-        if app_id.is_empty() {
+    let mut seen = std::collections::HashSet::new();
+    for scope in ["--user", "--system"] {
+        let Ok(out) = Command::new("flatpak")
+            .args([
+                "remote-ls",
+                scope,
+                "--updates",
+                "--columns=application,name",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output()
+        else {
+            continue;
+        };
+        if !out.status.success() {
             continue;
         }
-        let title = cols
-            .next()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(app_id.as_str())
-            .to_string();
-        items.push((title, app_id));
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let mut cols = line.split('\t');
+            let app_id = cols.next().unwrap_or("").trim().to_string();
+            if app_id.is_empty() || !seen.insert(app_id.clone()) {
+                continue;
+            }
+            let title = cols
+                .next()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(app_id.as_str())
+                .to_string();
+            items.push((title, app_id));
+        }
     }
     items
 }
@@ -486,6 +497,7 @@ const OTA_ALLOWED_PREFIXES: &[&str] = &[
     "boot/grub/themes/caramos/",
     "etc/caramos-version",
     "etc/caramos-release",
+    "etc/caramos-report-url",
 ];
 
 fn normalize_ota_entry(raw: &str) -> Option<&str> {
@@ -576,9 +588,10 @@ fn run_privileged_set_channel(channel: &str) -> Result<(), CaramDesktopError> {
 
 fn tar_listing(args: &[&str], bundle: &str) -> Result<Vec<String>, CaramDesktopError> {
     let out = Command::new("tar")
+        .arg("--quoting-style=literal")
         .args(args)
         .arg(bundle)
-        .env("LC_ALL", "C")
+        .env("LC_ALL", "C.UTF-8")
         .output()
         .map_err(|e| CaramDesktopError::SpawnFailed {
             binary: "tar".to_string(),
@@ -594,6 +607,40 @@ fn tar_listing(args: &[&str], bundle: &str) -> Result<Vec<String>, CaramDesktopE
         .lines()
         .map(ToString::to_string)
         .collect())
+}
+
+fn validate_ota_tar_entry(name: &str, verbose_line: &str) -> bool {
+    let kind = verbose_line.chars().next().unwrap_or('?');
+    if !validate_ota_entry_path(name) {
+        return false;
+    }
+    match kind {
+        '-' | 'd' => true,
+        'l' => {
+            // Chỉ chấp nhận symlink tương đối cùng vùng cho phép (không bắt đầu bằng `/`, không chứa `..` hay `\`).
+            let Some((_, raw_target)) = verbose_line.rsplit_once(" -> ") else {
+                return false;
+            };
+            let target = raw_target.trim();
+            if target.is_empty()
+                || target.starts_with('/')
+                || target.contains('\\')
+                || target.contains('\0')
+                || target.split('/').any(|seg| seg == "..")
+            {
+                return false;
+            }
+            let Some(rel_name) = normalize_ota_entry(name) else {
+                return false;
+            };
+            let resolved = match rel_name.rsplit_once('/') {
+                Some((parent, _)) => format!("{}/{}", parent, target),
+                None => target.to_string(),
+            };
+            validate_ota_entry_path(&resolved)
+        }
+        _ => false,
+    }
 }
 
 fn apply_ota_bundle(bundle_path: &str, new_version: &str) -> Result<(), CaramDesktopError> {
@@ -619,9 +666,7 @@ fn apply_ota_bundle(bundle_path: &str, new_version: &str) -> Result<(), CaramDes
         });
     }
     for (name, line) in names.iter().zip(verbose.iter()) {
-        // Chỉ cho phép tệp thường và thư mục: chặn symlink/hardlink/thiết bị trỏ ra ngoài vùng an toàn.
-        let kind = line.chars().next().unwrap_or('?');
-        if !matches!(kind, '-' | 'd') || !validate_ota_entry_path(name) {
+        if !validate_ota_tar_entry(name, line) {
             return Err(CaramDesktopError::InvalidTarget {
                 arg: name.clone(),
                 reason: "Gói OTA chứa mục ngoài vùng cho phép của CaramOS",
@@ -631,6 +676,7 @@ fn apply_ota_bundle(bundle_path: &str, new_version: &str) -> Result<(), CaramDes
 
     let out = Command::new("tar")
         .args([
+            "--unlink-first",
             "--no-same-owner",
             "--no-overwrite-dir",
             "--no-same-permissions",
@@ -1764,6 +1810,21 @@ mod tests {
         ));
         assert!(!validate_ota_entry_path("/etc/passwd"));
         assert!(!validate_ota_entry_path("usr/bin/sudo"));
+        assert!(validate_ota_entry_path(
+            "./usr/share/caramos/templates/vi/Trình chiếu PowerPoint.pptx"
+        ));
+        assert!(validate_ota_tar_entry(
+            "./usr/share/backgrounds/caramos/default.png",
+            "lrwxrwxrwx root/root 0 2026-01-01 00:00 ./usr/share/backgrounds/caramos/default.png -> 03-sage-mist-2k.jpg"
+        ));
+        assert!(!validate_ota_tar_entry(
+            "./usr/share/backgrounds/caramos/evil.png",
+            "lrwxrwxrwx root/root 0 2026-01-01 00:00 ./usr/share/backgrounds/caramos/evil.png -> /etc/shadow"
+        ));
+        assert!(!validate_ota_tar_entry(
+            "./usr/share/backgrounds/caramos/evil2.png",
+            "lrwxrwxrwx root/root 0 2026-01-01 00:00 ./usr/share/backgrounds/caramos/evil2.png -> ../../../../etc/shadow"
+        ));
     }
 
     #[test]

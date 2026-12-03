@@ -122,6 +122,7 @@ window-screenshot=@as []
 window-screenshot-clip=@as []
 area-screenshot=@as []
 area-screenshot-clip=@as []
+terminal=@as []
 
 [org.cinnamon.desktop.keybindings]
 custom-list=['custom0', 'custom1', 'custom2']

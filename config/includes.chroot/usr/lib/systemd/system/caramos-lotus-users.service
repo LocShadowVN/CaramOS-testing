@@ -1,6 +1,7 @@
 [Unit]
 Description=Ensure Fcitx5 Lotus Uinput service and groups for CaramOS human users
 After=systemd-user-sessions.service
+Before=display-manager.service lightdm.service
 
 [Service]
 Type=oneshot

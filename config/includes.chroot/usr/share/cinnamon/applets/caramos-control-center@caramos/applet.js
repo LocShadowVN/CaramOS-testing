@@ -474,10 +474,18 @@ class NetworkManagerWifiBackend {
 
     requestScan() {
         if (!this._state.device || !this._state.enabled) return false;
+        const device = this._state.device;
         try {
             this._state.scanning = true;
             this._onChanged(this._state);
-            this._state.device.request_scan(null);
+            device.request_scan_async(null, (_dev, res) => {
+                try {
+                    device.request_scan_finish(res);
+                } catch (e) {
+                    global.logError(e);
+                }
+                if (!this._disposed) this.refresh();
+            });
             return true;
         } catch (e) {
             global.logError(e);
@@ -492,8 +500,20 @@ class NetworkManagerWifiBackend {
         if (network.active) {
             const activeConnection = this._state.device.active_connection;
             if (!activeConnection) return false;
-            this._client.deactivate_connection(activeConnection, null);
-            return true;
+            try {
+                this._client.deactivate_connection_async(activeConnection, null, (_client, result) => {
+                    try {
+                        this._client.deactivate_connection_finish(result);
+                    } catch (e) {
+                        global.logError(e);
+                    }
+                    if (!this._disposed) this.refresh();
+                });
+                return true;
+            } catch (e) {
+                global.logError(e);
+                return false;
+            }
         }
         const onActivated = (_client, result) => {
             try {
@@ -1016,7 +1036,7 @@ class PowerProfilesBackend {
             profiles,
             activeProfile: typeof activeProfile === 'string' ? activeProfile : '',
             performanceDegraded: typeof performanceDegraded === 'string' ? performanceDegraded : '',
-            pendingProfile: this._state.pendingProfile === activeProfile ? '' : this._state.pendingProfile,
+            pendingProfile: '',
             error: '',
         };
         this._notify();
@@ -1050,6 +1070,7 @@ class PowerProfilesBackend {
                 if (this._disposed || generation !== this._generation) return;
                 try {
                     Gio.DBus.system.call_finish(result);
+                    this._refresh();
                 } catch (e) {
                     if (this._cancellable.is_cancelled()) return;
                     global.logError(e);
@@ -2444,6 +2465,7 @@ class CaramOSControlCenterApplet extends Applet.IconApplet {
                 this._addOneShot(1, () => this._focusFirstControl(this._container));
                 this._refreshVpnState();
             } else {
+                if (this._bluezBackend) this._bluezBackend.stopDiscovery();
                 this._restoreFocus();
             }
         });
@@ -3087,6 +3109,9 @@ class CaramOSControlCenterApplet extends Applet.IconApplet {
                 ccDebug('inline-close-complete', { menuOpen: this.menu.isOpen, focus: ccActorDebug(global.stage.key_focus) });
             },
         });
+        if (closingKind === 'bluetooth' && this._bluezBackend) {
+            this._bluezBackend.stopDiscovery();
+        }
         this._expandedBody = null;
         this._expandedKind = null;
         this._anchorRow = null;
@@ -3113,6 +3138,9 @@ class CaramOSControlCenterApplet extends Applet.IconApplet {
     _openInlinePanel(kind, iconName, title, fillFn, anchorRow) {
         ccDebug('inline-open', { kind, focus: ccActorDebug(global.stage.key_focus), anchor: ccActorDebug(anchorRow) });
         if (!this._expandedPanel || !this._container || !anchorRow) return;
+        if (this._expandedKind === 'bluetooth' && kind !== 'bluetooth' && this._bluezBackend) {
+            this._bluezBackend.stopDiscovery();
+        }
         this._inlineFocusTarget = anchorRow === this._audioOutputGroup ? this._volumeRow.detailsButton
             : anchorRow === this._audioInputGroup ? this._micRow.detailsButton : anchorRow;
         this._inlineAnimationGeneration++;
@@ -4228,7 +4256,6 @@ class CaramOSControlCenterApplet extends Applet.IconApplet {
     }
 
     _setVpnUi(state) {
-        if (this._vpnState && this._vpnState.error && !state.error) state.error = this._vpnState.error;
         this._vpnState = state;
         if (!this._vpnTile) return;
         const active = state.profiles.filter(profile => profile.active);
@@ -4272,9 +4299,16 @@ class CaramOSControlCenterApplet extends Applet.IconApplet {
         this._setSplitTileState(this._vpnTile, active, true);
         spawnArgvChecked(['nmcli', 'connection', active ? 'up' : 'down', 'uuid', profile.uuid], (success, error) => {
             this._vpnActionPending = false;
-            this._vpnState.error = success ? '' : error || _('Could not change the VPN connection');
+            if (!success) {
+                this._setVpnUi({
+                    ...this._vpnState,
+                    loading: false,
+                    error: error || _('Could not change the VPN connection'),
+                });
+                return;
+            }
             this._refreshVpnState();
-            if (success) this._scheduleVpnRefresh();
+            this._scheduleVpnRefresh();
         });
     }
 
@@ -4467,7 +4501,9 @@ class CaramOSControlCenterApplet extends Applet.IconApplet {
         this._wifiActionPending = true;
         this._setSplitTileState(this._wifiTile, !network.active, true);
         if (!this._wifiBackend.activate(network)) {
+            this._wifiActionPending = false;
             this._wifiPendingTarget = null;
+            this._setSplitTileState(this._wifiTile, !!network.active, false);
             this._openSettings('networkSettings');
         }
     }

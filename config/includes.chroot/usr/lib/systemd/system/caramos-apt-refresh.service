@@ -1,5 +1,6 @@
 [Unit]
 Description=CaramOS Daily APT Metadata Refresh
+ConditionKernelCommandLine=!boot=live
 Wants=network-online.target
 After=network-online.target
 

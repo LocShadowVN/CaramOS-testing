@@ -16,9 +16,10 @@
 use caramos_desktop::{
     build_caramos_logo_image, install_caramos_css, invoke_self_pkexec, is_live_environment,
     launch_caramos_help_bug, load_saved_fingerprint, read_caramos_version, redact_sensitive_log,
-    run_full_hardware_scan, run_privileged_apt_install, run_privileged_install_canon_capt_v271,
-    save_fingerprint, user_xdg_desktop_dir, CanonCaptAction, CaramDesktopError, DriverScanReport,
-    DriverStatus, HardwareCategory, HardwareFinding,
+    register_connected_canon_capt_v271_queues, run_full_hardware_scan, run_privileged_apt_install,
+    run_privileged_install_canon_capt_v271, save_fingerprint, user_xdg_desktop_dir,
+    CanonCaptAction, CaramDesktopError, DriverScanReport, DriverStatus, HardwareCategory,
+    HardwareFinding,
 };
 use gtk4::{gio, glib};
 use libadwaita as adw;
@@ -113,6 +114,10 @@ fn main() -> ExitCode {
             return exit_from(run_privileged_apt_install(&targets));
         }
         Some("--pkexec-canon-capt") => return exit_from(run_privileged_install_canon_capt_v271()),
+        Some("--setup-canon-capt") => {
+            register_connected_canon_capt_v271_queues();
+            return ExitCode::SUCCESS;
+        }
         Some("--help") | Some("-h") => {
             print_usage();
             return ExitCode::SUCCESS;
@@ -731,7 +736,8 @@ fn build_window(app: &adw::Application, initial_report: Option<DriverScanReport>
                 fix_all.add_css_class("pill");
                 fix_all.add_css_class("suggested-action");
                 fix_all.set_halign(gtk4::Align::End);
-                fix_all.set_sensitive(online && disk_ok);
+                let all_local = all_pkgs.iter().all(|p| p.starts_with('/'));
+                fix_all.set_sensitive(disk_ok && (online || all_local));
                 let launcher = Rc::clone(&launcher);
                 let pkgs = all_pkgs.clone();
                 fix_all.connect_clicked(move |_| launcher(InstallJob::Packages(pkgs.clone())));

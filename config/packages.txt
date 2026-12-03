@@ -103,6 +103,7 @@ cinnamon-l10n
 nemo-fileroller
 gvfs-backends
 gvfs-fuse
+libfuse2t64
 slick-greeter
 lightdm
 xorg

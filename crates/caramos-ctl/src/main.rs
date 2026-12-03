@@ -431,17 +431,24 @@ struct ChrootMountGuard {
 impl ChrootMountGuard {
     fn activate(rootfs: &Path) -> Self {
         let mut mounted = Vec::new();
-        let specs: &[(&[&str], &str)] = &[
-            (&["--bind", "/dev"], "dev"),
+        let specs: &[(&[&str], &str, bool)] = &[
+            (&["--bind", "/dev"], "dev", true),
             (
-                &["-t", "devpts", "devpts", "-o", "gid=5,mode=620"],
+                &[
+                    "-t",
+                    "devpts",
+                    "devpts",
+                    "-o",
+                    "gid=5,mode=620,ptmxmode=0666",
+                ],
                 "dev/pts",
+                false,
             ),
-            (&["-t", "proc", "proc"], "proc"),
-            (&["-t", "sysfs", "sysfs"], "sys"),
+            (&["-t", "proc", "proc"], "proc", false),
+            (&["-t", "sysfs", "sysfs"], "sys", false),
         ];
 
-        for (mount_args, rel_target) in specs {
+        for (mount_args, rel_target, make_private) in specs {
             let target = rootfs.join(rel_target);
             let _ = fs::create_dir_all(&target);
             let target_str = target.to_string_lossy().to_string();
@@ -450,14 +457,24 @@ impl ChrootMountGuard {
                 cmd.arg(a);
             }
             cmd.arg(&target_str);
-            if cmd
+            let ok = cmd
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status()
                 .map(|s| s.success())
-                .unwrap_or(false)
-            {
+                .unwrap_or(false);
+            if ok {
+                if *make_private {
+                    // Tách lan truyền mount (MS_PRIVATE) để gắn/gỡ devpts trong chroot KHÔNG làm hỏng /dev/pts của máy chủ
+                    let _ = Command::new("mount")
+                        .args(["--make-private", &target_str])
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
+                }
                 mounted.push(target);
+            } else {
+                eprintln!("[WARN] Không thể gắn kết chroot '{}'", target.display());
             }
         }
         Self { mounted }
@@ -574,6 +591,7 @@ fn verify_staged_binaries_in_chroot(
         if rootfs.join("usr/bin/ldd").is_file() {
             let ldd_out = Command::new("chroot")
                 .args([rootfs_s.as_str(), "/usr/bin/ldd", &guest_bin])
+                .env("LC_ALL", "C")
                 .env(
                     "PATH",
                     "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
@@ -683,6 +701,7 @@ fn verify_calamares_in_chroot(rootfs: &Path) -> Result<(), CaramCtlError> {
     if rootfs.join("usr/bin/ldd").is_file() {
         let ldd_out = Command::new("chroot")
             .args([rootfs_s.as_str(), "/usr/bin/ldd", "/usr/bin/calamares"])
+            .env("LC_ALL", "C")
             .env(
                 "PATH",
                 "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
@@ -781,12 +800,15 @@ fn verify_calamares_in_chroot(rootfs: &Path) -> Result<(), CaramCtlError> {
         context: "Tạo tệp nhật ký tạm cho kiểm thử Calamares".to_string(),
         source: e,
     })?;
-    let stdout_f = log_tmp.reopen().map_err(|e| CaramCtlError::Io {
-        context: "Mở tệp nhật ký stdout cho Calamares".to_string(),
-        source: e,
-    })?;
-    let stderr_f = log_tmp.reopen().map_err(|e| CaramCtlError::Io {
-        context: "Mở tệp nhật ký stderr cho Calamares".to_string(),
+    let stdout_f = log_tmp
+        .as_file()
+        .try_clone()
+        .map_err(|e| CaramCtlError::Io {
+            context: "Nhân bản tệp nhật ký stdout cho Calamares".to_string(),
+            source: e,
+        })?;
+    let stderr_f = stdout_f.try_clone().map_err(|e| CaramCtlError::Io {
+        context: "Nhân bản tệp nhật ký stderr cho Calamares".to_string(),
         source: e,
     })?;
     let mut child = Command::new("chroot")
@@ -1220,6 +1242,7 @@ fn install_ghostty_in_chroot<W: Write>(
 
     let ldd_out = Command::new("chroot")
         .args([rootfs_s.as_str(), "/usr/bin/ldd", "/usr/bin/ghostty"])
+        .env("LC_ALL", "C")
         .output()
         .map_err(|e| CaramCtlError::Io {
             context: "Kiểm tra ldd cho /usr/bin/ghostty".to_string(),
@@ -1535,21 +1558,6 @@ OnlyShowIn=X-Cinnamon;
         )?;
     }
 
-    if lotus_installed {
-        let _ = run_chroot_if_present(rootfs, "/usr/bin/systemd-sysusers", &[], "systemd-sysusers");
-        let _ = run_chroot_if_present(
-            rootfs,
-            "/usr/sbin/groupadd",
-            &["-f", "lotus"],
-            "groupadd lotus",
-        );
-        let _ = run_chroot_if_present(
-            rootfs,
-            "/usr/bin/systemctl",
-            &["enable", "fcitx5-lotus-server@user.service"],
-            "enable fcitx5-lotus-server@user",
-        );
-    }
     Ok(())
 }
 
@@ -2038,6 +2046,26 @@ impl IsoBuildPipeline {
                     );
                 }
             }
+            if lotus_installed {
+                let _ = run_chroot_if_present(
+                    &self.rootfs_dir,
+                    "/usr/bin/systemd-sysusers",
+                    &[],
+                    "systemd-sysusers",
+                );
+                let _ = run_chroot_if_present(
+                    &self.rootfs_dir,
+                    "/usr/sbin/groupadd",
+                    &["-f", "lotus"],
+                    "groupadd lotus",
+                );
+                let _ = run_chroot_if_present(
+                    &self.rootfs_dir,
+                    "/usr/bin/systemctl",
+                    &["enable", "fcitx5-lotus-server@user.service"],
+                    "enable fcitx5-lotus-server@user",
+                );
+            }
             for unit in [
                 "live-config.service",
                 "caramos-live-setup.service",
@@ -2084,8 +2112,8 @@ impl IsoBuildPipeline {
              ID=caramos\n\
              ID_LIKE=debian\n\
              HOME_URL=\"https://github.com/LocShadowVN/CaramOS-testing\"\n\
-             SUPPORT_URL=\"https://github.com/LocShadowVN/CaramOS-testing/issues\"\n\
-             BUG_REPORT_URL=\"https://github.com/LocShadowVN/CaramOS-testing/issues\"\n",
+             SUPPORT_URL=\"https://caramos-report.pages.dev\"\n\
+             BUG_REPORT_URL=\"https://caramos-report.pages.dev\"\n",
             v = version,
             s = self.config.suite
         );
@@ -2271,6 +2299,11 @@ After=live-config.service caramos-live-setup.service systemd-user-sessions.servi
             &etc.join("default/locale"),
             b"LANG=vi_VN.UTF-8\nLANGUAGE=vi_VN:vi\n",
         )?;
+        // Khóa bố cục bàn phím mặc định về `us` (gõ tiếng Việt luôn đi qua Fcitx5 Lotus Telex)
+        atomic_write_file(
+            &etc.join("default/keyboard"),
+            b"XKBMODEL=\"pc105\"\nXKBLAYOUT=\"us\"\nXKBVARIANT=\"\"\nXKBOPTIONS=\"\"\nBACKSPACE=\"guess\"\n",
+        )?;
         atomic_write_file(&etc.join("timezone"), b"Asia/Ho_Chi_Minh\n")?;
         atomic_write_file(&etc.join("skel/.xinputrc"), b"run_im fcitx5\n")?;
         atomic_write_file(
@@ -2306,13 +2339,13 @@ After=live-config.service caramos-live-setup.service systemd-user-sessions.servi
         let has_help = applets.join("caramos-help@caramos").is_dir();
         let right_applets = match (has_cc, has_help) {
             (true, true) => {
-                "'panel1:right:0:systray@cinnamon.org:2', 'panel1:right:1:notifications@cinnamon.org:5', 'panel1:right:2:calendar@cinnamon.org:7', 'panel1:right:3:caramos-control-center@caramos:0', 'panel1:right:4:caramos-help@caramos:8'"
+                "'panel1:right:0:xapp-status@cinnamon.org:3', 'panel1:right:1:systray@cinnamon.org:2', 'panel1:right:2:notifications@cinnamon.org:5', 'panel1:right:3:calendar@cinnamon.org:7', 'panel1:right:4:caramos-control-center@caramos:6', 'panel1:right:5:caramos-help@caramos:8'"
             }
             (true, false) => {
-                "'panel1:right:0:systray@cinnamon.org:2', 'panel1:right:1:notifications@cinnamon.org:5', 'panel1:right:2:calendar@cinnamon.org:7', 'panel1:right:3:caramos-control-center@caramos:0'"
+                "'panel1:right:0:xapp-status@cinnamon.org:3', 'panel1:right:1:systray@cinnamon.org:2', 'panel1:right:2:notifications@cinnamon.org:5', 'panel1:right:3:calendar@cinnamon.org:7', 'panel1:right:4:caramos-control-center@caramos:6'"
             }
             _ => {
-                "'panel1:right:0:systray@cinnamon.org:2', 'panel1:right:1:notifications@cinnamon.org:5', 'panel1:right:2:calendar@cinnamon.org:7', 'panel1:right:3:network@cinnamon.org:4', 'panel1:right:4:sound@cinnamon.org:6', 'panel1:right:5:power@cinnamon.org:8'"
+                "'panel1:right:0:xapp-status@cinnamon.org:3', 'panel1:right:1:systray@cinnamon.org:2', 'panel1:right:2:notifications@cinnamon.org:5', 'panel1:right:3:calendar@cinnamon.org:7', 'panel1:right:4:network@cinnamon.org:4', 'panel1:right:5:sound@cinnamon.org:6', 'panel1:right:6:power@cinnamon.org:8'"
             }
         };
         let (ui_font, title_font) = if self
@@ -2434,6 +2467,7 @@ After=live-config.service caramos-live-setup.service systemd-user-sessions.servi
              insmod font\n\
              insmod all_video\n\
              insmod gfxterm\n\
+             insmod gfxmenu\n\
              insmod png\n\
              insmod jpeg\n\
              if loadfont /boot/grub/fonts/unicode.pf2 ; then\n\
@@ -2447,11 +2481,11 @@ After=live-config.service caramos-live-setup.service systemd-user-sessions.servi
                  export theme\n\
              fi\n\n\
              menuentry \"Bắt đầu CaramOS {v} Cinnamon 64-bit (Dùng thử & Cài đặt)\" {{\n\
-                 linux /live/vmlinuz boot=live components username=user hostname=caramos locales=vi_VN.UTF-8 timezone=Asia/Ho_Chi_Minh quiet splash\n\
+                 linux /live/vmlinuz boot=live components username=user hostname=caramos locales=vi_VN.UTF-8 timezone=Asia/Ho_Chi_Minh keyboard-layouts=us quiet splash\n\
                  initrd /live/initrd.img\n\
              }}\n\n\
              menuentry \"Bắt đầu CaramOS {v} (Chế độ đồ họa tương thích — nomodeset)\" {{\n\
-                 linux /live/vmlinuz boot=live components username=user hostname=caramos locales=vi_VN.UTF-8 timezone=Asia/Ho_Chi_Minh nomodeset\n\
+                 linux /live/vmlinuz boot=live components username=user hostname=caramos locales=vi_VN.UTF-8 timezone=Asia/Ho_Chi_Minh keyboard-layouts=us nomodeset\n\
                  initrd /live/initrd.img\n\
              }}\n\n\
              if [ \"${{grub_platform}}\" = \"efi\" ]; then\n\
@@ -2681,6 +2715,11 @@ mod tests {
         assert!(ghostty_cfg.contains("gtk-single-instance = false"));
         let skel_bashrc = fs::read_to_string(work.join("rootfs/etc/skel/.bashrc")).unwrap();
         assert!(skel_bashrc.contains("caramos-terminal-sudo.sh"));
+        let kbd_default = fs::read_to_string(work.join("rootfs/etc/default/keyboard")).unwrap();
+        assert!(kbd_default.contains("XKBLAYOUT=\"us\""));
+        let grub_cfg = fs::read_to_string(work.join("iso/boot/grub/grub.cfg")).unwrap();
+        assert!(grub_cfg.contains("insmod gfxmenu"));
+        assert!(grub_cfg.contains("keyboard-layouts=us"));
     }
 
     #[test]

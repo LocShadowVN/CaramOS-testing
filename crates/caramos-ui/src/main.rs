@@ -363,10 +363,39 @@ fn copy_tree_into(src_dir: &Path, dst_dir: &Path) -> Result<(), CaramUiError> {
     Ok(())
 }
 
+fn resolve_includes_chroot_dir(wallpaper_dir: Option<&Path>) -> Option<PathBuf> {
+    if let Some(wp) = wallpaper_dir {
+        // Thường `--wallpaper-dir` là `<includes>/usr/share/backgrounds`
+        if let Some(candidate) = wp
+            .parent()
+            .and_then(Path::parent)
+            .and_then(Path::parent)
+            .filter(|p| p.join("usr/share").is_dir())
+        {
+            return Some(candidate.to_path_buf());
+        }
+    }
+    let cwd_rel = PathBuf::from("config/includes.chroot");
+    if cwd_rel.join("usr/share").is_dir() {
+        return Some(cwd_rel);
+    }
+    let manifest_rel = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/includes.chroot");
+    if manifest_rel.join("usr/share").is_dir() {
+        return Some(manifest_rel);
+    }
+    None
+}
+
 /// Đóng gói applet Cinnamon (`caramos-control-center@caramos` & `caramos-help@caramos`) từ cây cấu hình gốc
 /// vào `output_root` (phục vụ cả gói OTA bundle lẫn kiểm thử độc lập).
-fn stage_cinnamon_applets(output_root: &Path) -> Result<(), CaramUiError> {
-    let repo_applets = Path::new("config/includes.chroot/usr/share/cinnamon/applets");
+fn stage_cinnamon_applets(
+    output_root: &Path,
+    includes_dir: Option<&Path>,
+) -> Result<(), CaramUiError> {
+    let Some(includes_root) = includes_dir else {
+        return Ok(());
+    };
+    let repo_applets = includes_root.join("usr/share/cinnamon/applets");
     let dst_applets = output_root.join("usr/share/cinnamon/applets");
 
     if repo_applets
@@ -386,30 +415,14 @@ fn stage_cinnamon_applets(output_root: &Path) -> Result<(), CaramUiError> {
                 &dst_applets.join("caramos-help@caramos"),
             )?;
         }
-        let repo_locale = Path::new("config/includes.chroot/usr/share/locale/vi/LC_MESSAGES");
+        let repo_locale = includes_root.join("usr/share/locale/vi/LC_MESSAGES");
         if repo_locale.is_dir() {
             copy_tree_into(
-                repo_locale,
+                &repo_locale,
                 &output_root.join("usr/share/locale/vi/LC_MESSAGES"),
             )?;
         }
-        return Ok(());
     }
-
-    // Dự phòng tối giản khi chạy unit test ngoài thư mục gốc repo
-    let cc_dir = dst_applets.join("caramos-control-center@caramos");
-    atomic_write_bytes(
-        &cc_dir.join("metadata.json"),
-        br#"{"uuid":"caramos-control-center@caramos","name":"CaramOS Control Center","max-instances":1}"#,
-    )?;
-    atomic_write_bytes(
-        &cc_dir.join("stylesheet.css"),
-        b".caramos-cc-popup { min-width: 320px; }\n",
-    )?;
-    atomic_write_bytes(
-        &cc_dir.join("applet.js"),
-        b"const Applet = imports.ui.applet;\nfunction main(m, o, h, i) { return new Applet.IconApplet(o, h, i); }\n",
-    )?;
     Ok(())
 }
 
@@ -591,9 +604,12 @@ terminal-font: "Unifont Regular 16"
     atomic_write_bytes(&grub_dir.join("theme.txt"), grub_theme.as_bytes())?;
 
     // 4. Plymouth: giữ nguyên cấu hình `two-step` 36 khung hình của CaramOS gốc nếu đã có trong includes.chroot
-    if !Path::new("config/includes.chroot/usr/share/plymouth/themes/caramos/caramos.plymouth")
-        .is_file()
-    {
+    let includes_dir = resolve_includes_chroot_dir(wallpaper_dir);
+    let has_two_step_plymouth = includes_dir.as_ref().is_some_and(|inc| {
+        inc.join("usr/share/plymouth/themes/caramos/caramos.plymouth")
+            .is_file()
+    });
+    if !has_two_step_plymouth {
         let plymouth_desc = r##"[Plymouth Theme]
 Name=CaramOS
 Description=CaramOS Boot Splash
@@ -641,7 +657,7 @@ strings:
     shortVersionedName:  "CaramOS {v}"
     bootloaderEntryName: "CaramOS"
     productUrl:          "https://github.com/LocShadowVN/CaramOS-testing"
-    supportUrl:          "https://github.com/LocShadowVN/CaramOS-testing/issues"
+    supportUrl:          "https://caramos-report.pages.dev"
 
 images:
     productLogo:         "logo.png"
@@ -870,7 +886,7 @@ clock-format=%H:%M
     )?;
 
     // 7. Đóng gói các applet Cinnamon gốc + tệp .desktop & autostart
-    stage_cinnamon_applets(output_root)?;
+    stage_cinnamon_applets(output_root, includes_dir.as_deref())?;
 
     let apps_dir = output_root.join("usr/share/applications");
     let autostart_dir = output_root.join("etc/xdg/autostart");
@@ -957,8 +973,8 @@ StartupWMClass=org.caramos.UpdateCenter
 Type=Application
 Version=1.0
 Name=Báo lỗi & Góp ý CaramOS
-GenericName=Báo lỗi GitHub Issues CaramOS
-Comment=Báo lỗi, hỗ trợ driver hoặc gửi góp ý trực tiếp lên GitHub Issues (LocShadowVN/CaramOS-testing)
+GenericName=Cổng báo lỗi CaramOS
+Comment=Gửi báo lỗi, hỗ trợ driver hoặc góp ý trực tiếp cho đội ngũ CaramOS (không cần tài khoản GitHub)
 Exec=/usr/local/bin/caramos-help
 Icon=dialog-question
 Terminal=false
@@ -1186,10 +1202,13 @@ mod tests {
     #[test]
     fn branding_discovers_real_assets_and_emits_overlays() {
         let dir = tempdir().unwrap();
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let wp_dir = repo_root.join("config/includes.chroot/usr/share/backgrounds");
+        let assets_dir = repo_root.join("assets");
         build_caramos_branding_overlay(
             dir.path(),
-            Some(Path::new("config/includes.chroot/usr/share/backgrounds")),
-            Some(Path::new("assets")),
+            Some(&wp_dir),
+            Some(&assets_dir),
             "0.1.0",
             1280,
             720,

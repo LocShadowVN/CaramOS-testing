@@ -8,6 +8,7 @@ window-screenshot=@as []
 window-screenshot-clip=@as []
 area-screenshot=@as []
 area-screenshot-clip=@as []
+terminal=@as []
 
 [org/cinnamon/desktop/keybindings/custom-keybindings/custom0]
 name='Flameshot (Super+Shift+S)'

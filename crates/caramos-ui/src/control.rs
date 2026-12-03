@@ -460,12 +460,17 @@ fn set_accent_color(hex: &str) -> Result<(), CaramUiError> {
         "custom",
     );
 
-    let gtk_css = format!(
+    let gtk3_css = format!(
         "@define-color accent_bg_color {h};\n@define-color accent_color {h};\n@define-color accent_fg_color #ffffff;\n",
         h = norm
     );
-    atomic_write_bytes(&home.join(".config/gtk-4.0/gtk.css"), gtk_css.as_bytes())?;
-    atomic_write_bytes(&home.join(".config/gtk-3.0/gtk.css"), gtk_css.as_bytes())?;
+    let gtk4_css = format!(
+        "{base}\n:root {{\n  --accent-bg-color: {h};\n  --accent-color: {h};\n  --accent-fg-color: #ffffff;\n}}\n",
+        base = gtk3_css,
+        h = norm
+    );
+    atomic_write_bytes(&home.join(".config/gtk-4.0/gtk.css"), gtk4_css.as_bytes())?;
+    atomic_write_bytes(&home.join(".config/gtk-3.0/gtk.css"), gtk3_css.as_bytes())?;
     Ok(())
 }
 
@@ -1136,9 +1141,7 @@ fn ensure_installed_users_sudo_and_sudoers() {
     let _ = run_quiet("groupadd", &["-r", "-f", "sudo"]);
     if let Ok(passwd) = fs::read_to_string("/etc/passwd") {
         for (username, _) in parse_passwd_human_users(&passwd) {
-            if username != "user" {
-                let _ = run_quiet("usermod", &["-aG", "sudo", &username]);
-            }
+            let _ = run_quiet("usermod", &["-aG", "sudo", &username]);
         }
     }
 
@@ -1582,6 +1585,20 @@ pub fn run_calamares(
         let _ = fs::set_permissions(log_path, fs::Permissions::from_mode(0o644));
     }
 
+    // Đảm bảo X11 trên phiên Live đang dùng bố cục bàn phím `us` thuần (không dính XKB `vn` hay bộ gõ Telex)
+    // trước khi mở Calamares để mật khẩu người dùng đặt luôn là ASCII chuẩn.
+    let mut xkb_cmd = Command::new(resolve_sys_bin("setxkbmap"));
+    xkb_cmd
+        .args(["-layout", "us", "-variant", "", "-option", ""])
+        .env("DISPLAY", &eff_display)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Some(ref xa) = eff_xauth {
+        xkb_cmd.env("XAUTHORITY", xa);
+    }
+    let _ = xkb_cmd.status();
+
     let mut cmd = Command::new(calamares_bin);
     cmd.env("HOME", "/root")
         .env("PATH", SYS_PATH)
@@ -1590,6 +1607,12 @@ pub fn run_calamares(
         .env("NO_AT_BRIDGE", "1")
         .env("XDG_RUNTIME_DIR", runtime_dir)
         .env("LANG", &eff_lang)
+        .env_remove("GTK_IM_MODULE")
+        .env_remove("QT_IM_MODULE")
+        .env_remove("XMODIFIERS")
+        .env_remove("CLUTTER_IM_MODULE")
+        .env_remove("SDL_IM_MODULE")
+        .env_remove("GLFW_IM_MODULE")
         .stdin(Stdio::null());
     if eff_lang.starts_with("vi") {
         cmd.env("LANGUAGE", "vi_VN:vi");

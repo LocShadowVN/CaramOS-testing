@@ -3624,8 +3624,8 @@ button.documents-load-more {
 
 .content-view.document-page {
   border-style: solid;
-  border-width: 3px 3px 6px 4px;
-  border-image: url("assets/thumbnail-frame.png") 3 3 6 4; }
+  border-width: 1px;
+  border-color: @borders; }
 
 TotemGrilo.vertical GdMainView.frame {
   border-width: 0; }
@@ -4176,6 +4176,3 @@ hdyleaflet:last-child headerbar {
 
 hdyleaflet:first-child headerbar {
   border-top-left-radius: 8px; }
-
-/* CaramOS Xfce: the panel islands (on Cinnamon nothing matches these selectors). */
-@import url("file:///usr/share/caramos-ota/xfce/panel-islands-dark.css");

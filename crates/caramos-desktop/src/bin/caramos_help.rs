@@ -12,16 +12,16 @@
 
 //! Góp ý & Báo lỗi CaramOS (`caramos-help`), Hướng dẫn làm quen lần đầu (`--guide` / `--first-boot-guide`)
 //! và Bộ chọn màu nhấn Control Center (`--accent-picker`):
-//! - Chuyển toàn bộ báo lỗi, hỗ trợ driver và góp ý về thẳng mục GitHub Issues của nhà phát triển
-//!   (`https://github.com/LocShadowVN/CaramOS-testing/issues`), tự động điền mẫu Markdown kèm cấu hình phần cứng
-//!   & nhật ký đã ẩn danh, đồng thời sao chép sẵn vào bộ nhớ tạm.
+//! - Gửi báo lỗi, hỗ trợ driver và góp ý trực tiếp qua cổng Cloudflare Pages (`https://caramos-report.pages.dev/api/report`,
+//!   có thể ghi đè qua `/etc/caramos-report-url` hoặc `CARAMOS_REPORT_URL`), tự động đính kèm cấu hình phần cứng
+//!   & nhật ký đã ẩn danh mà không đòi người dùng có tài khoản GitHub (kể cả khi repo ở chế độ Private).
 //! - Tương thích đầy đủ với applet thanh tác vụ `caramos-help@caramos` (`~/.local/state/caramos-help/requests.json`,
 //!   `--refresh`, `--requests`, `--type os|driver|bug|feedback`) và `caramos-control-center@caramos` (`--accent-picker`).
 
 use caramos_desktop::{
-    build_caramos_logo_image, caramos_issues_url, detect_kernel_release, detect_virtual_machine,
-    install_caramos_css, is_live_environment, open_external_url, read_caramos_version,
-    redact_sensitive_log, run_full_hardware_scan,
+    build_caramos_logo_image, caramos_report_portal_url, detect_kernel_release,
+    detect_virtual_machine, install_caramos_css, is_live_environment, open_external_url,
+    read_caramos_version, redact_sensitive_log, run_full_hardware_scan,
 };
 use gtk4::{gdk, gio, glib};
 use libadwaita as adw;
@@ -60,7 +60,6 @@ const ACCENT_PRESETS: &[(&str, &str)] = &[
 const MIN_MESSAGE_UTF16: usize = 10;
 const MAX_MESSAGE_UTF16: usize = 5000;
 const MAX_CONTACT_UTF16: usize = 200;
-const MAX_URL_BODY_BYTES: usize = 4200;
 const HISTORY_LIMIT: usize = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,15 +86,6 @@ impl RequestKind {
             Self::Os => "os",
             Self::Bug => "bug",
             Self::Feedback => "feedback",
-        }
-    }
-
-    fn github_label(self) -> &'static str {
-        match self {
-            Self::Driver => "driver",
-            Self::Os => "question",
-            Self::Bug => "bug",
-            Self::Feedback => "enhancement",
         }
     }
 
@@ -197,17 +187,6 @@ fn truncate_utf16(text: &str, max_units: usize) -> String {
         out.push(ch);
     }
     out
-}
-
-fn truncate_utf8_bytes(text: &str, max_bytes: usize) -> &str {
-    if text.len() <= max_bytes {
-        return text;
-    }
-    let mut cut = max_bytes;
-    while cut > 0 && !text.is_char_boundary(cut) {
-        cut = cut.saturating_sub(1);
-    }
-    text.get(..cut).unwrap_or("")
 }
 
 fn url_encode_query_component(input: &str) -> String {
@@ -371,7 +350,7 @@ fn save_stored_requests(path: &Path, items: &[StoredRequest]) -> bool {
     tmp.persist(path).is_ok()
 }
 
-fn remember_github_issue_draft(url: &str, kind: RequestKind, summary: &str) {
+fn remember_submitted_report(ticket_id: &str, url: &str, kind: RequestKind, summary: &str) {
     if !url.starts_with("https://") {
         return;
     }
@@ -383,7 +362,7 @@ fn remember_github_issue_draft(url: &str, kind: RequestKind, summary: &str) {
     );
     let now = iso8601_now();
     let entry = StoredRequest {
-        id: "GitHub".to_string(),
+        id: ticket_id.to_string(),
         url: url.to_string(),
         kind: kind.api_str().to_string(),
         sent: now,
@@ -406,6 +385,36 @@ fn remember_github_issue_draft(url: &str, kind: RequestKind, summary: &str) {
         }
     }
     let _ = save_stored_requests(&path, &next);
+}
+
+/// Chuyển URL theo dõi phiếu trên cổng Cloudflare Pages (`https://<host>/?ticket=<num>`)
+/// thành API kiểm tra trạng thái `https://<host>/api/status?id=<num>`.
+fn extract_portal_status_api_endpoint(page_url: &str) -> Option<String> {
+    let rest = page_url.strip_prefix("https://")?;
+    let (authority_path, query) = rest.split_once('?')?;
+    let host = authority_path.split('/').next()?.trim();
+    if host.is_empty()
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b':'))
+    {
+        return None;
+    }
+    let ticket_val = query.split('&').find_map(|pair| {
+        let (k, v) = pair.split_once('=')?;
+        if k == "ticket" {
+            Some(v.trim().trim_start_matches('#'))
+        } else {
+            None
+        }
+    })?;
+    if ticket_val.is_empty()
+        || ticket_val.len() > 7
+        || !ticket_val.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    Some(format!("https://{}/api/status?id={}", host, ticket_val))
 }
 
 /// Chuyển URL GitHub Issue cụ thể (`https://github.com/<owner>/<repo>/issues/<num>`)
@@ -443,9 +452,11 @@ fn extract_github_issue_api_endpoint(page_url: &str) -> Option<String> {
 }
 
 #[derive(Debug, Deserialize)]
-struct GithubIssueApiResponse {
+struct RemoteStatusResponse {
     #[serde(default)]
     state: String,
+    #[serde(default)]
+    status: String,
     #[serde(default)]
     comments: u32,
     #[serde(default)]
@@ -453,7 +464,7 @@ struct GithubIssueApiResponse {
 }
 
 /// Chạy ở chế độ nền (`caramos-help --refresh` từ applet thanh tác vụ):
-/// kiểm tra trạng thái các GitHub Issue có số thứ tự cụ thể trong `requests.json`.
+/// kiểm tra trạng thái phiếu trên cổng Cloudflare Pages hoặc GitHub Issue trong `requests.json`.
 fn run_background_refresh() -> ExitCode {
     let path = history_file_path();
     let mut items = load_stored_requests(&path);
@@ -474,45 +485,49 @@ fn run_background_refresh() -> ExitCode {
         if matches!(item.status.as_deref(), Some("CLOSED") | Some("GONE")) {
             continue;
         }
-        let Some(api_url) = extract_github_issue_api_endpoint(&item.url) else {
+        let Some(api_url) = extract_portal_status_api_endpoint(&item.url)
+            .or_else(|| extract_github_issue_api_endpoint(&item.url))
+        else {
             continue;
         };
         if let Ok(resp) = agent
             .get(&api_url)
-            .set("Accept", "application/vnd.github+json")
+            .set("Accept", "application/json")
             .set("User-Agent", &ua)
             .call()
         {
-            if let Ok(issue) = resp.into_json::<GithubIssueApiResponse>() {
-                let next_status = if issue.state.eq_ignore_ascii_case("closed") {
+            if let Ok(remote) = resp.into_json::<RemoteStatusResponse>() {
+                let raw_state = if !remote.status.is_empty() {
+                    remote.status.as_str()
+                } else {
+                    remote.state.as_str()
+                };
+                let next_status = if raw_state.eq_ignore_ascii_case("closed") {
                     "CLOSED"
                 } else {
                     "OPEN"
                 };
                 let prev_comments = item.answers.unwrap_or(0);
-                let had_new_comments = issue.comments > prev_comments;
+                let had_new_comments = remote.comments > prev_comments;
                 let just_closed =
                     next_status == "CLOSED" && item.status.as_deref() != Some("CLOSED");
 
                 item.status = Some(next_status.to_string());
-                item.answers = (issue.comments > 0).then_some(issue.comments);
-                item.replied = Some(issue.comments > 0);
+                item.answers = (remote.comments > 0).then_some(remote.comments);
+                item.replied = Some(remote.comments > 0);
                 if next_status == "CLOSED" {
-                    item.finished = issue.closed_at.or_else(|| Some(iso8601_now()));
+                    item.finished = remote.closed_at.or_else(|| Some(iso8601_now()));
                 }
                 changed = true;
 
                 if just_closed {
                     notifications.push((
-                        "Báo cáo trên GitHub Issues đã được đóng".to_string(),
+                        "Báo cáo CaramOS đã được xử lý".to_string(),
                         item.message.clone(),
                     ));
                 } else if had_new_comments {
                     notifications.push((
-                        format!(
-                            "Có {} bình luận mới trên GitHub Issue của bạn",
-                            issue.comments
-                        ),
+                        format!("Có {} phản hồi mới cho báo cáo của bạn", remote.comments),
                         item.message.clone(),
                     ));
                 }
@@ -541,12 +556,37 @@ fn run_background_refresh() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-struct PreparedIssueReport {
+#[derive(Debug, Serialize)]
+struct PortalReportPayload<'a> {
+    source: &'static str,
+    kind: &'a str,
+    title: &'a str,
+    message: &'a str,
+    contact: &'a str,
+    version: &'a str,
+    kernel: &'a str,
+    environment: &'a str,
+    language: &'a str,
+    diagnostics: &'a str,
+}
+
+#[derive(Debug, Deserialize)]
+struct PortalReportResponse {
+    #[serde(default)]
+    ok: bool,
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    tracking_url: String,
+    #[serde(default)]
+    error: String,
+}
+
+struct SubmittedReportOutcome {
     title: String,
     markdown_body: String,
-    new_issue_url: String,
-    issues_list_url: String,
-    body_truncated_in_url: bool,
+    portal_prefill_url: String,
+    portal_submit: Result<(String, String), String>,
 }
 
 fn build_issue_title(kind: RequestKind, explicit_title: &str, message: &str) -> String {
@@ -568,66 +608,109 @@ fn build_issue_title(kind: RequestKind, explicit_title: &str, message: &str) -> 
     }
 }
 
-fn build_github_new_issue_url(
-    issues_base: &str,
-    kind: RequestKind,
-    title: &str,
-    markdown_body: &str,
-) -> (String, bool) {
-    let base = issues_base.trim_end_matches('/');
-    let (url_body, truncated) = if markdown_body.len() > MAX_URL_BODY_BYTES {
-        let clipped = truncate_utf8_bytes(markdown_body, MAX_URL_BODY_BYTES);
-        (
-            format!(
-                "{}\n\n---\n*(Nội dung đầy đủ đã được tự động sao chép vào bộ nhớ tạm — nhấn Ctrl+V để dán thêm phần nhật ký nếu cần)*",
-                clipped
-            ),
-            true,
-        )
-    } else {
-        (markdown_body.to_string(), false)
-    };
-    let url = format!(
-        "{}/new?title={}&labels={}&body={}",
+fn build_portal_prefill_url(portal_base: &str, kind: RequestKind, version: &str) -> String {
+    let base = portal_base.trim_end_matches('/');
+    format!(
+        "{}/?kind={}&version={}",
         base,
-        url_encode_query_component(title),
-        url_encode_query_component(kind.github_label()),
-        url_encode_query_component(&url_body),
-    );
-    (url, truncated)
+        url_encode_query_component(kind.api_str()),
+        url_encode_query_component(version),
+    )
 }
 
-fn prepare_github_issue_report(
+fn post_report_to_portal(
+    portal_base: &str,
+    payload: &PortalReportPayload<'_>,
+) -> Result<(String, String), String> {
+    let endpoint = format!("{}/api/report", portal_base.trim_end_matches('/'));
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(12))
+        .timeout_read(Duration::from_secs(25))
+        .build();
+    let ua = format!("caramos-help/{}", read_caramos_version());
+
+    let resp = agent
+        .post(&endpoint)
+        .set("User-Agent", &ua)
+        .set("Accept", "application/json")
+        .set("X-CaramOS-Client", "caramos-help")
+        .send_json(payload);
+
+    match resp {
+        Ok(ok_resp) => {
+            let parsed: PortalReportResponse = ok_resp
+                .into_json()
+                .map_err(|e| format!("Phản hồi từ cổng báo cáo không hợp lệ: {}", e))?;
+            if parsed.ok && parsed.tracking_url.starts_with("https://") {
+                let id = if parsed.id.is_empty() {
+                    "CaramOS".to_string()
+                } else {
+                    parsed.id
+                };
+                Ok((id, parsed.tracking_url))
+            } else {
+                Err(if parsed.error.is_empty() {
+                    "Cổng báo cáo chưa tiếp nhận được yêu cầu.".to_string()
+                } else {
+                    parsed.error
+                })
+            }
+        }
+        Err(ureq::Error::Status(code, err_resp)) => {
+            let detail = err_resp
+                .into_json::<PortalReportResponse>()
+                .ok()
+                .map(|r| r.error)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| format!("Cổng báo cáo trả về mã lỗi HTTP {}", code));
+            Err(detail)
+        }
+        Err(ureq::Error::Transport(t)) => {
+            Err(format!("Không thể kết nối tới {}: {}", portal_base, t))
+        }
+    }
+}
+
+fn prepare_and_submit_report(
     kind: RequestKind,
     explicit_title: &str,
     message: &str,
     contact: &str,
     attach_diag: bool,
     extra_log: Option<&Path>,
-) -> PreparedIssueReport {
+) -> SubmittedReportOutcome {
     let ver = read_caramos_version();
     let kernel = detect_kernel_release();
     let live = is_live_environment();
     let is_virtual = detect_virtual_machine();
     let lang = ui_language();
+    let env_desc = format!(
+        "{} · {}",
+        if live {
+            "Live USB"
+        } else {
+            "Đã cài trên ổ cứng"
+        },
+        if is_virtual {
+            "Máy ảo"
+        } else {
+            "Máy thật"
+        }
+    );
 
     let trimmed_msg = truncate_utf16(message.trim(), MAX_MESSAGE_UTF16);
     let trimmed_contact = truncate_utf16(contact.trim(), MAX_CONTACT_UTF16);
     let title = build_issue_title(kind, explicit_title, &trimmed_msg);
 
     let mut md = format!(
-        "### Mô tả chi tiết\n{}\n\n### Thông tin hệ thống\n- **Phiên bản:** CaramOS {} (Debian 13 Trixie)\n- **Nhân Linux:** `{}`\n- **Môi trường:** {} · {}\n- **Ngôn ngữ:** `{}`\n",
-        trimmed_msg,
-        ver,
-        kernel,
-        if live { "Live USB" } else { "Đã cài trên ổ cứng" },
-        if is_virtual { "Máy ảo" } else { "Máy thật" },
-        lang,
+        "### Mô tả chi tiết\n{}\n\n### Thông tin hệ thống\n- **Phiên bản:** CaramOS {} (Debian 13 Trixie)\n- **Nhân Linux:** `{}`\n- **Môi trường:** {}\n- **Ngôn ngữ:** `{}`\n",
+        trimmed_msg, ver, kernel, env_desc, lang,
     );
     if !trimmed_contact.is_empty() {
         md.push_str(&format!("- **Liên hệ:** {}\n", trimmed_contact));
     }
 
+    let mut diag_blob = String::new();
     if attach_diag {
         let hw = run_full_hardware_scan();
         let hw_issues: Vec<String> = hw
@@ -649,7 +732,7 @@ fn prepare_github_issue_report(
             md.push('\n');
         }
 
-        let mut diag_blob = redact_sensitive_log(&hw.format_text_report());
+        diag_blob = redact_sensitive_log(&hw.format_text_report());
         if let Some(lp) = extra_log {
             if let Ok(raw_log) = fs::read_to_string(lp) {
                 let name = lp
@@ -670,16 +753,31 @@ fn prepare_github_issue_report(
         md.push_str("\n```\n</details>\n");
     }
 
-    let issues_list_url = caramos_issues_url();
-    let (new_issue_url, body_truncated_in_url) =
-        build_github_new_issue_url(&issues_list_url, kind, &title, &md);
+    let portal_base = caramos_report_portal_url();
+    let portal_prefill_url = build_portal_prefill_url(&portal_base, kind, &ver);
+    let version_label = format!("CaramOS {} (Debian 13 Trixie)", ver);
+    let payload = PortalReportPayload {
+        source: "caramos-help",
+        kind: kind.api_str(),
+        title: explicit_title.trim(),
+        message: &trimmed_msg,
+        contact: &trimmed_contact,
+        version: &version_label,
+        kernel: &kernel,
+        environment: &env_desc,
+        language: &lang,
+        diagnostics: diag_blob.trim(),
+    };
+    let portal_submit = post_report_to_portal(&portal_base, &payload);
+    if let Ok((ref ticket_id, ref track_url)) = portal_submit {
+        remember_submitted_report(ticket_id, track_url, kind, &title);
+    }
 
-    PreparedIssueReport {
+    SubmittedReportOutcome {
         title,
         markdown_body: md,
-        new_issue_url,
-        issues_list_url,
-        body_truncated_in_url,
+        portal_prefill_url,
+        portal_submit,
     }
 }
 
@@ -1368,7 +1466,7 @@ fn status_badge_for_stored(req: &StoredRequest) -> (&'static str, &'static str) 
         Some("IN_REVIEW") => ("Đang xem xét", "badge-rec"),
         Some("RESOLVED") => ("Đã giải quyết", "badge-ok"),
         Some("CLOSED") => ("Đã đóng", "badge-absent"),
-        _ => ("GitHub Issues", "badge-src"),
+        _ => ("Đang mở", "badge-src"),
     }
 }
 
@@ -1384,13 +1482,17 @@ fn build_help_window(app: &adw::Application, opts: CliOptions) {
     let toast_overlay = adw::ToastOverlay::new();
     let root = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
 
+    let portal_host = caramos_report_portal_url()
+        .strip_prefix("https://")
+        .unwrap_or("caramos-report.pages.dev")
+        .to_string();
     let header = adw::HeaderBar::new();
     header.set_title_widget(Some(&adw::WindowTitle::new(
         "Báo lỗi & Góp ý",
-        "GitHub Issues · LocShadowVN/CaramOS-testing",
+        &format!("Cổng hỗ trợ · {}", portal_host),
     )));
     header.pack_start(&build_caramos_logo_image(22));
-    let view_toggle_btn = gtk4::Button::with_label("Báo cáo đã tạo");
+    let view_toggle_btn = gtk4::Button::with_label("Báo cáo đã gửi");
     view_toggle_btn.add_css_class("flat");
     header.pack_end(&view_toggle_btn);
     root.append(&header);
@@ -1417,12 +1519,12 @@ fn build_help_window(app: &adw::Application, opts: CliOptions) {
     let intro = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
     intro.add_css_class("hero-card");
     intro.append(&text_label(
-        "Gửi báo lỗi & góp ý lên GitHub Issues của CaramOS",
+        "Gửi báo lỗi & góp ý trực tiếp cho CaramOS",
         &["hero-title"],
     ));
     intro.append(&text_label(
-        "Bản CaramOS (Debian 13) này do LocShadowVN trực tiếp phát triển và sửa lỗi. \
-         Biểu mẫu sẽ tự động gom thông tin hệ thống ẩn danh, sao chép Markdown và mở thẳng trang tạo Issue trên repo LocShadowVN/CaramOS-testing.",
+        "Gửi thẳng tới đội ngũ phát triển CaramOS mà không cần tài khoản GitHub. \
+         Hệ thống sẽ tự động đính kèm cấu hình phần cứng ẩn danh, cấp mã phiếu theo dõi và thông báo ngay khi có phản hồi mới.",
         &["dim-label", "secondary"],
     ));
     form_box.append(&intro);
@@ -1557,13 +1659,13 @@ fn build_help_window(app: &adw::Application, opts: CliOptions) {
     let form_bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
     form_bar.add_css_class("install-bar");
     let validation_lbl = text_label(
-        "Nhập tối thiểu 10 ký tự để tạo Issue",
+        "Nhập tối thiểu 10 ký tự để gửi báo cáo",
         &["dim-label", "secondary"],
     );
     validation_lbl.set_hexpand(true);
-    let browse_issues_btn = gtk4::Button::with_label("Xem GitHub Issues");
+    let browse_issues_btn = gtk4::Button::with_label("Mở cổng web");
     browse_issues_btn.add_css_class("pill-outline");
-    let send_btn = gtk4::Button::with_label("Tạo Issue trên GitHub");
+    let send_btn = gtk4::Button::with_label("Gửi báo cáo");
     send_btn.add_css_class("pill");
     send_btn.add_css_class("suggested-action");
     send_btn.set_sensitive(false);
@@ -1573,7 +1675,7 @@ fn build_help_window(app: &adw::Application, opts: CliOptions) {
     form_outer.append(&form_bar);
     stack.add_named(&form_outer, Some("form"));
 
-    // --- Trang 2: Đang gom chẩn đoán (`sending`) ---
+    // --- Trang 2: Đang gom chẩn đoán & gửi báo cáo (`sending`) ---
     let sending_box = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
     sending_box.set_valign(gtk4::Align::Center);
     sending_box.set_halign(gtk4::Align::Center);
@@ -1582,12 +1684,12 @@ fn build_help_window(app: &adw::Application, opts: CliOptions) {
     sending_spin.start();
     sending_box.append(&sending_spin);
     sending_box.append(&text_label(
-        "Đang thu thập thông tin hệ thống ẩn danh và tạo biểu mẫu GitHub Issue...",
+        "Đang thu thập chẩn đoán ẩn danh và gửi báo cáo lên cổng CaramOS...",
         &["dim-label"],
     ));
     stack.add_named(&sending_box, Some("sending"));
 
-    // --- Trang 3: Đã mở GitHub Issue + xem/chép Markdown (`result`) ---
+    // --- Trang 3: Kết quả gửi báo cáo + xem/chép Markdown (`result`) ---
     let result_clamp = adw::Clamp::builder()
         .maximum_size(660)
         .margin_start(20)
@@ -1610,9 +1712,9 @@ fn build_help_window(app: &adw::Application, opts: CliOptions) {
     let result_btns = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
     let res_back_btn = gtk4::Button::with_label("Viết báo cáo khác");
     res_back_btn.add_css_class("pill-outline");
-    let res_copy_btn = gtk4::Button::with_label("Sao chép Markdown");
+    let res_copy_btn = gtk4::Button::with_label("Sao chép nội dung");
     res_copy_btn.add_css_class("pill-outline");
-    let res_open_url_btn = gtk4::Button::with_label("Mở lại trang tạo Issue");
+    let res_open_url_btn = gtk4::Button::with_label("Theo dõi trên web");
     res_open_url_btn.add_css_class("pill");
     res_open_url_btn.add_css_class("suggested-action");
     result_btns.append(&res_back_btn);
@@ -1625,7 +1727,7 @@ fn build_help_window(app: &adw::Application, opts: CliOptions) {
     result_clamp.set_child(Some(&result_card));
     stack.add_named(&result_clamp, Some("result"));
 
-    // --- Trang 4: Danh sách báo cáo đã tạo (`requests`) ---
+    // --- Trang 4: Danh sách báo cáo đã gửi (`requests`) ---
     let req_outer = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     let req_scroll = gtk4::ScrolledWindow::builder()
         .hscrollbar_policy(gtk4::PolicyType::Never)
@@ -1645,7 +1747,7 @@ fn build_help_window(app: &adw::Application, opts: CliOptions) {
 
     let req_bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
     req_bar.add_css_class("install-bar");
-    let req_refresh_btn = gtk4::Button::with_label("Mở GitHub Issues");
+    let req_refresh_btn = gtk4::Button::with_label("Mở cổng báo cáo web");
     req_refresh_btn.add_css_class("pill-outline");
     let req_spacer = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
     req_spacer.set_hexpand(true);
@@ -1662,7 +1764,7 @@ fn build_help_window(app: &adw::Application, opts: CliOptions) {
     toast_overlay.set_child(Some(&root));
     window.set_content(Some(&toast_overlay));
 
-    let result_target_url = Rc::new(RefCell::new(caramos_issues_url()));
+    let result_target_url = Rc::new(RefCell::new(caramos_report_portal_url()));
 
     let sync_message_state = Rc::new({
         let msg_buffer = msg_buffer.clone();
@@ -1677,7 +1779,7 @@ fn build_help_window(app: &adw::Application, opts: CliOptions) {
             char_count_lbl.set_text(&format!("{} / {}", count, MAX_MESSAGE_UTF16));
             if count < MIN_MESSAGE_UTF16 {
                 validation_lbl.set_text(&format!(
-                    "Cần thêm ít nhất {} ký tự nữa để tạo Issue",
+                    "Cần thêm ít nhất {} ký tự nữa để gửi báo cáo",
                     MIN_MESSAGE_UTF16.saturating_sub(count)
                 ));
                 send_btn.set_sensitive(false);
@@ -1685,7 +1787,7 @@ fn build_help_window(app: &adw::Application, opts: CliOptions) {
                 validation_lbl.set_text("Nội dung quá dài (tối đa 5000 ký tự)");
                 send_btn.set_sensitive(false);
             } else {
-                validation_lbl.set_text("Sẵn sàng mở trang tạo Issue trên GitHub");
+                validation_lbl.set_text("Sẵn sàng gửi trực tiếp lên cổng CaramOS");
                 send_btn.set_sensitive(true);
             }
         }
@@ -1747,14 +1849,14 @@ fn build_help_window(app: &adw::Application, opts: CliOptions) {
                 req_list_vbox.remove(&c);
             }
             let items = load_stored_requests(&history_file_path());
-            view_toggle_btn.set_label(&format!("Báo cáo đã tạo ({})", items.len()));
+            view_toggle_btn.set_label(&format!("Báo cáo đã gửi ({})", items.len()));
 
             if items.is_empty() {
                 let empty = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
                 empty.add_css_class("hero-card");
-                empty.append(&text_label("Chưa có báo cáo nào được tạo", &["card-title"]));
+                empty.append(&text_label("Chưa có báo cáo nào được gửi", &["card-title"]));
                 empty.append(&text_label(
-                    "Khi bạn tạo báo lỗi hoặc góp ý, lịch sử và đường dẫn tới GitHub Issues (LocShadowVN/CaramOS-testing) sẽ được lưu tại đây và trên biểu tượng dấu chấm hỏi (?) ở thanh tác vụ.",
+                    "Khi bạn gửi báo lỗi hoặc góp ý, mã phiếu và liên kết theo dõi trạng thái sẽ được lưu tại đây và trên biểu tượng dấu chấm hỏi (?) ở thanh tác vụ.",
                     &["dim-label", "secondary"],
                 ));
                 req_list_vbox.append(&empty);
@@ -1786,7 +1888,7 @@ fn build_help_window(app: &adw::Application, opts: CliOptions) {
 
                 let bottom = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
                 let meta = if let Some(ans) = item.answers {
-                    format!("{} · {} bình luận trên GitHub", item.sent, ans)
+                    format!("{} · {} phản hồi", item.sent, ans)
                 } else {
                     item.sent.clone()
                 };
@@ -1794,7 +1896,7 @@ fn build_help_window(app: &adw::Application, opts: CliOptions) {
                 m_lbl.set_hexpand(true);
                 bottom.append(&m_lbl);
 
-                let open_btn = gtk4::Button::with_label("Mở GitHub Issues");
+                let open_btn = gtk4::Button::with_label("Xem trạng thái");
                 open_btn.add_css_class("pill-outline");
                 let url = item.url.clone();
                 open_btn.connect_clicked(move |_| open_external_url(&url));
@@ -1814,7 +1916,7 @@ fn build_help_window(app: &adw::Application, opts: CliOptions) {
             if stack_t.visible_child_name().as_deref() == Some("requests") {
                 stack_t.set_visible_child_name("form");
                 let count = load_stored_requests(&history_file_path()).len();
-                btn.set_label(&format!("Báo cáo đã tạo ({})", count));
+                btn.set_label(&format!("Báo cáo đã gửi ({})", count));
             } else {
                 render_r();
                 stack_t.set_visible_child_name("requests");
@@ -1828,17 +1930,17 @@ fn build_help_window(app: &adw::Application, opts: CliOptions) {
         req_new_btn.connect_clicked(move |_| {
             stack_n.set_visible_child_name("form");
             let count = load_stored_requests(&history_file_path()).len();
-            vbtn.set_label(&format!("Báo cáo đã tạo ({})", count));
+            vbtn.set_label(&format!("Báo cáo đã gửi ({})", count));
         });
     }
     req_refresh_btn.connect_clicked(|_| {
-        open_external_url(&caramos_issues_url());
+        open_external_url(&caramos_report_portal_url());
     });
     browse_issues_btn.connect_clicked(|_| {
-        open_external_url(&caramos_issues_url());
+        open_external_url(&caramos_report_portal_url());
     });
 
-    // Chuẩn bị báo cáo Markdown, chép vào clipboard và mở thẳng GitHub New Issue
+    // Gom chẩn đoán ẩn danh và gửi thẳng qua API cổng Cloudflare Pages (`/api/report`)
     {
         let sk = Rc::clone(&selected_kind);
         let title_e = title_entry.clone();
@@ -1849,6 +1951,7 @@ fn build_help_window(app: &adw::Application, opts: CliOptions) {
         let stack_s = stack.clone();
         let res_title = result_title.clone();
         let res_desc = result_desc.clone();
+        let res_open_btn = res_open_url_btn.clone();
         let fb_buf = fallback_buffer.clone();
         let target_u = Rc::clone(&result_target_url);
         let render_after = Rc::clone(&render_requests_list);
@@ -1865,9 +1968,9 @@ fn build_help_window(app: &adw::Application, opts: CliOptions) {
             let log_clone = extra_log.clone();
 
             stack_s.set_visible_child_name("sending");
-            let (tx, rx) = async_channel::bounded::<PreparedIssueReport>(1);
+            let (tx, rx) = async_channel::bounded::<SubmittedReportOutcome>(1);
             thread::spawn(move || {
-                let prepared = prepare_github_issue_report(
+                let outcome = prepare_and_submit_report(
                     kind,
                     &explicit_title,
                     &message,
@@ -1875,13 +1978,13 @@ fn build_help_window(app: &adw::Application, opts: CliOptions) {
                     attach_diag,
                     log_clone.as_deref(),
                 );
-                remember_github_issue_draft(&prepared.issues_list_url, kind, &prepared.title);
-                let _ = tx.send_blocking(prepared);
+                let _ = tx.send_blocking(outcome);
             });
 
             let stack_d = stack_s.clone();
             let title_d = res_title.clone();
             let desc_d = res_desc.clone();
+            let open_btn_d = res_open_btn.clone();
             let fb_b_d = fb_buf.clone();
             let url_d = Rc::clone(&target_u);
             let render_d = Rc::clone(&render_after);
@@ -1894,23 +1997,37 @@ fn build_help_window(app: &adw::Application, opts: CliOptions) {
                 if let Some(display) = gdk::Display::default() {
                     display.clipboard().set_text(&rep.markdown_body);
                 }
-                open_external_url(&rep.new_issue_url);
                 render_d();
 
-                title_d.set_text("Đã mở trang tạo GitHub Issue");
-                let extra_note = if rep.body_truncated_in_url {
-                    "\nLưu ý: Vì nhật ký dài nên toàn bộ Markdown đầy đủ đã được sao chép sẵn vào bộ nhớ tạm — bạn chỉ cần nhấn Ctrl+V vào ô nội dung trên GitHub nếu muốn bổ sung."
-                } else {
-                    "\nNội dung Markdown cũng đã được sao chép sẵn vào bộ nhớ tạm phòng trường hợp bạn cần dán thủ công."
-                };
-                desc_d.set_text(&format!(
-                    "Tiêu đề: {}\nTrình duyệt đang mở mục Issues của LocShadowVN/CaramOS-testing với đầy đủ thông tin hệ thống ẩn danh. Bạn chỉ cần kiểm tra lại và bấm \"Submit new issue\".{}",
-                    rep.title, extra_note
-                ));
                 fb_b_d.set_text(&rep.markdown_body);
-                *url_d.borrow_mut() = rep.new_issue_url;
+                match rep.portal_submit {
+                    Ok((ticket_id, track_url)) => {
+                        title_d.set_text(&format!("Đã gửi báo cáo thành công ({})", ticket_id));
+                        desc_d.set_text(&format!(
+                            "Tiêu đề: {}\nBáo cáo đã được chuyển trực tiếp tới nhà phát triển CaramOS. Bạn có thể bấm \"Theo dõi trên web\" hoặc kiểm tra lại ở biểu tượng ? trên thanh tác vụ.",
+                            rep.title
+                        ));
+                        open_btn_d.set_label("Theo dõi trên web");
+                        *url_d.borrow_mut() = track_url;
+                        toast_d.add_toast(adw::Toast::new(&format!(
+                            "Đã tiếp nhận báo cáo {}",
+                            ticket_id
+                        )));
+                    }
+                    Err(err_reason) => {
+                        title_d.set_text("Chưa kết nối được cổng báo cáo");
+                        desc_d.set_text(&format!(
+                            "Tiêu đề: {}\nLý do: {}\nToàn bộ nội dung báo cáo (kèm chẩn đoán ẩn danh) đã được sao chép sẵn vào bộ nhớ tạm để bạn không bị mất dữ liệu. Bạn có thể mở cổng web hoặc bấm \"Viết báo cáo khác\" để thử lại khi có mạng.",
+                            rep.title, err_reason
+                        ));
+                        open_btn_d.set_label("Mở cổng báo cáo web");
+                        *url_d.borrow_mut() = rep.portal_prefill_url;
+                        toast_d.add_toast(adw::Toast::new(
+                            "Chưa gửi được — đã sao chép nội dung vào bộ nhớ tạm",
+                        ));
+                    }
+                }
                 stack_d.set_visible_child_name("result");
-                toast_d.add_toast(adw::Toast::new("Đã sao chép Markdown & mở GitHub Issues"));
             });
         });
     }
@@ -2026,18 +2143,32 @@ mod tests {
     }
 
     #[test]
-    fn github_new_issue_url_builder_encodes_title_label_and_body() {
-        let (url, truncated) = build_github_new_issue_url(
-            "https://github.com/LocShadowVN/CaramOS-testing/issues",
-            RequestKind::Bug,
-            "[Báo lỗi] Lỗi thử nghiệm",
-            "Nội dung chi tiết",
+    fn portal_status_and_prefill_url_builders_work() {
+        assert_eq!(
+            extract_portal_status_api_endpoint("https://caramos-report.pages.dev/?ticket=42")
+                .as_deref(),
+            Some("https://caramos-report.pages.dev/api/status?id=42")
         );
-        assert!(!truncated);
-        assert!(url.starts_with("https://github.com/LocShadowVN/CaramOS-testing/issues/new?"));
-        assert!(url.contains("labels=bug"));
-        assert!(url.contains("title=%5BB"));
-        assert!(url.contains("body=N"));
+        assert_eq!(
+            extract_portal_status_api_endpoint("https://caramos-report.pages.dev/?foo=1&ticket=#7")
+                .as_deref(),
+            Some("https://caramos-report.pages.dev/api/status?id=7")
+        );
+        assert!(extract_portal_status_api_endpoint("https://caramos-report.pages.dev/").is_none());
+        assert!(
+            extract_portal_status_api_endpoint("https://caramos-report.pages.dev/?ticket=abc")
+                .is_none()
+        );
+
+        let prefill = build_portal_prefill_url(
+            "https://caramos-report.pages.dev/",
+            RequestKind::Bug,
+            "0.1.0-testing.9",
+        );
+        assert_eq!(
+            prefill,
+            "https://caramos-report.pages.dev/?kind=bug&version=0.1.0-testing.9"
+        );
     }
 
     #[test]

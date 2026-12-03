@@ -108,6 +108,31 @@ pub const CARAMOS_STYLE_CSS: &str = r#"
 @define-color error_color @vnlf_red;
 @define-color card_shadow alpha(black, 0.06);
 
+/* libadwaita 1.6+ (Debian 13 Trixie) dùng CSS custom properties trong :root */
+:root {
+    --accent-bg-color: #2f7048;
+    --accent-fg-color: #ffffff;
+    --accent-color: #285f3d;
+    --window-bg-color: #f7f3e9;
+    --window-fg-color: #1f2a22;
+    --view-bg-color: #fffdf7;
+    --view-fg-color: #1f2a22;
+    --card-bg-color: #fffdf7;
+    --card-fg-color: #1f2a22;
+    --headerbar-bg-color: #1f4f32;
+    --headerbar-fg-color: #fffaf0;
+    --headerbar-backdrop-color: #285f3d;
+    --headerbar-border-color: #1f4f32;
+    --headerbar-shade-color: rgba(0, 0, 0, 0.12);
+    --popover-bg-color: #fffdf7;
+    --popover-fg-color: #1f2a22;
+    --dialog-bg-color: #fffdf7;
+    --dialog-fg-color: #1f2a22;
+    --success-color: #2f7048;
+    --warning-color: #b36b00;
+    --error-color: #b3412a;
+}
+
 window, .background {
     font-family: "Be Vietnam Pro", "Noto Sans", sans-serif;
     background-color: @window_bg_color;
@@ -122,9 +147,29 @@ headerbar {
 
 headerbar:backdrop {
     background-color: @headerbar_backdrop_color;
+    color: @headerbar_fg_color;
 }
 
-headerbar button:not(.suggested-action):not(.destructive-action) {
+headerbar windowtitle,
+headerbar windowtitle .title,
+headerbar windowtitle .subtitle,
+headerbar label,
+headerbar:backdrop windowtitle,
+headerbar:backdrop windowtitle .title,
+headerbar:backdrop windowtitle .subtitle,
+headerbar:backdrop label {
+    color: @headerbar_fg_color;
+}
+
+headerbar windowtitle .subtitle,
+headerbar:backdrop windowtitle .subtitle {
+    opacity: 0.86;
+}
+
+headerbar windowcontrols > button,
+headerbar:backdrop windowcontrols > button,
+headerbar button:not(.suggested-action):not(.destructive-action),
+headerbar:backdrop button:not(.suggested-action):not(.destructive-action) {
     color: @headerbar_fg_color;
 }
 
@@ -454,6 +499,30 @@ pub const CARAMOS_STYLE_DARK_CSS: &str = r#"
 @define-color error_color @vnlf_red;
 @define-color card_shadow alpha(black, 0.30);
 
+:root {
+    --accent-bg-color: #3d8a5a;
+    --accent-fg-color: #ffffff;
+    --accent-color: #8fd1a6;
+    --window-bg-color: #141d17;
+    --window-fg-color: #eef2ea;
+    --view-bg-color: #19231c;
+    --view-fg-color: #eef2ea;
+    --card-bg-color: #1c2820;
+    --card-fg-color: #eef2ea;
+    --headerbar-bg-color: #0f2a1a;
+    --headerbar-fg-color: #fffaf0;
+    --headerbar-backdrop-color: #142019;
+    --headerbar-border-color: #0f2a1a;
+    --headerbar-shade-color: rgba(0, 0, 0, 0.32);
+    --popover-bg-color: #1c2820;
+    --popover-fg-color: #eef2ea;
+    --dialog-bg-color: #1c2820;
+    --dialog-fg-color: #eef2ea;
+    --success-color: #7fc29b;
+    --warning-color: #f0b44c;
+    --error-color: #e5806b;
+}
+
 button.suggested-action {
     background-image: linear-gradient(135deg, #2f7048, #3d8a5a);
 }
@@ -615,24 +684,69 @@ pub fn matches_vietnamese_query(haystack: &str, query: &str) -> bool {
     fold_vietnamese_ascii(haystack).contains(&q)
 }
 
-/// Ẩn thông tin nhạy cảm (đường dẫn thư mục nhà, tên người dùng, tên máy) khỏi nhật ký lỗi trước khi gửi hỗ trợ.
-pub fn redact_sensitive_log(raw: &str) -> String {
+fn redact_token_with_boundaries(text: &str, token: &str, replacement: &str) -> String {
+    if token.is_empty() || !text.contains(token) {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    while let Some(rel) = text.get(cursor..).and_then(|s| s.find(token)) {
+        let start = cursor.saturating_add(rel);
+        let end = start.saturating_add(token.len());
+        let prev_is_word = text
+            .get(..start)
+            .and_then(|s| s.chars().next_back())
+            .map(char::is_alphanumeric)
+            .unwrap_or(false);
+        let next_is_word = text
+            .get(end..)
+            .and_then(|s| s.chars().next())
+            .map(char::is_alphanumeric)
+            .unwrap_or(false);
+        if let Some(prefix) = text.get(cursor..start) {
+            out.push_str(prefix);
+        }
+        if !prev_is_word && !next_is_word {
+            out.push_str(replacement);
+        } else {
+            out.push_str(token);
+        }
+        cursor = end;
+    }
+    if let Some(tail) = text.get(cursor..) {
+        out.push_str(tail);
+    }
+    out
+}
+
+/// Phiên bản có tham số của `redact_sensitive_log` phục vụ kiểm thử đơn vị và tái sử dụng an toàn.
+/// Chỉ thay theo ranh giới từ/đường dẫn để tên ngắn (như `loc`, `an`) không làm hỏng `locale`, `clock`, `localhost` hay chữ tiếng Việt.
+pub fn redact_sensitive_log_with(
+    raw: &str,
+    home: Option<&str>,
+    user: Option<&str>,
+    host: Option<&str>,
+) -> String {
     let mut cleaned = raw.to_string();
-    if let Ok(home) = env::var("HOME") {
-        if !home.is_empty() && home != "/" {
-            cleaned = cleaned.replace(&home, "~");
+    if let Some(h) = home.map(str::trim).filter(|h| !h.is_empty() && *h != "/") {
+        cleaned = cleaned.replace(h, "~");
+    }
+    if let Some(u) = user.map(str::trim).filter(|u| !u.is_empty()) {
+        let home_path = format!("/home/{}", u);
+        cleaned = redact_token_with_boundaries(&cleaned, &home_path, "~");
+        if let Some(h) = host.map(str::trim).filter(|h| !h.is_empty()) {
+            let user_at_host = format!("{}@{}", u, h);
+            cleaned = redact_token_with_boundaries(&cleaned, &user_at_host, "<user>@<host>");
+        }
+        if u.chars().count() >= 3 && !matches!(u, "root" | "bin" | "sys" | "man" | "var" | "tmp") {
+            cleaned = redact_token_with_boundaries(&cleaned, u, "<user>");
         }
     }
-    if let Ok(user) = env::var("USER") {
-        if user.len() >= 2 {
-            cleaned = cleaned.replace(&user, "<user>");
-        }
-    }
-    if let Ok(host) = fs::read_to_string("/etc/hostname") {
-        let h = host.trim();
-        if h.len() >= 2 {
-            cleaned = cleaned.replace(h, "<host>");
-        }
+    if let Some(h) = host
+        .map(str::trim)
+        .filter(|h| h.chars().count() >= 3 && !h.eq_ignore_ascii_case("localhost"))
+    {
+        cleaned = redact_token_with_boundaries(&cleaned, h, "<host>");
     }
     let max_bytes = 20_000;
     if cleaned.len() > max_bytes {
@@ -644,6 +758,16 @@ pub fn redact_sensitive_log(raw: &str) -> String {
     } else {
         cleaned
     }
+}
+
+/// Ẩn thông tin nhạy cảm (đường dẫn thư mục nhà, tên người dùng, tên máy) khỏi nhật ký lỗi trước khi gửi hỗ trợ.
+pub fn redact_sensitive_log(raw: &str) -> String {
+    let home = env::var("HOME").ok();
+    let user = env::var("USER").ok();
+    let host = fs::read_to_string("/etc/hostname")
+        .ok()
+        .map(|s| s.trim().to_string());
+    redact_sensitive_log_with(raw, home.as_deref(), user.as_deref(), host.as_deref())
 }
 
 /// Lưu nhật ký lỗi đã ẩn danh và mở cửa sổ `caramos-help --type bug` để tạo GitHub Issue trên repo CaramOS.
@@ -700,6 +824,7 @@ pub fn build_caramos_logo_image(pixel_size: i32) -> gtk4::Image {
 
 pub const CARAMOS_REPO_URL: &str = "https://github.com/LocShadowVN/CaramOS-testing";
 pub const CARAMOS_ISSUES_URL: &str = "https://github.com/LocShadowVN/CaramOS-testing/issues";
+pub const CARAMOS_REPORT_PORTAL_URL: &str = "https://caramos-report.pages.dev";
 pub const VNLF_APPS_URL: &str = "https://apps.vietnamlinuxfamily.net/?from=caramos";
 pub const CARAMOS_LINK_PREFIX: &str = "caramos-app://install/";
 
@@ -709,6 +834,28 @@ pub fn caramos_issues_url() -> String {
         .map(|s| s.trim().trim_end_matches('/').to_string())
         .filter(|s| s.starts_with("https://"))
         .unwrap_or_else(|| CARAMOS_ISSUES_URL.to_string())
+}
+
+pub fn caramos_report_portal_url() -> String {
+    if let Ok(val) = env::var("CARAMOS_REPORT_URL") {
+        let trimmed = val.trim().trim_end_matches('/');
+        if trimmed.starts_with("https://") {
+            return trimmed.to_string();
+        }
+    }
+    if let Ok(raw) = fs::read_to_string("/etc/caramos-report-url") {
+        if let Some(first) = raw
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty() && !l.starts_with('#'))
+        {
+            let trimmed = first.trim_end_matches('/');
+            if trimmed.starts_with("https://") {
+                return trimmed.to_string();
+            }
+        }
+    }
+    CARAMOS_REPORT_PORTAL_URL.to_string()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -812,6 +959,12 @@ pub enum InstallSource {
         check_pkgs: &'static [&'static str],
         remove_pkgs: &'static [&'static str],
     },
+    GithubAppImage {
+        repo: &'static str,
+        binary_name: &'static str,
+        desktop_name: &'static str,
+        categories: &'static str,
+    },
     DirectDeb {
         url: &'static str,
         check_pkgs: &'static [&'static str],
@@ -825,7 +978,7 @@ impl InstallSource {
             Self::Preinstalled { .. } => "Có sẵn",
             Self::Apt { .. } => "Kho Debian",
             Self::Flatpak { .. } => "Flathub",
-            Self::GithubDeb { .. } => "Bản VNLF",
+            Self::GithubDeb { .. } | Self::GithubAppImage { .. } => "Bản VNLF",
             Self::DirectDeb { .. } => "Từ nhà phát triển",
         }
     }
@@ -1079,10 +1232,11 @@ pub const CARAMOS_APP_CATALOG: &[AppEntry] = &[
         featured: true,
         recommended: true,
         default_selected: true,
-        source: InstallSource::GithubDeb {
+        source: InstallSource::GithubAppImage {
             repo: "VN-Linux-Family/Zalo-for-linux",
-            check_pkgs: &["zalo-desktop", "zalo"],
-            remove_pkgs: &["zalo-desktop", "zalo"],
+            binary_name: "zalo-desktop",
+            desktop_name: "Zalo",
+            categories: "Network;InstantMessaging;Chat;",
         },
     },
     AppEntry {
@@ -1795,6 +1949,9 @@ pub fn detect_installed_catalog_ids() -> HashSet<String> {
                 check_pkgs.iter().any(|p| debs.contains(*p))
             }
             InstallSource::Flatpak { app_id } => flatpaks.contains(app_id),
+            InstallSource::GithubAppImage { binary_name, .. } => {
+                is_github_appimage_installed(entry.id, binary_name)
+            }
         };
         if is_present {
             installed.insert(entry.id.to_string());
@@ -2430,6 +2587,258 @@ pub fn download_direct_deb_to_tmp(url: &str, app_id: &str) -> Result<PathBuf, Ca
     stream_download_deb(&agent, url, app_id, None)
 }
 
+pub fn select_amd64_appimage_url(assets_raw: &[(&str, &str)]) -> Option<String> {
+    assets_raw
+        .iter()
+        .find(|(name, _)| {
+            let lower = name.to_ascii_lowercase();
+            lower.ends_with(".appimage")
+                && (lower.contains("x86_64") || lower.contains("amd64"))
+                && !lower.contains("arm64")
+                && !lower.contains("aarch64")
+        })
+        .or_else(|| {
+            assets_raw.iter().find(|(name, _)| {
+                let lower = name.to_ascii_lowercase();
+                lower.ends_with(".appimage")
+                    && !lower.contains("arm64")
+                    && !lower.contains("aarch64")
+                    && !lower.contains("i386")
+            })
+        })
+        .map(|(_, url)| (*url).to_string())
+}
+
+fn sanitize_local_slug(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .collect()
+}
+
+fn appimage_user_paths(
+    app_id: &str,
+    binary_name: &str,
+) -> Option<(PathBuf, PathBuf, PathBuf, PathBuf)> {
+    let home = env::var_os("HOME").map(PathBuf::from)?;
+    let safe_id = sanitize_local_slug(app_id);
+    let safe_bin = sanitize_local_slug(binary_name);
+    if safe_id.is_empty() || safe_bin.is_empty() {
+        return None;
+    }
+    let app_dir = home.join(".local/opt/caramos-apps").join(&safe_id);
+    let appimage_file = app_dir.join(format!("{}.AppImage", safe_bin));
+    let launcher_bin = home.join(".local/bin").join(&safe_bin);
+    let desktop_file = home
+        .join(".local/share/applications")
+        .join(format!("caramos-appimage-{}.desktop", safe_id));
+    Some((app_dir, appimage_file, launcher_bin, desktop_file))
+}
+
+pub fn is_github_appimage_installed(app_id: &str, binary_name: &str) -> bool {
+    appimage_user_paths(app_id, binary_name)
+        .map(|(_, appimage_file, _, _)| appimage_file.is_file())
+        .unwrap_or(false)
+}
+
+pub fn install_github_appimage(
+    repo: &str,
+    app_id: &str,
+    binary_name: &str,
+    desktop_name: &str,
+    icon_name: &str,
+    categories: &str,
+) -> Result<(), CaramDesktopError> {
+    let Some((app_dir, appimage_file, launcher_bin, desktop_file)) =
+        appimage_user_paths(app_id, binary_name)
+    else {
+        return Err(CaramDesktopError::InvalidTarget {
+            arg: app_id.to_string(),
+            reason: "Không xác định được thư mục cài AppImage trong HOME",
+        });
+    };
+
+    let api_url = format!("https://api.github.com/repos/{}/releases/latest", repo);
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(20))
+        .timeout_read(Duration::from_secs(300))
+        .build();
+    let ua = format!("caramos-app-center/{}", read_caramos_version());
+
+    let release: GithubRelease = agent
+        .get(&api_url)
+        .set("User-Agent", &ua)
+        .set("Accept", "application/vnd.github+json")
+        .call()
+        .map_err(|e| CaramDesktopError::Network {
+            url: api_url.clone(),
+            reason: e.to_string(),
+        })?
+        .into_json()
+        .map_err(|e| CaramDesktopError::Network {
+            url: api_url.clone(),
+            reason: format!("Dữ liệu GitHub Releases không hợp lệ: {}", e),
+        })?;
+
+    let pairs: Vec<(&str, &str)> = release
+        .assets
+        .iter()
+        .map(|a| (a.name.as_str(), a.browser_download_url.as_str()))
+        .collect();
+    let Some(dl_url) = select_amd64_appimage_url(&pairs) else {
+        return Err(CaramDesktopError::Network {
+            url: api_url,
+            reason: format!(
+                "Không tìm thấy tệp .AppImage x86_64 trong bản phát hành {}",
+                release.tag_name
+            ),
+        });
+    };
+    let expected_sha = release
+        .assets
+        .iter()
+        .find(|a| a.browser_download_url == dl_url)
+        .and_then(|a| a.digest.as_deref())
+        .and_then(|d| d.trim().strip_prefix("sha256:"));
+
+    fs::create_dir_all(&app_dir).map_err(|e| CaramDesktopError::Io {
+        context: format!("Tạo thư mục '{}'", app_dir.display()),
+        source: e,
+    })?;
+
+    let resp = agent
+        .get(&dl_url)
+        .set("User-Agent", &ua)
+        .call()
+        .map_err(|e| CaramDesktopError::Network {
+            url: dl_url.clone(),
+            reason: e.to_string(),
+        })?;
+
+    let mut reader = resp.into_reader();
+    let mut tmp = NamedTempFile::new_in(&app_dir).map_err(|e| CaramDesktopError::Io {
+        context: "Khởi tạo tệp đệm tải AppImage".to_string(),
+        source: e,
+    })?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 65_536];
+    loop {
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| CaramDesktopError::Network {
+                url: dl_url.clone(),
+                reason: format!("Đứt luồng tải AppImage: {}", e),
+            })?;
+        if n == 0 {
+            break;
+        }
+        if let Some(chunk) = buf.get(..n) {
+            hasher.update(chunk);
+            tmp.write_all(chunk).map_err(|e| CaramDesktopError::Io {
+                context: "Ghi dữ liệu AppImage tạm".to_string(),
+                source: e,
+            })?;
+        }
+    }
+
+    let actual_sha = hex::encode(hasher.finalize());
+    if let Some(expected) = expected_sha {
+        if actual_sha != expected.to_ascii_lowercase() {
+            return Err(CaramDesktopError::ChecksumMismatch {
+                file: appimage_file.display().to_string(),
+            });
+        }
+    }
+    tmp.as_file()
+        .sync_all()
+        .map_err(|e| CaramDesktopError::Io {
+            context: "fsync AppImage".to_string(),
+            source: e,
+        })?;
+    #[cfg(unix)]
+    {
+        let _ = fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o755));
+    }
+    tmp.persist(&appimage_file)
+        .map_err(|e| CaramDesktopError::Io {
+            context: format!("Lưu AppImage '{}'", appimage_file.display()),
+            source: e.error,
+        })?;
+
+    if let Some(bin_dir) = launcher_bin.parent() {
+        let _ = fs::create_dir_all(bin_dir);
+    }
+    let wrapper = format!(
+        "#!/bin/sh\n\
+         APPIMAGE=\"{app}\"\n\
+         if [ -e /dev/fuse ] && {{ [ -e /usr/lib/x86_64-linux-gnu/libfuse.so.2 ] || [ -e /lib/x86_64-linux-gnu/libfuse.so.2 ]; }}; then\n\
+           exec \"$APPIMAGE\" \"$@\"\n\
+         fi\n\
+         export APPIMAGE_EXTRACT_AND_RUN=1\n\
+         exec \"$APPIMAGE\" \"$@\"\n",
+        app = appimage_file.display()
+    );
+    fs::write(&launcher_bin, wrapper.as_bytes()).map_err(|e| CaramDesktopError::Io {
+        context: format!("Ghi trình chạy '{}'", launcher_bin.display()),
+        source: e,
+    })?;
+    #[cfg(unix)]
+    {
+        let _ = fs::set_permissions(&launcher_bin, fs::Permissions::from_mode(0o755));
+    }
+
+    if let Some(desk_dir) = desktop_file.parent() {
+        let _ = fs::create_dir_all(desk_dir);
+    }
+    let desktop_entry = format!(
+        "[Desktop Entry]\n\
+         Type=Application\n\
+         Version=1.0\n\
+         Name={name}\n\
+         Exec={exec} %U\n\
+         Icon={icon}\n\
+         Terminal=false\n\
+         Categories={cats}\n\
+         StartupNotify=true\n",
+        name = desktop_name,
+        exec = launcher_bin.display(),
+        icon = icon_name,
+        cats = categories
+    );
+    fs::write(&desktop_file, desktop_entry.as_bytes()).map_err(|e| CaramDesktopError::Io {
+        context: format!("Ghi lối tắt '{}'", desktop_file.display()),
+        source: e,
+    })?;
+    if let Some(desk_dir) = desktop_file.parent() {
+        let _ = Command::new("update-desktop-database")
+            .arg(desk_dir)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    Ok(())
+}
+
+pub fn remove_github_appimage(app_id: &str, binary_name: &str) -> Result<(), CaramDesktopError> {
+    let Some((app_dir, _appimage_file, launcher_bin, desktop_file)) =
+        appimage_user_paths(app_id, binary_name)
+    else {
+        return Ok(());
+    };
+    let _ = fs::remove_file(&desktop_file);
+    let _ = fs::remove_file(&launcher_bin);
+    if app_dir.is_dir() {
+        let _ = fs::remove_dir_all(&app_dir);
+    }
+    if let Some(desk_dir) = desktop_file.parent() {
+        let _ = Command::new("update-desktop-database")
+            .arg(desk_dir)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    Ok(())
+}
+
 pub fn ensure_flathub_remote() {
     let _ = Command::new("flatpak")
         .args([
@@ -2851,13 +3260,15 @@ fn collect_blacklisted_modules() -> BTreeSet<String> {
 }
 
 fn collect_kernel_firmware_errors() -> Vec<String> {
-    let output = Command::new("journalctl")
+    let out = match Command::new("journalctl")
         .args(["-k", "-b", "--no-pager", "-q"])
         .output()
-        .or_else(|_| Command::new("dmesg").output());
-
-    let Ok(out) = output else {
-        return Vec::new();
+    {
+        Ok(o) if o.status.success() && !o.stdout.is_empty() => o,
+        _ => match Command::new("dmesg").output() {
+            Ok(o) if o.status.success() => o,
+            _ => return Vec::new(),
+        },
     };
     let text = String::from_utf8_lossy(&out.stdout);
     let mut errors = Vec::new();
@@ -2952,6 +3363,29 @@ fn has_firmware_error_matching(firmware_errors: &[String], keywords: &[&str]) ->
     })
 }
 
+/// Danh sách mã PCI Broadcom cũ thực sự cần `broadcom-sta-dkms` (`wl`).
+/// Các dòng Broadcom hiện đại chạy `brcmfmac` TUYỆT ĐỐI không được cài `broadcom-sta-dkms` vì gói này chặn (`blacklist`) `brcmfmac`.
+pub fn is_broadcom_wl_pci_id(device_id: u16) -> bool {
+    matches!(
+        device_id,
+        0x4311
+            | 0x4312
+            | 0x4313
+            | 0x4328
+            | 0x4329
+            | 0x432b
+            | 0x432c
+            | 0x432d
+            | 0x4353
+            | 0x4357
+            | 0x4358
+            | 0x4359
+            | 0x4365
+            | 0x43a0
+            | 0x43b1
+    )
+}
+
 pub fn classify_pci_device(
     dev: &PciDeviceInfo,
     blacklisted: &BTreeSet<String>,
@@ -2964,6 +3398,8 @@ pub fn classify_pci_device(
 
     // 1. Wi-Fi (0x0280)
     if base_class == 0x02 && sub_class == 0x80 {
+        let brcm_needs_wl =
+            dev.vendor_id == 0x14e4 && dev.driver.is_none() && is_broadcom_wl_pci_id(dev.device_id);
         let (pkgs, fw_keys, expected_mods): (Vec<&str>, &[&str], &[&str]) = match dev.vendor_id {
             0x8086 => (vec!["firmware-iwlwifi"], &["iwlwifi"], &["iwlwifi"]),
             0x10ec => (
@@ -2971,14 +3407,15 @@ pub fn classify_pci_device(
                 &["rtw", "rtlwifi", "rtl_nic"],
                 &["rtw88_pci", "rtw89_pci", "r8169"],
             ),
-            0x14e4 => (
-                vec![
-                    "firmware-brcm80211",
-                    "broadcom-sta-dkms",
-                    "linux-headers-amd64",
-                ],
+            0x14e4 if brcm_needs_wl => (
+                vec!["broadcom-sta-dkms", "linux-headers-amd64"],
                 &["brcm"],
                 &["wl", "brcmfmac", "b43"],
+            ),
+            0x14e4 => (
+                vec!["firmware-brcm80211"],
+                &["brcm"],
+                &["brcmfmac", "brcmsmac", "b43"],
             ),
             0x168c | 0x17cb => (
                 vec!["firmware-atheros"],
@@ -3001,10 +3438,15 @@ pub fn classify_pci_device(
                     Vec::new(),
                 )
             } else if has_firmware_error_matching(firmware_errors, fw_keys) {
+                let fw_pkgs = if dev.vendor_id == 0x14e4 {
+                    vec!["firmware-brcm80211".to_string()]
+                } else {
+                    pkgs.into_iter().map(ToString::to_string).collect()
+                };
                 (
                     DriverStatus::MissingFirmware,
                     "Nhân Linux báo thiếu tệp firmware cho card Wi-Fi này.".to_string(),
-                    pkgs.into_iter().map(ToString::to_string).collect(),
+                    fw_pkgs,
                 )
             } else if dev.driver.is_some() {
                 (
@@ -3078,21 +3520,7 @@ pub fn classify_pci_device(
         }
 
         let drv = dev.driver.as_deref().unwrap_or("");
-        if nomodeset_active && !matches!(drv, "nvidia" | "amdgpu" | "i915" | "xe" | "radeon") {
-            return Some(HardwareFinding {
-                category: HardwareCategory::Graphics,
-                device_name: dev.human_name.clone(),
-                driver_in_use: dev.driver.clone(),
-                status: DriverStatus::Blocked,
-                explanation:
-                    "Hệ thống đang khởi động với tham số 'nomodeset', tắt tăng tốc đồ họa phần cứng."
-                        .to_string(),
-                recommended_packages: Vec::new(),
-                canon_capt_action: CanonCaptAction::None,
-            });
-        }
-
-        let (status, explanation, rec) = match dev.vendor_id {
+        let (vendor_status, vendor_explanation, vendor_rec) = match dev.vendor_id {
             0x10de => {
                 if drv == "nvidia" {
                     (
@@ -3160,6 +3588,24 @@ pub fn classify_pci_device(
                 },
                 Vec::new(),
             ),
+        };
+
+        let (status, explanation, rec) = if nomodeset_active
+            && !matches!(drv, "nvidia" | "amdgpu" | "i915" | "xe" | "radeon")
+        {
+            (
+                DriverStatus::Blocked,
+                if vendor_rec.is_empty() {
+                    "Hệ thống đang khởi động với tham số 'nomodeset', tắt tăng tốc đồ họa phần cứng."
+                            .to_string()
+                } else {
+                    "Hệ thống đang khởi động ở chế độ đồ họa an toàn (nomodeset). Bạn vẫn có thể cài driver đề xuất rồi khởi động lại bình thường."
+                            .to_string()
+                },
+                vendor_rec,
+            )
+        } else {
+            (vendor_status, vendor_explanation, vendor_rec)
         };
 
         return Some(HardwareFinding {
@@ -3430,38 +3876,60 @@ fn detect_usb_peripherals(
             });
         }
 
-        // 3. Bluetooth USB (class e0)
-        if !bt_found && dev_class.eq_ignore_ascii_case("e0") {
-            bt_found = true;
-            let hci_ok = has_any_entry_starting_with("/sys/class/bluetooth", "hci");
-            let bt_fw_err =
-                has_firmware_error_matching(firmware_errors, &["bluetooth", "rtl_bt", "intel/ibt"]);
-            let (status, explanation, rec) = if hci_ok && !bt_fw_err {
-                (
-                    DriverStatus::Working,
-                    "Bộ thu phát Bluetooth đang hoạt động bình thường.".to_string(),
-                    Vec::new(),
-                )
-            } else {
-                (
-                    DriverStatus::MissingFirmware,
-                    "Bluetooth phát hiện lỗi hoặc thiếu firmware.".to_string(),
-                    vec![
-                        "firmware-realtek".to_string(),
-                        "firmware-iwlwifi".to_string(),
-                        "firmware-atheros".to_string(),
-                    ],
-                )
-            };
-            findings.push(HardwareFinding {
-                category: HardwareCategory::Bluetooth,
-                device_name: product_label.clone(),
-                driver_in_use: hci_ok.then(|| "btusb".to_string()),
-                status,
-                explanation,
-                recommended_packages: rec,
-                canon_capt_action: CanonCaptAction::None,
-            });
+        // 3. Bluetooth USB chuẩn (e0/01/01 ở cấp thiết bị hoặc interface — tránh nhầm Android USB RNDIS e0/01/03)
+        if !bt_found {
+            let dev_sub = read_trimmed(&path.join("bDeviceSubClass")).unwrap_or_default();
+            let dev_proto = read_trimmed(&path.join("bDeviceProtocol")).unwrap_or_default();
+            let is_bt_dev = is_usb_bluetooth_triplet(&dev_class, &dev_sub, &dev_proto);
+            let is_bt_iface = !is_bt_dev
+                && fs::read_dir(&path)
+                    .ok()
+                    .map(|sub| {
+                        sub.flatten().any(|iface| {
+                            let ic = read_trimmed(&iface.path().join("bInterfaceClass"))
+                                .unwrap_or_default();
+                            let isub = read_trimmed(&iface.path().join("bInterfaceSubClass"))
+                                .unwrap_or_default();
+                            let iproto = read_trimmed(&iface.path().join("bInterfaceProtocol"))
+                                .unwrap_or_default();
+                            is_usb_bluetooth_triplet(&ic, &isub, &iproto)
+                        })
+                    })
+                    .unwrap_or(false);
+            if is_bt_dev || is_bt_iface {
+                bt_found = true;
+                let hci_ok = has_any_entry_starting_with("/sys/class/bluetooth", "hci");
+                let bt_fw_err = has_firmware_error_matching(
+                    firmware_errors,
+                    &["bluetooth", "rtl_bt", "intel/ibt"],
+                );
+                let (status, explanation, rec) = if hci_ok && !bt_fw_err {
+                    (
+                        DriverStatus::Working,
+                        "Bộ thu phát Bluetooth đang hoạt động bình thường.".to_string(),
+                        Vec::new(),
+                    )
+                } else {
+                    (
+                        DriverStatus::MissingFirmware,
+                        "Bluetooth phát hiện lỗi hoặc thiếu firmware.".to_string(),
+                        vec![
+                            "firmware-realtek".to_string(),
+                            "firmware-iwlwifi".to_string(),
+                            "firmware-atheros".to_string(),
+                        ],
+                    )
+                };
+                findings.push(HardwareFinding {
+                    category: HardwareCategory::Bluetooth,
+                    device_name: product_label.clone(),
+                    driver_in_use: hci_ok.then(|| "btusb".to_string()),
+                    status,
+                    explanation,
+                    recommended_packages: rec,
+                    canon_capt_action: CanonCaptAction::None,
+                });
+            }
         }
 
         // 4. Webcam USB (interface class 0e)
@@ -3501,6 +3969,172 @@ fn detect_usb_peripherals(
     }
 
     findings
+}
+
+pub fn is_usb_bluetooth_triplet(class: &str, subclass: &str, protocol: &str) -> bool {
+    class.eq_ignore_ascii_case("e0")
+        && subclass.eq_ignore_ascii_case("01")
+        && protocol.eq_ignore_ascii_case("01")
+}
+
+/// Gỡ bỏ các gói GTK2 cũ đã bị loại khỏi Debian 13 Trixie (`libglade2-0`, `libgtk2.0-0`) khỏi trường `Depends:`
+/// của gói `.deb` Canon CAPT v2.71 (chỉ dùng cho giao diện theo dõi cũ, không ảnh hưởng daemon `ccpd` & bộ lọc CUPS).
+pub fn strip_obsolete_debian_depends_from_control(control: &str) -> String {
+    let mut out = String::with_capacity(control.len());
+    for line in control.lines() {
+        if let Some(rest) = line.strip_prefix("Depends:") {
+            let kept: Vec<&str> = rest
+                .split(',')
+                .map(str::trim)
+                .filter(|item| {
+                    let pkg_name = item
+                        .split(|c: char| c.is_whitespace() || c == '(' || c == '|')
+                        .next()
+                        .unwrap_or("");
+                    !item.is_empty() && !matches!(pkg_name, "libglade2-0" | "libgtk2.0-0")
+                })
+                .collect();
+            if !kept.is_empty() {
+                out.push_str("Depends: ");
+                out.push_str(&kept.join(", "));
+                out.push('\n');
+            }
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+fn repack_canon_capt_deb_for_trixie(src_deb: &Path, work_root: &Path, idx: usize) -> PathBuf {
+    let unpack_dir = work_root.join(format!("unpack-{}", idx));
+    let _ = fs::remove_dir_all(&unpack_dir);
+    let ok_extract = Command::new("dpkg-deb")
+        .arg("-R")
+        .arg(src_deb)
+        .arg(&unpack_dir)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !ok_extract {
+        return src_deb.to_path_buf();
+    }
+    let ctrl_path = unpack_dir.join("DEBIAN/control");
+    let Ok(raw_ctrl) = fs::read_to_string(&ctrl_path) else {
+        return src_deb.to_path_buf();
+    };
+    let patched = strip_obsolete_debian_depends_from_control(&raw_ctrl);
+    if patched == raw_ctrl {
+        let _ = fs::remove_dir_all(&unpack_dir);
+        return src_deb.to_path_buf();
+    }
+    if fs::write(&ctrl_path, patched.as_bytes()).is_err() {
+        let _ = fs::remove_dir_all(&unpack_dir);
+        return src_deb.to_path_buf();
+    }
+    let dst_deb = work_root.join(
+        src_deb
+            .file_name()
+            .unwrap_or_else(|| std::ffi::OsStr::new("repacked.deb")),
+    );
+    let ok_build = Command::new("dpkg-deb")
+        .arg("-b")
+        .arg(&unpack_dir)
+        .arg(&dst_deb)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    let _ = fs::remove_dir_all(&unpack_dir);
+    if ok_build && dst_deb.is_file() {
+        dst_deb
+    } else {
+        src_deb.to_path_buf()
+    }
+}
+
+fn canon_capt_v271_queue_and_ppd(product_id: &str) -> Option<(&'static str, &'static str)> {
+    match product_id {
+        "2617" | "2654" => Some(("Canon_LBP1210", "CNCUPSLBP1210CAPTK.ppd")),
+        "262b" => Some(("Canon_LBP1120", "CNCUPSLBP1120CAPTK.ppd")),
+        "2636" => Some(("Canon_LBP3200", "CNCUPSLBP3200CAPTK.ppd")),
+        "2657" => Some(("Canon_LBP5000", "CNCUPSLBP5000CAPTK.ppd")),
+        "266e" => Some(("Canon_LBP5100", "CNCUPSLBP5100CAPTK.ppd")),
+        "2679" => Some(("Canon_LBP3300", "CNCUPSLBP3300CAPTK.ppd")),
+        "267e" => Some(("Canon_LBP5050", "CNCUPSLBP5050CAPTK.ppd")),
+        "268b" => Some(("Canon_LBP3500", "CNCUPSLBP3500CAPTK.ppd")),
+        "26a1" => Some(("Canon_LBP5300", "CNCUPSLBP5300CAPTK.ppd")),
+        "26a4" => Some(("Canon_LBP3310", "CNCUPSLBP3310CAPTK.ppd")),
+        "26b9" => Some(("Canon_LBP3250", "CNCUPSLBP3250CAPTK.ppd")),
+        "26ba" => Some(("Canon_LBP7200C", "CNCUPSLBP7200CCAPTK.ppd")),
+        "26ea" | "26ff" => Some(("Canon_LBP6300dn", "CNCUPSLBP6300CAPTK.ppd")),
+        "26f1" => Some(("Canon_LBP9100Cdn", "CNCUPSLBP9100CCAPTK.ppd")),
+        "271b" => Some(("Canon_LBP6200d", "CNCUPSLBP6200CAPTK.ppd")),
+        "271c" => Some(("Canon_LBP7018C", "CNCUPSLBP7018CCAPTK.ppd")),
+        "2771" => Some(("Canon_LBP6020", "CNCUPSLBP6020CAPTK.ppd")),
+        _ => None,
+    }
+}
+
+pub fn register_connected_canon_capt_v271_queues() {
+    let mut registered_any = false;
+    let Ok(usb_entries) = fs::read_dir("/dev/usb") else {
+        return;
+    };
+    for entry in usb_entries.flatten() {
+        let fname = entry.file_name().to_string_lossy().to_string();
+        let Some(rest) = fname.strip_prefix("canon-capt-") else {
+            continue;
+        };
+        let pid = rest.split('-').next().unwrap_or("").to_ascii_lowercase();
+        let Some((queue_name, ppd_file)) = canon_capt_v271_queue_and_ppd(&pid) else {
+            continue;
+        };
+        let ppd_path = Path::new("/usr/share/cups/model").join(ppd_file);
+        if !ppd_path.is_file() {
+            continue;
+        }
+        let dev_node = entry.path().display().to_string();
+        let already = Command::new("lpstat")
+            .args(["-p", queue_name])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !already {
+            let _ = Command::new("lpadmin")
+                .args([
+                    "-p",
+                    queue_name,
+                    "-m",
+                    ppd_file,
+                    "-v",
+                    "ccp://localhost:59687",
+                    "-E",
+                ])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+        let _ = Command::new("ccpdadmin")
+            .args(["-p", queue_name, "-o", &dev_node])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        registered_any = true;
+    }
+    if registered_any {
+        let _ = Command::new("systemctl")
+            .args(["restart", "ccpd"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
 }
 
 /// Tải, xác thực SHA-256 và cài đặt bộ trình điều khiển chính hãng Canon CAPT v2.71 (kèm thư viện `i386` cần thiết).
@@ -3600,6 +4234,14 @@ pub fn run_privileged_install_canon_capt_v271() -> Result<(), CaramDesktopError>
         });
     }
 
+    let repack_dir = stage_dir.join("repacked");
+    let _ = fs::create_dir_all(&repack_dir);
+    let repacked_debs: Vec<PathBuf> = debs
+        .iter()
+        .enumerate()
+        .map(|(idx, d)| repack_canon_capt_deb_for_trixie(d, &repack_dir, idx))
+        .collect();
+
     let mut install_cmd = Command::new("apt-get");
     install_cmd.env("DEBIAN_FRONTEND", "noninteractive").args([
         "-o",
@@ -3614,7 +4256,7 @@ pub fn run_privileged_install_canon_capt_v271() -> Result<(), CaramDesktopError>
         "libstdc++6:i386",
         "libgcc-s1:i386",
     ]);
-    for d in &debs {
+    for d in &repacked_debs {
         install_cmd.arg(d);
     }
     let out = install_cmd
@@ -3629,6 +4271,7 @@ pub fn run_privileged_install_canon_capt_v271() -> Result<(), CaramDesktopError>
         let _ = Command::new("systemctl")
             .args(["enable", "--now", "ccpd"])
             .status();
+        register_connected_canon_capt_v271_queues();
         Ok(())
     } else {
         Err(CaramDesktopError::CommandFailed {
@@ -3842,5 +4485,83 @@ mod tests {
             "fallback",
         );
         assert_eq!(parsed, vec![Ok(()), Err("E: missing".to_string())]);
+    }
+
+    #[test]
+    fn redact_sensitive_log_preserves_substrings_like_locale_and_clock() {
+        let raw = "User loc logged in at /home/loc/docs on loc@myhost with locale=vi_VN.UTF-8 clock=ok block=1 localhost";
+        let out = redact_sensitive_log_with(raw, Some("/home/loc"), Some("loc"), Some("myhost"));
+        assert!(out.contains("User <user> logged in at ~/docs on <user>@<host>"));
+        assert!(out.contains("locale=vi_VN.UTF-8"));
+        assert!(out.contains("clock=ok"));
+        assert!(out.contains("block=1"));
+        assert!(out.contains("localhost"));
+
+        let short_user = redact_sensitive_log_with(
+            "Chế độ an toàn tại /home/an/test và an@box",
+            Some("/home/an"),
+            Some("an"),
+            Some("box"),
+        );
+        assert!(short_user.contains("Chế độ an toàn"));
+        assert!(short_user.contains("~/test"));
+        assert!(short_user.contains("<user>@<host>"));
+    }
+
+    #[test]
+    fn appimage_selector_broadcom_nomodeset_usb_bt_and_canon_repack_helpers() {
+        assert_eq!(
+            select_amd64_appimage_url(&[
+                ("Zalo-arm64.AppImage", "https://example.invalid/arm64"),
+                ("Zalo-x86_64.AppImage", "https://example.invalid/x86_64"),
+            ])
+            .as_deref(),
+            Some("https://example.invalid/x86_64")
+        );
+
+        let brcm_modern = PciDeviceInfo {
+            slot: "0000:02:00.0".to_string(),
+            vendor_id: 0x14e4,
+            device_id: 0x43ba,
+            class_code: 0x028000,
+            driver: Some("brcmfmac".to_string()),
+            human_name: "Broadcom BCM43602".to_string(),
+        };
+        let brcm_fw_finding = classify_pci_device(
+            &brcm_modern,
+            &BTreeSet::new(),
+            &["Direct firmware load for brcm/brcmfmac43602-pcie.bin failed".to_string()],
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            brcm_fw_finding.recommended_packages,
+            vec!["firmware-brcm80211"]
+        );
+
+        let nvidia_dev = PciDeviceInfo {
+            slot: "0000:01:00.0".to_string(),
+            vendor_id: 0x10de,
+            device_id: 0x2504,
+            class_code: 0x030000,
+            driver: None,
+            human_name: "NVIDIA RTX 3060".to_string(),
+        };
+        let nomodeset_finding =
+            classify_pci_device(&nvidia_dev, &BTreeSet::new(), &[], true, false).unwrap();
+        assert_eq!(nomodeset_finding.status, DriverStatus::Blocked);
+        assert!(nomodeset_finding
+            .recommended_packages
+            .contains(&"nvidia-driver".to_string()));
+
+        assert!(is_usb_bluetooth_triplet("e0", "01", "01"));
+        assert!(!is_usb_bluetooth_triplet("e0", "01", "03"));
+
+        let ctrl = "Package: cndrvcups-common\nDepends: libc6 (>= 2.15), libglade2-0 (>= 1:2.6.1), libgtk2.0-0, cups\n";
+        let stripped = strip_obsolete_debian_depends_from_control(ctrl);
+        assert!(!stripped.contains("libglade2-0"));
+        assert!(!stripped.contains("libgtk2.0-0"));
+        assert!(stripped.contains("Depends: libc6 (>= 2.15), cups"));
     }
 }

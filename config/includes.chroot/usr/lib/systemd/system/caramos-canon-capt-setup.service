@@ -1,8 +1,10 @@
 [Unit]
 Description=CaramOS Canon CAPT Printer Queue Setup
 ConditionFileIsExecutable=/usr/sbin/ccpd
+Wants=cups.service
 After=cups.service
 
 [Service]
 Type=oneshot
-ExecStart=/usr/sbin/service ccpd restart
+ExecStart=/usr/local/bin/caramos-driver-check --setup-canon-capt
+ExecStartPost=-/usr/sbin/service ccpd restart

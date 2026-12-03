@@ -18,12 +18,13 @@
 use caramos_desktop::{
     build_caramos_logo_image, detect_installed_catalog_ids, download_direct_deb_to_tmp,
     download_github_deb_to_tmp, fetch_flathub_app_meta, find_catalog_app_by_flathub_id,
-    format_size_mb, install_caramos_css, install_flatpak_app, invoke_self_pkexec,
-    invoke_self_pkexec_batch, is_flatpak_installed, is_live_environment, launch_caramos_help_bug,
-    matches_vietnamese_query, open_external_url, parse_install_link, remove_flatpak_app,
-    run_privileged_apt_batch, run_privileged_apt_install, run_privileged_apt_remove,
-    split_batch_args, AppCategory, AppEntry, CaramDesktopError, FlathubAppMeta, InstallSource,
-    StepSelectionMode, CARAMOS_APP_CATALOG, CARAMOS_LINK_PREFIX, VNLF_APPS_URL,
+    format_size_mb, install_caramos_css, install_flatpak_app, install_github_appimage,
+    invoke_self_pkexec, invoke_self_pkexec_batch, is_flatpak_installed, is_live_environment,
+    launch_caramos_help_bug, matches_vietnamese_query, open_external_url, parse_install_link,
+    remove_flatpak_app, remove_github_appimage, run_privileged_apt_batch,
+    run_privileged_apt_install, run_privileged_apt_remove, split_batch_args, AppCategory, AppEntry,
+    CaramDesktopError, FlathubAppMeta, InstallSource, StepSelectionMode, CARAMOS_APP_CATALOG,
+    CARAMOS_LINK_PREFIX, VNLF_APPS_URL,
 };
 use gtk4::{gio, glib};
 use libadwaita as adw;
@@ -351,36 +352,15 @@ fn main() -> ExitCode {
         }
     }
 
-    let mut doc_prompt: Option<PendingDocPrompt> = None;
-    if let Some(pos) = args.iter().position(|a| a == "--open-document") {
-        let file_args: Vec<String> = args.iter().skip(pos.saturating_add(1)).cloned().collect();
-        if file_args.is_empty() {
-            return ExitCode::SUCCESS;
-        }
-        match try_open_documents_or_prompt(&file_args) {
-            None => return ExitCode::SUCCESS,
-            Some(prompt) => doc_prompt = Some(prompt),
-        }
-    }
-
-    let mut initial_links = Vec::new();
-    for arg in args.iter().skip(1) {
-        if arg.starts_with(CARAMOS_LINK_PREFIX) {
-            initial_links.push(arg.clone());
-        }
-    }
-
     let app = adw::Application::builder()
         .application_id(APP_ID)
-        .flags(gio::ApplicationFlags::HANDLES_OPEN)
+        .flags(gio::ApplicationFlags::HANDLES_OPEN | gio::ApplicationFlags::HANDLES_COMMAND_LINE)
         .build();
 
     let (link_tx, link_rx) = async_channel::unbounded::<String>();
-    for link in initial_links {
-        let _ = link_tx.send_blocking(link);
-    }
+    let (doc_tx, doc_rx) = async_channel::unbounded::<PendingDocPrompt>();
     let link_rx_slot = Rc::new(RefCell::new(Some(link_rx)));
-    let doc_prompt_slot = Rc::new(RefCell::new(doc_prompt));
+    let doc_rx_slot = Rc::new(RefCell::new(Some(doc_rx)));
     let window_built = Rc::new(Cell::new(false));
 
     {
@@ -396,22 +376,70 @@ fn main() -> ExitCode {
         });
     }
 
+    {
+        let link_tx_cmd = link_tx.clone();
+        let doc_tx_cmd = doc_tx.clone();
+        app.connect_command_line(move |application, cmdline| {
+            let cli_args: Vec<String> = cmdline
+                .arguments()
+                .into_iter()
+                .skip(1)
+                .map(|a| a.to_string_lossy().to_string())
+                .collect();
+
+            if let Some(pos) = cli_args.iter().position(|a| a == "--open-document") {
+                let file_args: Vec<String> = cli_args
+                    .iter()
+                    .skip(pos.saturating_add(1))
+                    .cloned()
+                    .collect();
+                if file_args.is_empty() {
+                    return 0;
+                }
+                match try_open_documents_or_prompt(&file_args) {
+                    None => return 0,
+                    Some(prompt) => {
+                        let _ = doc_tx_cmd.send_blocking(prompt);
+                    }
+                }
+            }
+
+            for arg in &cli_args {
+                if arg.starts_with(CARAMOS_LINK_PREFIX) {
+                    let _ = link_tx_cmd.send_blocking(arg.clone());
+                }
+            }
+
+            application.activate();
+            0
+        });
+    }
+
     app.connect_activate(move |application| {
         if window_built.get() {
             if let Some(win) = application.active_window() {
+                win.set_visible(true);
                 win.present();
             }
             return;
         }
         window_built.set(true);
         install_caramos_css();
-        if let Some(rx) = link_rx_slot.borrow_mut().take() {
-            let prompt = doc_prompt_slot.borrow_mut().take();
-            build_main_window(application, rx, prompt);
+        if let (Some(rx), Some(d_rx)) = (
+            link_rx_slot.borrow_mut().take(),
+            doc_rx_slot.borrow_mut().take(),
+        ) {
+            build_main_window(application, rx, d_rx);
         }
     });
 
-    if app.run_with_args(&["caramos-app-center"]) == glib::ExitCode::SUCCESS {
+    let forwarded_args: Vec<String> = args
+        .iter()
+        .enumerate()
+        .filter(|(idx, a)| *idx == 0 || *a != "--first-boot")
+        .map(|(_, a)| a.clone())
+        .collect();
+    if app.run_with_args(&forwarded_args) == glib::ExitCode::SUCCESS {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
@@ -588,7 +616,7 @@ fn show_other_app_chooser(parent: &adw::ApplicationWindow, files: &[gio::File]) 
 fn build_main_window(
     app: &adw::Application,
     link_rx: async_channel::Receiver<String>,
-    doc_prompt: Option<PendingDocPrompt>,
+    doc_rx: async_channel::Receiver<PendingDocPrompt>,
 ) {
     let state = Rc::new(RefCell::new(AppState::new()));
 
@@ -1005,6 +1033,7 @@ fn build_main_window(
                                 let notif = gio::Notification::new(&title);
                                 notif.set_body(Some(&desc));
                                 app_done.send_notification(Some("caramos-app-center-done"), &notif);
+                                window_done.destroy();
                             }
                             break;
                         }
@@ -1199,8 +1228,14 @@ fn build_main_window(
 
                 sec_vbox.append(&text_label(cat.subtitle(), &["dim-label", "secondary"]));
 
-                let use_radio =
-                    !searching && cat.selection_mode() == StepSelectionMode::SingleOptional;
+                let any_office_installed = cat.selection_mode()
+                    == StepSelectionMode::SingleOptional
+                    && CARAMOS_APP_CATALOG
+                        .iter()
+                        .any(|e| e.category == cat && installed_snap.contains(e.id));
+                let use_radio = !searching
+                    && cat.selection_mode() == StepSelectionMode::SingleOptional
+                    && !any_office_installed;
                 let mut radio_anchor: Option<gtk4::CheckButton> = None;
 
                 let (primary, extra): (Vec<&'static AppEntry>, Vec<&'static AppEntry>) =
@@ -1229,42 +1264,37 @@ fn build_main_window(
 
                 // Tùy chọn "Chưa cần, tôi sẽ chọn sau" cho mục Văn phòng (Chọn một)
                 if use_radio {
-                    let any_office_installed = CARAMOS_APP_CATALOG
+                    let any_office_selected = CARAMOS_APP_CATALOG
                         .iter()
-                        .any(|e| e.category == cat && installed_snap.contains(e.id));
-                    if !any_office_installed {
-                        let any_office_selected = CARAMOS_APP_CATALOG
-                            .iter()
-                            .any(|e| e.category == cat && selected_snap.contains(e.id));
-                        let skip_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
-                        skip_row.add_css_class("more-apps-bar");
-                        let none_radio = gtk4::CheckButton::new();
-                        if let Some(ref anchor) = radio_anchor {
-                            none_radio.set_group(Some(anchor));
-                        }
-                        none_radio.set_active(!any_office_selected);
-                        let state_n = Rc::clone(&state);
-                        let refresh_n = Rc::clone(&refresh_footer);
-                        none_radio.connect_toggled(move |btn| {
-                            if btn.is_active() {
-                                {
-                                    let mut st = state_n.borrow_mut();
-                                    for other in
-                                        CARAMOS_APP_CATALOG.iter().filter(|o| o.category == cat)
-                                    {
-                                        st.selected_ids.remove(other.id);
-                                    }
-                                }
-                                refresh_n();
-                            }
-                        });
-                        skip_row.append(&none_radio);
-                        skip_row.append(&text_label(
-                            "Chưa cần lúc này, tôi sẽ chọn bộ văn phòng sau",
-                            &["secondary", "dim-label"],
-                        ));
-                        sec_vbox.append(&skip_row);
+                        .any(|e| e.category == cat && selected_snap.contains(e.id));
+                    let skip_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+                    skip_row.add_css_class("more-apps-bar");
+                    let none_radio = gtk4::CheckButton::new();
+                    if let Some(ref anchor) = radio_anchor {
+                        none_radio.set_group(Some(anchor));
                     }
+                    none_radio.set_active(!any_office_selected);
+                    let state_n = Rc::clone(&state);
+                    let refresh_n = Rc::clone(&refresh_footer);
+                    none_radio.connect_toggled(move |btn| {
+                        if btn.is_active() {
+                            {
+                                let mut st = state_n.borrow_mut();
+                                for other in
+                                    CARAMOS_APP_CATALOG.iter().filter(|o| o.category == cat)
+                                {
+                                    st.selected_ids.remove(other.id);
+                                }
+                            }
+                            refresh_n();
+                        }
+                    });
+                    skip_row.append(&none_radio);
+                    skip_row.append(&text_label(
+                        "Chưa cần lúc này, tôi sẽ chọn bộ văn phòng sau",
+                        &["secondary", "dim-label"],
+                    ));
+                    sec_vbox.append(&skip_row);
                 }
 
                 // Khối "Xem thêm ▸" cho các ứng dụng bổ sung trong nhóm
@@ -1501,11 +1531,15 @@ fn build_main_window(
     }
     {
         let state_close = Rc::clone(&state);
-        let toast_close = toast_overlay.clone();
+        let app_close = app.clone();
         window.connect_close_request(move |win| {
             if state_close.borrow().is_busy {
                 win.set_visible(false);
-                toast_close.add_toast(adw::Toast::new("Đang tiếp tục cài đặt ở chế độ nền"));
+                let notif = gio::Notification::new("Trung tâm Ứng dụng CaramOS");
+                notif.set_body(Some(
+                    "Đang tiếp tục cài đặt ở chế độ nền và sẽ báo khi hoàn tất.",
+                ));
+                app_close.send_notification(Some("caramos-app-center-bg"), &notif);
                 glib::Propagation::Stop
             } else {
                 glib::Propagation::Proceed
@@ -1536,7 +1570,6 @@ fn build_main_window(
         let rebuild_init = Rc::clone(&rebuild_sections);
         let sync_banner_init = Rc::clone(&sync_flatpak_banner);
         let stack_init = main_stack.clone();
-        let win_prompt = window.clone();
         glib::spawn_future_local(async move {
             if let Ok((installed, fp_status)) = scan_rx.recv().await {
                 state_init
@@ -1547,9 +1580,18 @@ fn build_main_window(
                 if stack_init.visible_child_name().as_deref() == Some("loading") {
                     stack_init.set_visible_child_name("browse");
                 }
-                if let Some(prompt) = doc_prompt {
-                    show_open_document_dialog(&win_prompt, prompt);
-                }
+            }
+        });
+    }
+
+    // Lắng nghe yêu cầu mở tài liệu văn phòng (`--open-document`) kể cả khi cửa sổ đã mở sẵn
+    {
+        let win_doc = window.clone();
+        glib::spawn_future_local(async move {
+            while let Ok(prompt) = doc_rx.recv().await {
+                win_doc.set_visible(true);
+                win_doc.present();
+                show_open_document_dialog(&win_doc, prompt);
             }
         });
     }
@@ -1727,6 +1769,7 @@ fn execute_batch_install(entries: Vec<&'static AppEntry>, tx: async_channel::Sen
     let mut failed: Vec<(String, String)> = Vec::new();
     let mut apt_groups: Vec<(String, Vec<String>)> = Vec::new();
     let mut temp_debs: Vec<PathBuf> = Vec::new();
+    let mut appimage_entries: Vec<&'static AppEntry> = Vec::new();
     let mut flatpak_entries: Vec<&'static AppEntry> = Vec::new();
 
     for (idx, entry) in entries.iter().enumerate() {
@@ -1767,6 +1810,7 @@ fn execute_batch_install(entries: Vec<&'static AppEntry>, tx: async_channel::Sen
                     Err(e) => failed.push((entry.name.to_string(), e.to_string())),
                 }
             }
+            InstallSource::GithubAppImage { .. } => appimage_entries.push(entry),
             InstallSource::Flatpak { .. } => flatpak_entries.push(entry),
         }
     }
@@ -1827,6 +1871,35 @@ fn execute_batch_install(entries: Vec<&'static AppEntry>, tx: async_channel::Sen
 
     for deb in temp_debs {
         let _ = fs::remove_file(deb);
+    }
+
+    let ai_total = appimage_entries.len().max(1) as f64;
+    for (idx, entry) in appimage_entries.iter().enumerate() {
+        if let InstallSource::GithubAppImage {
+            repo,
+            binary_name,
+            desktop_name,
+            categories,
+        } = entry.source
+        {
+            let frac = 0.50 + ((idx as f64) / ai_total) * 0.12;
+            let _ = tx.send_blocking(WorkerEvent::Progress {
+                fraction: frac,
+                headline: format!("Đang tải và cài {}...", entry.name),
+                log_line: format!("Tải GitHub AppImage: {}", repo),
+            });
+            match install_github_appimage(
+                repo,
+                entry.id,
+                binary_name,
+                desktop_name,
+                entry.icon_name,
+                categories,
+            ) {
+                Ok(()) => succeeded.push(entry.name.to_string()),
+                Err(e) => failed.push((entry.name.to_string(), e.to_string())),
+            }
+        }
     }
 
     if !flatpak_entries.is_empty() {
@@ -1960,6 +2033,9 @@ fn show_confirm_uninstall_dialog(
                     InstallSource::Apt { packages, .. } => {
                         let pkgs: Vec<String> = packages.iter().map(|s| (*s).to_string()).collect();
                         invoke_self_pkexec("--pkexec-remove", &pkgs)
+                    }
+                    InstallSource::GithubAppImage { binary_name, .. } => {
+                        remove_github_appimage(entry.id, binary_name)
                     }
                     InstallSource::GithubDeb { remove_pkgs, .. }
                     | InstallSource::DirectDeb { remove_pkgs, .. } => {

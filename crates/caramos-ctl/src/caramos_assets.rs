@@ -159,33 +159,68 @@ pub(crate) fn parse_po_translations(po_text: &str) -> HashMap<String, String> {
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Field {
         None,
+        MsgCtxt,
         MsgId,
+        MsgIdPlural,
         MsgStr,
     }
 
     let mut map = HashMap::new();
+    let mut cur_ctx = String::new();
+    let mut has_ctx = false;
     let mut cur_id = String::new();
+    let mut cur_plural = String::new();
+    let mut has_plural = false;
     let mut cur_str = String::new();
+    let mut saw_id = false;
     let mut field = Field::None;
     let mut fuzzy = false;
 
     let flush = |map: &mut HashMap<String, String>,
+                 ctx: &mut String,
+                 has_ctx_flag: &mut bool,
                  id: &mut String,
+                 plural: &mut String,
+                 has_plural_flag: &mut bool,
                  tr: &mut String,
+                 saw_id_flag: &mut bool,
                  fuzzy_flag: &mut bool| {
-        if !*fuzzy_flag && !id.is_empty() && !tr.is_empty() {
-            map.insert(std::mem::take(id), std::mem::take(tr));
-        } else {
-            id.clear();
-            tr.clear();
+        if *saw_id_flag && !*fuzzy_flag && !tr.is_empty() {
+            let mut key = if *has_ctx_flag {
+                format!("{}\x04{}", ctx, id)
+            } else {
+                std::mem::take(id)
+            };
+            if *has_plural_flag && !plural.is_empty() {
+                key.push('\0');
+                key.push_str(plural);
+            }
+            map.insert(key, std::mem::take(tr));
         }
+        ctx.clear();
+        *has_ctx_flag = false;
+        id.clear();
+        plural.clear();
+        *has_plural_flag = false;
+        tr.clear();
+        *saw_id_flag = false;
         *fuzzy_flag = false;
     };
 
     for raw_line in po_text.lines() {
         let line = raw_line.trim();
         if line.is_empty() {
-            flush(&mut map, &mut cur_id, &mut cur_str, &mut fuzzy);
+            flush(
+                &mut map,
+                &mut cur_ctx,
+                &mut has_ctx,
+                &mut cur_id,
+                &mut cur_plural,
+                &mut has_plural,
+                &mut cur_str,
+                &mut saw_id,
+                &mut fuzzy,
+            );
             field = Field::None;
             continue;
         }
@@ -196,47 +231,90 @@ pub(crate) fn parse_po_translations(po_text: &str) -> HashMap<String, String> {
         if line.starts_with('#') {
             continue;
         }
-        if line.starts_with("msgctxt ") {
-            flush(&mut map, &mut cur_id, &mut cur_str, &mut fuzzy);
-            field = Field::None;
-            continue;
-        }
-        if let Some(rest) = line.strip_prefix("msgid ") {
+        if let Some(rest) = line.strip_prefix("msgctxt ") {
             if field == Field::MsgStr {
-                flush(&mut map, &mut cur_id, &mut cur_str, &mut fuzzy);
+                flush(
+                    &mut map,
+                    &mut cur_ctx,
+                    &mut has_ctx,
+                    &mut cur_id,
+                    &mut cur_plural,
+                    &mut has_plural,
+                    &mut cur_str,
+                    &mut saw_id,
+                    &mut fuzzy,
+                );
+            }
+            cur_ctx = unquote_po_string(rest).unwrap_or_default();
+            has_ctx = true;
+            field = Field::MsgCtxt;
+        } else if let Some(rest) = line.strip_prefix("msgid ") {
+            if field == Field::MsgStr {
+                flush(
+                    &mut map,
+                    &mut cur_ctx,
+                    &mut has_ctx,
+                    &mut cur_id,
+                    &mut cur_plural,
+                    &mut has_plural,
+                    &mut cur_str,
+                    &mut saw_id,
+                    &mut fuzzy,
+                );
             }
             cur_id = unquote_po_string(rest).unwrap_or_default();
+            saw_id = true;
             field = Field::MsgId;
+        } else if let Some(rest) = line.strip_prefix("msgid_plural ") {
+            cur_plural = unquote_po_string(rest).unwrap_or_default();
+            has_plural = true;
+            field = Field::MsgIdPlural;
         } else if let Some(rest) = line.strip_prefix("msgstr ") {
             cur_str = unquote_po_string(rest).unwrap_or_default();
             field = Field::MsgStr;
         } else if let Some(rest) = line.strip_prefix("msgstr[0] ") {
             cur_str = unquote_po_string(rest).unwrap_or_default();
             field = Field::MsgStr;
-        } else if line.starts_with("msgid_plural ") || line.starts_with("msgstr[") {
+        } else if line.starts_with("msgstr[") {
             field = Field::None;
         } else if line.starts_with('"') {
             if let Some(piece) = unquote_po_string(line) {
                 match field {
+                    Field::MsgCtxt => cur_ctx.push_str(&piece),
                     Field::MsgId => cur_id.push_str(&piece),
+                    Field::MsgIdPlural => cur_plural.push_str(&piece),
                     Field::MsgStr => cur_str.push_str(&piece),
                     Field::None => {}
                 }
             }
         }
     }
-    flush(&mut map, &mut cur_id, &mut cur_str, &mut fuzzy);
+    flush(
+        &mut map,
+        &mut cur_ctx,
+        &mut has_ctx,
+        &mut cur_id,
+        &mut cur_plural,
+        &mut has_plural,
+        &mut cur_str,
+        &mut saw_id,
+        &mut fuzzy,
+    );
     map
 }
 
 /// Biên dịch bảng dịch sang tệp nhị phân GNU gettext `.mo` chuẩn (`0x950412de` little-endian) bằng Rust thuần.
+/// Luôn giữ/bổ sung tiêu đề MIME UTF-8 (`msgid ""`) để glibc `loadmsgcat` giải mã đúng tiếng Việt và dạng số nhiều.
 pub(crate) fn compile_mo_binary(entries: &HashMap<String, String>) -> Vec<u8> {
+    const DEFAULT_HEADER: &[u8] =
+        b"Content-Type: text/plain; charset=UTF-8\nContent-Transfer-Encoding: 8bit\nPlural-Forms: nplurals=1; plural=0;\n";
     let mut sorted: BTreeMap<&[u8], &[u8]> = BTreeMap::new();
     for (k, v) in entries {
-        if !k.is_empty() && !v.is_empty() {
+        if !v.is_empty() {
             sorted.insert(k.as_bytes(), v.as_bytes());
         }
     }
+    sorted.entry(b"").or_insert(DEFAULT_HEADER);
     let count = sorted.len() as u32;
     let orig_tab_offset: u32 = 28;
     let trans_tab_offset: u32 = orig_tab_offset.saturating_add(count.saturating_mul(8));
@@ -630,6 +708,19 @@ installEFIFallback: true
             0o755,
         )?;
     }
+
+    // Khóa keyboard.conf: tắt `guessLayout` để Calamares KHÔNG tự đoán bố cục XKB `vn`
+    // (XKB `vn` biến phím số 1..0 thành ăâêô... gây lệch mật khẩu giữa LightDM và Cinnamon/Fcitx5/sudo).
+    let keyboard_conf = r##"---
+xOrgConfFileName: "/etc/X11/xorg.conf.d/00-keyboard.conf"
+convertedKeymapPath: "/lib/kbd/keymaps/xkb"
+writeEtcDefaultKeyboard: true
+guessLayout: false
+"##;
+    atomic_write_file(
+        &rootfs.join("etc/calamares/modules/keyboard.conf"),
+        keyboard_conf.as_bytes(),
+    )?;
 
     // Khóa packages.conf: KHÔNG gọi mạng APT khi đang cài ngoại tuyến
     let packages_conf = r##"backend: apt
@@ -1037,15 +1128,39 @@ msgstr "Content-Type: text/plain; charset=UTF-8\n"
 
 msgid "Copy path to clipboard"
 msgstr "Chép đường dẫn vào bộ nhớ tạm"
+
+#, fuzzy
+msgctxt "menu"
+msgid "Open"
+msgstr "Mở sai"
+
+msgctxt "button"
+msgid "Open"
+msgstr "Mở ngay"
+
+msgid "%d item"
+msgid_plural "%d items"
+msgstr[0] "%d mục"
 "#;
         let map = parse_po_translations(po);
+        assert!(map.get("").is_some_and(|h| h.contains("charset=UTF-8")));
         assert_eq!(
             map.get("Copy path to clipboard").map(String::as_str),
             Some("Chép đường dẫn vào bộ nhớ tạm")
         );
+        assert!(!map.contains_key("menu\x04Open"));
+        assert_eq!(
+            map.get("button\x04Open").map(String::as_str),
+            Some("Mở ngay")
+        );
+        assert_eq!(
+            map.get("%d item\0%d items").map(String::as_str),
+            Some("%d mục")
+        );
 
         let mo = compile_mo_binary(&map);
         assert_eq!(&mo[..4], &0x9504_12de_u32.to_le_bytes());
+        assert!(mo.windows(13).any(|w| w == b"charset=UTF-8"));
 
         let tpl = "[Nemo Action]\nActive=true\n_Name=Copy path to clipboard\nExec=foo\n";
         let rendered = render_localized_nemo_action(tpl, &map);
@@ -1076,5 +1191,19 @@ msgstr "Chép đường dẫn vào bộ nhớ tạm"
         assert_eq!(patched3.matches("instances:").count(), 1);
         assert!(!patched3.contains("instances: []"));
         assert!(patched3.contains("instances:\n- id: caramos\n  module: shellprocess\n  config: shellprocess-caramos.conf\n"));
+    }
+
+    #[test]
+    fn configure_calamares_disables_keyboard_guess_layout_and_keeps_sudo() {
+        let dir = tempfile::tempdir().unwrap();
+        configure_calamares_and_desktop(dir.path(), "0.1.0-testing.9").unwrap();
+        let kbd =
+            fs::read_to_string(dir.path().join("etc/calamares/modules/keyboard.conf")).unwrap();
+        assert!(kbd.contains("guessLayout: false"));
+        assert!(kbd.contains("writeEtcDefaultKeyboard: true"));
+        let users =
+            fs::read_to_string(dir.path().join("etc/calamares/modules/users.conf")).unwrap();
+        assert!(users.contains("sudoersGroup: sudo"));
+        assert!(users.contains("sudoersConfigureWithGroup: true"));
     }
 }

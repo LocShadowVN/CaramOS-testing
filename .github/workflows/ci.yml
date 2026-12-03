@@ -243,7 +243,7 @@ jobs:
           mkdir -p work/branding/etc
           echo "${VER}" > work/branding/etc/caramos-version
 
-          # Đóng gói OTA bundle kèm toàn bộ 6 binary Rust chuẩn Debian 13, hình nền 2K, applet, giao diện & cấu hình
+          # Đóng gói OTA bundle kèm toàn bộ binary Rust chuẩn Debian 13, hình nền 2K, applet, giao diện & cấu hình
           cp -a work/branding/. work/ota-stage/
           for sub in \
             usr/share/caramos \
@@ -257,15 +257,23 @@ jobs:
             usr/share/cups/usb \
             usr/lib/udev/rules.d \
             usr/lib/systemd/system/caramos-canon-capt-setup.service \
+            usr/lib/systemd/system/caramos-apt-refresh.service \
+            usr/lib/systemd/system/caramos-lotus-users.service \
+            etc/profile.d/caramos-terminal-sudo.sh \
+            etc/caramos-report-url \
             etc/dconf/db/local.d; do
-            if [ -e "config/includes.chroot/${sub}" ]; then
+            if [ -d "config/includes.chroot/${sub}" ]; then
+              mkdir -p "work/ota-stage/${sub}"
+              cp -rL "config/includes.chroot/${sub}/." "work/ota-stage/${sub}/"
+            elif [ -e "config/includes.chroot/${sub}" ]; then
               mkdir -p "work/ota-stage/$(dirname "${sub}")"
-              cp -a "config/includes.chroot/${sub}" "work/ota-stage/${sub}"
+              cp -L "config/includes.chroot/${sub}" "work/ota-stage/${sub}"
             fi
           done
           cp dist/trixie/caramos-* work/ota-stage/usr/local/bin/
+          printf '#!/bin/sh\nexec /usr/local/bin/caramos-ui launch-terminal "$@"\n' > work/ota-stage/usr/local/bin/caramos-terminal
           chmod 755 work/ota-stage/usr/local/bin/caramos-*
-          tar -czf work/iso-out/caramos-ota-bundle-amd64.tar.gz -C work/ota-stage .
+          tar --hard-dereference -czf work/iso-out/caramos-ota-bundle-amd64.tar.gz -C work/ota-stage .
           (cd work/iso-out && sha256sum caramos-ota-bundle-amd64.tar.gz > caramos-ota-bundle-amd64.tar.gz.sha256)
 
           # Ghi kênh mặc định cho ảnh ISO cài mới (sau khi đóng gói OTA để không ghi đè kênh người dùng đã chọn)

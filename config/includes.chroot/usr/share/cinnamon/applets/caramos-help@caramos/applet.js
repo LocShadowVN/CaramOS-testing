@@ -167,7 +167,7 @@ class CaramOSHelpApplet extends Applet.IconApplet {
         this._addAction(this._themed('help-contents-symbolic'), 'Hướng dẫn CaramOS',
             'Phím tắt, bộ gõ Tiếng Việt, Ghostty & thiết lập nhanh', ['/usr/local/bin/caramos-help', '--guide']);
         this._addAction(this._symbolic('caramos-bug-symbolic.svg'), _('Report a bug'),
-            'Tạo Issue báo lỗi trực tiếp trên GitHub (LocShadowVN/CaramOS-testing)', ['/usr/local/bin/caramos-help', '--type', 'bug']);
+            'Gửi báo lỗi trực tiếp cho CaramOS (không cần tài khoản GitHub)', ['/usr/local/bin/caramos-help', '--type', 'bug']);
         this._addAction(this._themed('help-browser-symbolic'), _('Ask for help'),
             'Hỏi đáp về cách dùng hoặc sự cố trên CaramOS', ['/usr/local/bin/caramos-help', '--type', 'os']);
         this._addAction(this._themed('chat-symbolic'), _('Send feedback'),
@@ -252,7 +252,7 @@ class CaramOSHelpApplet extends Applet.IconApplet {
     _header() {
         const header = new St.BoxLayout({ style_class: 'popup-menu-item' });
         const [row] = twoLines(this._themed(ICON), _('Feedback & Help'),
-            'GitHub Issues · LocShadowVN/CaramOS-testing');
+            'Cổng hỗ trợ & báo lỗi CaramOS');
         header.add_child(row);
         return header;
     }
