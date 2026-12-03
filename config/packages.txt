@@ -136,7 +136,9 @@ libadwaita-1-0
 libgtk4-layer-shell0
 libgl1-mesa-dri
 libegl1
+mesa-utils
 ncurses-term
+xfce4-terminal
 adwaita-icon-theme
 arc-theme
 papirus-icon-theme
@@ -174,11 +176,20 @@ gstreamer1.0-plugins-good
 gstreamer1.0-plugins-ugly
 gstreamer1.0-libav
 cups
+cups-bsd
 cups-filters
 ipp-usb
 avahi-daemon
 system-config-printer
 system-config-printer-udev
+printer-driver-gutenprint
+printer-driver-hpcups
+printer-driver-brlaser
+printer-driver-splix
+printer-driver-escpr
+printer-driver-foo2zjs
+foomatic-db-compressed-ppds
+openprinting-ppds
 
 # --- Bộ gõ Tiếng Việt (Fcitx5 + Lotus cài trong Stage 2, Bamboo làm dự phòng gốc) ---
 fcitx5

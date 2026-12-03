@@ -21,6 +21,6 @@ command='flameshot gui'
 binding=['Print']
 
 [org/cinnamon/desktop/keybindings/custom-keybindings/custom2]
-name='Ghostty Terminal (Ctrl+Alt+T)'
+name='Terminal (Ctrl+Alt+T)'
 command='caramos-terminal'
 binding=['<Primary><Alt>t']

@@ -2248,6 +2248,34 @@ fn run_apt_get_install_targets(targets: &[String]) -> Result<(), CaramDesktopErr
         {
             let _ = Command::new("/usr/lib/printer-driver-captdriver/setup-printers").status();
         }
+        let installed_printer_pkg = targets.iter().any(|t| {
+            t.contains("printer-driver")
+                || t.contains("hplip")
+                || t.contains("foomatic")
+                || t.contains("openprinting-ppds")
+        });
+        if installed_printer_pkg {
+            let _ = Command::new("systemctl")
+                .args(["start", "cups.service"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            let _ = Command::new("udevadm")
+                .args([
+                    "trigger",
+                    "--action=add",
+                    "--subsystem-match=usb",
+                    "--attr-match=bInterfaceClass=07",
+                ])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            let _ = Command::new("udevadm")
+                .args(["trigger", "--action=add", "--subsystem-match=usbmisc"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
         Ok(())
     } else {
         Err(CaramDesktopError::CommandFailed {
@@ -3697,7 +3725,7 @@ fn has_any_entry_starting_with(dir: &str, prefix: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Đầy đủ 25 mẫu máy in laser Canon CAPT phổ biến tại Việt Nam:
+/// Đầy đủ 25 mẫu máy in laser Canon CAPT phổ biến tại Việt Nam (khớp `caramos-canon-capt.usb-quirks` & `usb.ids`):
 /// trả về `(Tên máy in, hỗ trợ bởi gói nguồn mở printer-driver-captdriver hay cần bản Canon CAPT v2.71)`.
 pub fn canon_capt_model_info(product_id: &str) -> Option<(&'static str, bool)> {
     match product_id {
@@ -3712,24 +3740,229 @@ pub fn canon_capt_model_info(product_id: &str) -> Option<(&'static str, bool)> {
         "2617" => Some(("Canon LBP-1210 (CAPT)", false)),
         "262b" => Some(("Canon LBP1120 (CAPT)", false)),
         "2636" => Some(("Canon LBP3200 (CAPT)", false)),
-        "2654" => Some(("Canon LBP-1210 /CAPT", false)),
-        "2657" => Some(("Canon LBP5000 (CAPT)", false)),
-        "266e" => Some(("Canon LBP5100 (CAPT)", false)),
-        "2679" => Some(("Canon LBP3300 (CAPT)", false)),
-        "267e" => Some(("Canon LBP5050 (CAPT)", false)),
+        "2654" => Some(("Canon LBP3600 (CAPT)", false)),
+        "2657" => Some(("Canon LBP3210 (CAPT)", false)),
+        "266e" => Some(("Canon LBP5200 (CAPT)", false)),
+        "2679" => Some(("Canon LBP5000 (CAPT)", false)),
+        "267e" => Some(("Canon LBP3300 (CAPT)", false)),
         "268b" => Some(("Canon LBP3500 (CAPT)", false)),
         "26a1" => Some(("Canon LBP5300 (CAPT)", false)),
-        "26a4" => Some(("Canon LBP3310 (CAPT)", false)),
-        "26b9" => Some(("Canon LBP3250 (CAPT)", false)),
-        "26ba" => Some(("Canon LBP7200C (CAPT)", false)),
-        "26ea" => Some(("Canon LBP6300dn / LBP6300n (CAPT)", false)),
-        "26f1" => Some(("Canon LBP9100Cdn (CAPT)", false)),
+        "26a4" => Some(("Canon LBP5100 (CAPT)", false)),
+        "26b9" => Some(("Canon LBP3310 (CAPT)", false)),
+        "26ba" => Some(("Canon LBP5050 (CAPT)", false)),
+        "26ea" => Some(("Canon LBP9100Cdn (CAPT)", false)),
+        "26f1" => Some(("Canon LBP7200C (CAPT)", false)),
         "26ff" => Some(("Canon LBP6300dn (CAPT)", false)),
         "271b" => Some(("Canon LBP6200d (CAPT)", false)),
         "271c" => Some(("Canon LBP7010C / LBP7018C (CAPT)", false)),
         "2771" => Some(("Canon LBP6020 / LBP6020B (CAPT)", false)),
         _ => None,
     }
+}
+
+pub fn usb_printer_vendor_name(vendor: &str) -> Option<&'static str> {
+    match vendor {
+        "03f0" => Some("HP"),
+        "04a9" => Some("Canon"),
+        "04b8" => Some("Epson"),
+        "04f9" => Some("Brother"),
+        "04e8" => Some("Samsung"),
+        "0924" => Some("Xerox"),
+        "05ca" => Some("Ricoh"),
+        "0482" => Some("Kyocera"),
+        "043d" => Some("Lexmark"),
+        "413c" => Some("Dell"),
+        "04da" => Some("Panasonic"),
+        "132b" => Some("Konica Minolta"),
+        "06bc" => Some("OKI"),
+        "232b" => Some("Pantum"),
+        "0a5f" => Some("Zebra"),
+        "0519" => Some("Star Micronics"),
+        "1504" => Some("Bixolon"),
+        "1d90" => Some("Citizen"),
+        "067b" | "1a86" => Some("Cáp chuyển USB-Parallel (Máy in cũ)"),
+        _ => None,
+    }
+}
+
+pub fn format_usb_device_label(
+    vendor: &str,
+    product: &str,
+    manufacturer: Option<&str>,
+    product_name: Option<&str>,
+) -> String {
+    let mfg = manufacturer
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| usb_printer_vendor_name(vendor));
+    let prod = product_name.map(str::trim).filter(|s| !s.is_empty());
+    match (mfg, prod) {
+        (Some(m), Some(p)) => {
+            if p.to_ascii_lowercase().starts_with(&m.to_ascii_lowercase()) {
+                p.to_string()
+            } else {
+                format!("{} {}", m, p)
+            }
+        }
+        (None, Some(p)) => p.to_string(),
+        (Some(m), None) => format!("{} ({}:{})", m, vendor, product),
+        (None, None) => format!("Máy in USB ({}:{})", vendor, product),
+    }
+}
+
+pub fn is_usb_printer_device(dev_class: &str, iface_classes: &[String]) -> bool {
+    dev_class.eq_ignore_ascii_case("07")
+        || iface_classes.iter().any(|c| c.eq_ignore_ascii_case("07"))
+}
+
+/// Xác định bộ driver CUPS phù hợp cho máy in USB phổ thông / đời cũ (ngoài nhóm Canon CAPT)
+/// và trả về `(tên driver, danh sách gói Debian 13 còn thiếu)`.
+pub fn recommend_usb_printer_packages(
+    vendor: &str,
+    product_label: &str,
+    installed_debs: &HashSet<String>,
+) -> (&'static str, Vec<String>) {
+    let lower = product_label.to_ascii_lowercase();
+    let (driver_name, desired): (&str, Vec<&str>) = match vendor {
+        "03f0" => {
+            let mut pkgs = vec!["printer-driver-hpcups"];
+            let is_zjstream_hp = [
+                "1000",
+                "1005",
+                "1018",
+                "1020",
+                "p1005",
+                "p1006",
+                "p1007",
+                "p1008",
+                "p1505",
+                "m1120",
+                "p1102",
+                "pro p1102",
+            ]
+            .iter()
+            .any(|m| lower.contains(m));
+            if is_zjstream_hp {
+                pkgs.push("printer-driver-foo2zjs");
+            }
+            (
+                if is_zjstream_hp {
+                    "hpcups / foo2zjs"
+                } else {
+                    "hpcups"
+                },
+                pkgs,
+            )
+        }
+        "04f9" => (
+            "brlaser / gutenprint",
+            vec!["printer-driver-brlaser", "printer-driver-gutenprint"],
+        ),
+        "04b8" => (
+            "escpr / gutenprint",
+            vec!["printer-driver-escpr", "printer-driver-gutenprint"],
+        ),
+        "04e8" | "0924" | "413c" => (
+            "splix / gutenprint",
+            vec!["printer-driver-splix", "printer-driver-gutenprint"],
+        ),
+        "04a9" => ("gutenprint", vec!["printer-driver-gutenprint"]),
+        _ => (
+            "gutenprint / foomatic",
+            vec!["printer-driver-gutenprint", "foomatic-db-compressed-ppds"],
+        ),
+    };
+
+    let missing: Vec<String> = desired
+        .into_iter()
+        .filter(|pkg| !installed_debs.contains(*pkg))
+        .map(ToString::to_string)
+        .collect();
+    (driver_name, missing)
+}
+
+fn collect_cups_usb_queues() -> Vec<String> {
+    let Ok(out) = Command::new("lpstat")
+        .arg("-v")
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(ToString::to_string)
+        .collect()
+}
+
+pub fn cups_queue_matches_usb_printer(
+    queues: &[String],
+    vendor: &str,
+    serial: Option<&str>,
+    label: &str,
+) -> bool {
+    if queues.is_empty() {
+        return false;
+    }
+    if let Some(ser) = serial.map(str::trim).filter(|s| s.len() >= 4) {
+        let needle = format!("serial={}", ser).to_ascii_lowercase();
+        if queues
+            .iter()
+            .any(|q| q.to_ascii_lowercase().contains(&needle))
+        {
+            return true;
+        }
+    }
+    let vendor_hint = usb_printer_vendor_name(vendor).map(|v| v.to_ascii_lowercase());
+    let model_tokens: Vec<String> = label
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| t.len() >= 3)
+        .map(|t| t.to_ascii_lowercase())
+        .collect();
+    queues.iter().any(|q| {
+        let ql = q.to_ascii_lowercase();
+        if !(ql.contains("usb://") || ql.contains("hp:/usb/") || ql.contains("ipp://")) {
+            return false;
+        }
+        let vendor_ok = vendor_hint
+            .as_deref()
+            .map(|vh| ql.contains(vh))
+            .unwrap_or(false);
+        let token_ok = model_tokens
+            .iter()
+            .any(|t| t.chars().any(|c| c.is_ascii_digit()) && ql.contains(t.as_str()));
+        vendor_ok || token_ok
+    })
+}
+
+fn collect_usbmisc_printer_sysfs_paths() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let Ok(rd) = fs::read_dir("/sys/class/usbmisc") else {
+        return out;
+    };
+    for entry in rd.flatten() {
+        let fname = entry.file_name().to_string_lossy().to_string();
+        if !fname.starts_with("lp") {
+            continue;
+        }
+        let dev_link = entry.path().join("device");
+        if let Ok(canon) = fs::canonicalize(&dev_link) {
+            // .../usb1/1-2/1-2:1.0 -> lấy thư mục thiết bị cha chứa idVendor/idProduct
+            for ancestor in canon.ancestors().take(3) {
+                if ancestor.join("idVendor").is_file() && ancestor.join("idProduct").is_file() {
+                    out.push(ancestor.to_path_buf());
+                    break;
+                }
+            }
+        }
+    }
+    out
 }
 
 fn is_usb_fingerprint_vendor(vendor: &str, product: &str) -> bool {
@@ -3765,27 +3998,61 @@ fn detect_usb_peripherals(
     let mut cam_found = false;
     let mut fp_found = false;
     let mut seen_printers = HashSet::new();
+    let cups_queues = collect_cups_usb_queues();
+    let usbmisc_paths = collect_usbmisc_printer_sysfs_paths();
 
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let name = entry.file_name().to_string_lossy().to_string();
-        if name.contains(':') || name.starts_with("usb") {
-            continue;
+    let mut usb_device_paths: Vec<PathBuf> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.contains(':') || name.starts_with("usb") {
+                None
+            } else {
+                Some(entry.path())
+            }
+        })
+        .collect();
+    for lp_parent in &usbmisc_paths {
+        if !usb_device_paths.iter().any(|p| p == lp_parent) {
+            usb_device_paths.push(lp_parent.clone());
         }
+    }
+
+    for path in usb_device_paths {
         let vendor = read_trimmed(&path.join("idVendor"))
             .unwrap_or_default()
             .to_ascii_lowercase();
         let product = read_trimmed(&path.join("idProduct"))
             .unwrap_or_default()
             .to_ascii_lowercase();
+        if vendor.is_empty() || product.is_empty() {
+            continue;
+        }
         let dev_class = read_trimmed(&path.join("bDeviceClass")).unwrap_or_default();
-        let product_label = read_trimmed(&path.join("product"))
-            .unwrap_or_else(|| format!("Thiết bị USB {}:{}", vendor, product));
+        let manufacturer = read_trimmed(&path.join("manufacturer"));
+        let raw_product = read_trimmed(&path.join("product"));
+        let serial = read_trimmed(&path.join("serial"));
+        let product_label = format_usb_device_label(
+            &vendor,
+            &product,
+            manufacturer.as_deref(),
+            raw_product.as_deref(),
+        );
+        let iface_classes: Vec<String> = fs::read_dir(&path)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|iface| read_trimmed(&iface.path().join("bInterfaceClass")))
+            .collect();
+        let printer_key = format!("{}:{}", vendor, product);
 
         // 1. Máy in Canon CAPT (đủ 25 mã USB product ID)
+        let mut handled_as_capt = false;
         if vendor == "04a9" {
             if let Some((model, supports_open_capt)) = canon_capt_model_info(&product) {
-                if seen_printers.insert(product.clone()) {
+                handled_as_capt = true;
+                if seen_printers.insert(printer_key.clone()) {
                     if supports_open_capt {
                         let ready = installed_debs.contains("printer-driver-captdriver")
                             || Path::new("/usr/lib/cups/filter/rastertocapt").is_file();
@@ -3845,6 +4112,56 @@ fn detect_usb_peripherals(
                     }
                 }
             }
+        }
+
+        // 1b. Mọi máy in USB phổ thông / đời cũ khác (USB Printer Class 07 hoặc thiết bị /dev/usb/lp*)
+        let is_usbmisc_lp = fs::canonicalize(&path)
+            .ok()
+            .map(|c| usbmisc_paths.iter().any(|u| u == &c))
+            .unwrap_or(false);
+        if !handled_as_capt
+            && (is_usb_printer_device(&dev_class, &iface_classes) || is_usbmisc_lp)
+            && seen_printers.insert(printer_key)
+        {
+            let (driver_label, missing_pkgs) =
+                recommend_usb_printer_packages(&vendor, &product_label, installed_debs);
+            let has_queue = cups_queue_matches_usb_printer(
+                &cups_queues,
+                &vendor,
+                serial.as_deref(),
+                &product_label,
+            );
+            let cups_ready =
+                installed_debs.contains("cups") || Path::new("/usr/sbin/cupsd").is_file();
+            let ready = cups_ready && (has_queue || missing_pkgs.is_empty());
+            let mut rec = missing_pkgs;
+            if !cups_ready && !rec.iter().any(|p| p == "cups") {
+                rec.insert(0, "cups".to_string());
+            }
+            let explanation = if has_queue {
+                "Đã nhận máy in USB và cấu hình hàng đợi CUPS sẵn sàng in.".to_string()
+            } else if ready {
+                "Đã nhận máy in USB và hệ thống đã có sẵn bộ driver. Nhấn \"Mở Cài đặt Máy in\" nếu cần thêm hàng đợi thủ công hoặc in thử."
+                    .to_string()
+            } else {
+                format!(
+                    "Đã nhận máy in USB ({}:{}). Bấm \"Cài driver\" để cài bộ trình điều khiển {} chuẩn Debian 13.",
+                    vendor, product, driver_label
+                )
+            };
+            findings.push(HardwareFinding {
+                category: HardwareCategory::Printer,
+                device_name: product_label.clone(),
+                driver_in_use: ready.then(|| format!("CUPS ({})", driver_label)),
+                status: if ready {
+                    DriverStatus::Working
+                } else {
+                    DriverStatus::MissingDriver
+                },
+                explanation,
+                recommended_packages: if ready { Vec::new() } else { rec },
+                canon_capt_action: CanonCaptAction::None,
+            });
         }
 
         // 2. Đầu đọc vân tay USB
@@ -4059,21 +4376,22 @@ fn repack_canon_capt_deb_for_trixie(src_deb: &Path, work_root: &Path, idx: usize
 
 fn canon_capt_v271_queue_and_ppd(product_id: &str) -> Option<(&'static str, &'static str)> {
     match product_id {
-        "2617" | "2654" => Some(("Canon_LBP1210", "CNCUPSLBP1210CAPTK.ppd")),
+        "2617" => Some(("Canon_LBP1210", "CNCUPSLBP1210CAPTK.ppd")),
         "262b" => Some(("Canon_LBP1120", "CNCUPSLBP1120CAPTK.ppd")),
         "2636" => Some(("Canon_LBP3200", "CNCUPSLBP3200CAPTK.ppd")),
-        "2657" => Some(("Canon_LBP5000", "CNCUPSLBP5000CAPTK.ppd")),
-        "266e" => Some(("Canon_LBP5100", "CNCUPSLBP5100CAPTK.ppd")),
-        "2679" => Some(("Canon_LBP3300", "CNCUPSLBP3300CAPTK.ppd")),
-        "267e" => Some(("Canon_LBP5050", "CNCUPSLBP5050CAPTK.ppd")),
+        "2657" => Some(("Canon_LBP3210", "CNCUPSLBP3210CAPTK.ppd")),
+        "266e" => Some(("Canon_LBP5200", "CNCUPSLBP5200CAPTK.ppd")),
+        "2679" => Some(("Canon_LBP5000", "CNCUPSLBP5000CAPTK.ppd")),
+        "267e" => Some(("Canon_LBP3300", "CNCUPSLBP3300CAPTK.ppd")),
         "268b" => Some(("Canon_LBP3500", "CNCUPSLBP3500CAPTK.ppd")),
         "26a1" => Some(("Canon_LBP5300", "CNCUPSLBP5300CAPTK.ppd")),
-        "26a4" => Some(("Canon_LBP3310", "CNCUPSLBP3310CAPTK.ppd")),
-        "26b9" => Some(("Canon_LBP3250", "CNCUPSLBP3250CAPTK.ppd")),
-        "26ba" => Some(("Canon_LBP7200C", "CNCUPSLBP7200CCAPTK.ppd")),
-        "26ea" | "26ff" => Some(("Canon_LBP6300dn", "CNCUPSLBP6300CAPTK.ppd")),
-        "26f1" => Some(("Canon_LBP9100Cdn", "CNCUPSLBP9100CCAPTK.ppd")),
-        "271b" => Some(("Canon_LBP6200d", "CNCUPSLBP6200CAPTK.ppd")),
+        "26a4" => Some(("Canon_LBP5100", "CNCUPSLBP5100CAPTK.ppd")),
+        "26b9" => Some(("Canon_LBP3310", "CNCUPSLBP3310CAPTK.ppd")),
+        "26ba" => Some(("Canon_LBP5050", "CNCUPSLBP5050CAPTK.ppd")),
+        "26ea" => Some(("Canon_LBP9100C", "CNCUPSLBP9100CCAPTK.ppd")),
+        "26f1" => Some(("Canon_LBP7200C", "CNCUPSLBP7200CCAPTK.ppd")),
+        "26ff" => Some(("Canon_LBP6300", "CNCUPSLBP6300CAPTK.ppd")),
+        "271b" => Some(("Canon_LBP6200", "CNCUPSLBP6200CAPTK.ppd")),
         "271c" => Some(("Canon_LBP7018C", "CNCUPSLBP7018CCAPTK.ppd")),
         "2771" => Some(("Canon_LBP6020", "CNCUPSLBP6020CAPTK.ppd")),
         _ => None,
@@ -4563,5 +4881,63 @@ mod tests {
         assert!(!stripped.contains("libglade2-0"));
         assert!(!stripped.contains("libgtk2.0-0"));
         assert!(stripped.contains("Depends: libc6 (>= 2.15), cups"));
+    }
+
+    #[test]
+    fn universal_usb_printer_and_canon_capt_id_mapping_work() {
+        assert_eq!(
+            canon_capt_model_info("2676"),
+            Some(("Canon LBP2900 / LBP2900B (CAPT)", true))
+        );
+        assert_eq!(
+            canon_capt_model_info("267e"),
+            Some(("Canon LBP3300 (CAPT)", false))
+        );
+        assert_eq!(
+            canon_capt_model_info("2679"),
+            Some(("Canon LBP5000 (CAPT)", false))
+        );
+        assert_eq!(
+            canon_capt_model_info("26f1"),
+            Some(("Canon LBP7200C (CAPT)", false))
+        );
+
+        assert!(is_usb_printer_device("00", &["07".to_string()]));
+        assert!(is_usb_printer_device("07", &[]));
+        assert!(!is_usb_printer_device("00", &["08".to_string()]));
+
+        assert_eq!(
+            format_usb_device_label(
+                "03f0",
+                "2b17",
+                Some("Hewlett-Packard"),
+                Some("HP LaserJet 1020")
+            ),
+            "Hewlett-Packard HP LaserJet 1020"
+        );
+        assert_eq!(
+            format_usb_device_label("03f0", "2b17", Some("HP"), Some("HP LaserJet 1020")),
+            "HP LaserJet 1020"
+        );
+
+        let empty_debs = HashSet::new();
+        let (_, hp_missing) =
+            recommend_usb_printer_packages("03f0", "HP LaserJet 1020", &empty_debs);
+        assert!(hp_missing.contains(&"printer-driver-hpcups".to_string()));
+        assert!(hp_missing.contains(&"printer-driver-foo2zjs".to_string()));
+
+        let (_, br_missing) =
+            recommend_usb_printer_packages("04f9", "Brother HL-2240D", &empty_debs);
+        assert!(br_missing.contains(&"printer-driver-brlaser".to_string()));
+
+        let queues = vec![
+            "device for HP_LaserJet_1020: usb://HP/LaserJet%201020?serial=FN12345".to_string(),
+        ];
+        assert!(cups_queue_matches_usb_printer(
+            &queues,
+            "03f0",
+            Some("FN12345"),
+            "HP LaserJet 1020"
+        ));
     }
 }

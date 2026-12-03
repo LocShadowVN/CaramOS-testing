@@ -314,7 +314,7 @@ fn confirm_canon_capt(window: &adw::ApplicationWindow, launcher: &Launcher) {
 
 fn show_failure_dialog(window: &adw::ApplicationWindow, detail: &str, report_text: String) {
     let body = format!(
-        "{}\n\nBạn có thể gửi nhật ký (đã ẩn tên người dùng và tên máy) lên GitHub Issues CaramOS để nhà phát triển kiểm tra và sửa lỗi.",
+        "{}\n\nBạn có thể gửi nhật ký (đã ẩn tên người dùng và tên máy) qua Cổng hỗ trợ CaramOS để nhà phát triển kiểm tra và sửa lỗi.",
         detail
     );
     let dlg = adw::MessageDialog::new(Some(window), Some("Chưa cài được driver"), Some(&body));
@@ -459,6 +459,21 @@ fn build_hw_card(
                 launcher,
                 window,
             ));
+        }
+        if cat == HardwareCategory::Printer && Path::new("/usr/bin/system-config-printer").is_file()
+        {
+            let mgr_btn = gtk4::Button::with_label("Mở Cài đặt Máy in");
+            mgr_btn.add_css_class("pill-outline");
+            mgr_btn.set_halign(gtk4::Align::Start);
+            mgr_btn.set_margin_top(6);
+            mgr_btn.connect_clicked(|_| {
+                let _ = Command::new("/usr/bin/system-config-printer")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn();
+            });
+            card.append(&mgr_btn);
         }
     }
     card
@@ -808,7 +823,7 @@ fn build_window(app: &adw::Application, initial_report: Option<DriverScanReport>
                 report_box.append(&extra_flow);
             } else {
                 report_box.append(&text_label(
-                    "Chưa thấy máy in USB hay đầu đọc vân tay. Cắm máy in Canon LBP2900 hoặc máy in khác vào, CaramOS sẽ tự hỏi cài driver.",
+                    "Chưa thấy máy in USB hay đầu đọc vân tay. Hãy cắm cáp USB máy in (bật nguồn máy in Canon, HP, Epson, Brother, Samsung...) rồi bấm Quét lại (↻) ở góc trên.",
                     &["dim-label", "secondary"],
                 ));
             }

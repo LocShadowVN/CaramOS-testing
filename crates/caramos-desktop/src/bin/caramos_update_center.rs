@@ -488,6 +488,7 @@ const OTA_ALLOWED_PREFIXES: &[&str] = &[
     "etc/dconf/db/local.d/",
     "etc/fastfetch/",
     "etc/xdg/fastfetch/",
+    "etc/xdg/xfce4/",
     "etc/xdg/autostart/caramos-",
     "etc/calamares/branding/caramos/",
     "etc/lightdm/",

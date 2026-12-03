@@ -901,6 +901,11 @@ pub fn run_ensure_lotus_users() -> Result<(), CaramUiError> {
 
     for (username, _) in parse_passwd_human_users(&passwd) {
         let _ = run_quiet("usermod", &["-aG", "input,lotus,video", &username]);
+        for extra_grp in ["lp", "lpadmin", "i2c"] {
+            if group_exists(extra_grp) {
+                let _ = run_quiet("usermod", &["-aG", extra_grp, &username]);
+            }
+        }
         if lotus_service_exists {
             let unit = format!("fcitx5-lotus-server@{}.service", username);
             let already_enabled = cmd_stdout("systemctl", &["is-enabled", &unit])
@@ -1642,46 +1647,205 @@ pub fn run_calamares(
     }
 }
 
-/// Quyết định xem có nên thử lại Ghostty ở chế độ OpenGL phần mềm (`llvmpipe` — OpenGL 4.5 trên Mesa 25)
-/// khi tiến trình vừa thoát lỗi nhanh (< 4 giây) trên GPU đời cũ hoặc máy ảo không hỗ trợ OpenGL 4.3 phần cứng.
+/// Quyết định xem tiến trình Ghostty vừa thoát lỗi nhanh (< 8 giây) để chuyển sang dự phòng
+/// (`xfce4-terminal` hoặc OpenGL phần mềm `llvmpipe`) trên GPU/CPU đời cũ hoặc máy ảo.
 pub(crate) fn should_retry_ghostty_software_gl(
     exit_code: Option<i32>,
     elapsed: Duration,
     already_software: bool,
 ) -> bool {
-    !already_software && exit_code != Some(0) && elapsed < Duration::from_secs(4)
+    !already_software && exit_code != Some(0) && elapsed < Duration::from_secs(8)
 }
 
-/// Khởi chạy Terminal mặc định của CaramOS (**Ghostty**) với cơ chế tự chuyển sang Mesa `llvmpipe`
-/// nếu GPU phần cứng hoặc máy ảo thiếu ngữ cảnh OpenGL 4.3.
-pub fn run_launch_terminal(args: &[String]) -> Result<(), CaramUiError> {
-    let ghostty_bin = ["/usr/bin/ghostty", "/usr/local/bin/ghostty", "ghostty"]
+/// Phân tích đầu ra `glxinfo -B`: chỉ trả về `true` khi hệ thống có tăng tốc phần cứng OpenGL thật
+/// (không phải `llvmpipe`/`softpipe`/`swrast`/`svga3d`) và hỗ trợ OpenGL core >= 4.3 mà Ghostty yêu cầu.
+pub(crate) fn parse_glxinfo_supports_ghostty(output: &str) -> bool {
+    let mut accelerated: Option<bool> = None;
+    let mut is_software_renderer = false;
+    let mut best_version: Option<(u32, u32)> = None;
+
+    for raw_line in output.lines() {
+        let line = raw_line.trim();
+        let lower = line.to_ascii_lowercase();
+        if let Some(rest) = lower.strip_prefix("accelerated:") {
+            accelerated = Some(rest.trim().starts_with("yes"));
+        } else if lower.starts_with("direct rendering:") && accelerated.is_none() {
+            accelerated = Some(lower.contains("yes"));
+        } else if (lower.starts_with("opengl renderer string:") || lower.starts_with("device:"))
+            && (lower.contains("llvmpipe")
+                || lower.contains("softpipe")
+                || lower.contains("swrast")
+                || lower.contains("svga3d")
+                || lower.contains("virgl"))
+        {
+            is_software_renderer = true;
+        }
+
+        let version_field = line
+            .strip_prefix("Max core profile version:")
+            .or_else(|| line.strip_prefix("OpenGL core profile version string:"))
+            .or_else(|| line.strip_prefix("OpenGL version string:"));
+        if let Some(rest) = version_field {
+            if let Some(tok) = rest.split_whitespace().next() {
+                if let Some((maj_s, min_s)) = tok.split_once('.') {
+                    let min_clean: String =
+                        min_s.chars().take_while(|c| c.is_ascii_digit()).collect();
+                    if let (Ok(maj), Ok(min)) = (maj_s.parse::<u32>(), min_clean.parse::<u32>()) {
+                        let pair = (maj, min);
+                        if best_version.map(|cur| pair > cur).unwrap_or(true) {
+                            best_version = Some(pair);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if is_software_renderer || accelerated == Some(false) {
+        return false;
+    }
+    best_version.map(|v| v >= (4, 3)).unwrap_or(false)
+}
+
+fn has_hardware_opengl_43() -> bool {
+    if let Ok(cmdline) = fs::read_to_string("/proc/cmdline") {
+        if cmdline.split_whitespace().any(|tok| tok == "nomodeset") {
+            return false;
+        }
+    }
+    let Some(glxinfo_bin) = ["/usr/bin/glxinfo", "/usr/local/bin/glxinfo"]
         .into_iter()
-        .find(|p| !p.starts_with('/') || Path::new(p).is_file())
-        .unwrap_or("ghostty");
+        .find(|p| Path::new(p).is_file())
+    else {
+        return true;
+    };
+    let Ok(out) = Command::new(glxinfo_bin)
+        .arg("-B")
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .output()
+    else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    parse_glxinfo_supports_ghostty(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// Chuyển đổi tham số dòng lệnh kiểu Ghostty / `x-terminal-emulator` sang `xfce4-terminal`:
+/// dùng `-x` cho danh sách đối số lệnh nhiều thành phần (`-e cmd arg1 arg2`), lọc bỏ cờ riêng của Ghostty.
+pub(crate) fn translate_args_for_xfce4_terminal(args: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(args.len());
+    let mut i = 0usize;
+    while let Some(arg) = args.get(i) {
+        if arg == "-e" || arg == "--command" {
+            let rest = args.get(i.saturating_add(1)..).unwrap_or(&[]);
+            if !rest.is_empty() {
+                out.push("-x".to_string());
+                out.extend(rest.iter().cloned());
+            }
+            break;
+        }
+        if let Some(cmd_str) = arg.strip_prefix("--command=") {
+            out.push("-e".to_string());
+            out.push(cmd_str.to_string());
+            i = i.saturating_add(1);
+            continue;
+        }
+        if arg.starts_with("--gtk-single-instance")
+            || arg.starts_with("--class=")
+            || arg == "--quit-after-last-window-closed"
+        {
+            i = i.saturating_add(1);
+            continue;
+        }
+        out.push(arg.clone());
+        i = i.saturating_add(1);
+    }
+    out
+}
+
+fn find_fallback_terminal() -> Option<(&'static str, bool)> {
+    for (bin, is_xfce) in [
+        ("/usr/bin/xfce4-terminal", true),
+        ("/usr/bin/gnome-terminal", false),
+        ("/usr/bin/mate-terminal", false),
+        ("/usr/bin/lxterminal", false),
+        ("/usr/bin/xterm", false),
+    ] {
+        if Path::new(bin).is_file() {
+            return Some((bin, is_xfce));
+        }
+    }
+    None
+}
+
+fn spawn_fallback_terminal(bin: &str, is_xfce: bool, args: &[String]) -> Result<(), CaramUiError> {
+    let mapped = if is_xfce {
+        translate_args_for_xfce4_terminal(args)
+    } else {
+        args.to_vec()
+    };
+    let status = Command::new(bin)
+        .args(&mapped)
+        .status()
+        .map_err(|e| CaramUiError::Io {
+            context: format!("Khởi chạy Terminal dự phòng ({})", bin),
+            source: e,
+        })?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(CaramUiError::SystemCommand(format!(
+            "Terminal dự phòng ({}) thoát với mã {}",
+            bin,
+            status.code().unwrap_or(-1)
+        )))
+    }
+}
+
+/// Khởi chạy Terminal mặc định của CaramOS: dùng **Ghostty** khi GPU có tăng tốc phần cứng OpenGL >= 4.3,
+/// tự động chuyển sang **xfce4-terminal** (GTK3 + VTE, không cần OpenGL) trên CPU/iGPU đời cũ, `nomodeset`,
+/// máy ảo hoặc nếu Ghostty gặp sự cố khởi chạy.
+pub fn run_launch_terminal(args: &[String]) -> Result<(), CaramUiError> {
+    let ghostty_bin = ["/usr/bin/ghostty", "/usr/local/bin/ghostty"]
+        .into_iter()
+        .find(|p| Path::new(p).is_file());
+    let fallback_term = find_fallback_terminal();
 
     let already_software = env::var("LIBGL_ALWAYS_SOFTWARE")
         .map(|v| matches!(v.trim(), "1" | "true" | "TRUE"))
         .unwrap_or(false);
 
-    let started = Instant::now();
-    let status = Command::new(ghostty_bin)
-        .args(args)
-        .status()
-        .map_err(|e| CaramUiError::Io {
-            context: format!("Khởi chạy Ghostty ({})", ghostty_bin),
-            source: e,
-        })?;
+    let prefer_ghostty = ghostty_bin.is_some() && !already_software && has_hardware_opengl_43();
 
-    if status.success() {
-        return Ok(());
+    if let (true, Some(ghostty)) = (prefer_ghostty, ghostty_bin) {
+        let started = Instant::now();
+        if let Ok(status) = Command::new(ghostty).args(args).status() {
+            if status.success() {
+                return Ok(());
+            }
+            if !should_retry_ghostty_software_gl(status.code(), started.elapsed(), already_software)
+            {
+                return Err(CaramUiError::SystemCommand(format!(
+                    "Ghostty thoát với mã {}",
+                    status.code().unwrap_or(-1)
+                )));
+            }
+        }
     }
 
-    if should_retry_ghostty_software_gl(status.code(), started.elapsed(), already_software) {
-        let retry_status = Command::new(ghostty_bin)
+    if let Some((fb_bin, is_xfce)) = fallback_term {
+        return spawn_fallback_terminal(fb_bin, is_xfce, args);
+    }
+
+    if let Some(ghostty) = ghostty_bin {
+        let retry_status = Command::new(ghostty)
             .args(args)
             .env("LIBGL_ALWAYS_SOFTWARE", "1")
             .env("GALLIUM_DRIVER", "llvmpipe")
+            .env("GSK_RENDERER", "cairo")
             .status()
             .map_err(|e| CaramUiError::Io {
                 context: "Khởi chạy lại Ghostty với Mesa llvmpipe".to_string(),
@@ -1696,10 +1860,9 @@ pub fn run_launch_terminal(args: &[String]) -> Result<(), CaramUiError> {
         )));
     }
 
-    Err(CaramUiError::SystemCommand(format!(
-        "Ghostty thoát với mã {}",
-        status.code().unwrap_or(-1)
-    )))
+    Err(CaramUiError::SystemCommand(
+        "Không tìm thấy trình giả lập Terminal nào (ghostty / xfce4-terminal)".to_string(),
+    ))
 }
 
 #[cfg(test)]
@@ -1852,5 +2015,35 @@ mod tests {
             Duration::from_millis(300),
             false
         ));
+        assert!(should_retry_ghostty_software_gl(
+            None,
+            Duration::from_secs(5),
+            false
+        ));
+
+        let old_intel_gl33 = "Extended renderer info (GLX_MESA_query_renderer):\n\
+            Accelerated: yes\n\
+            Max core profile version: 3.3\n\
+            OpenGL renderer string: Mesa Intel(R) HD Graphics 3000 (SNB GT2)\n";
+        assert!(!parse_glxinfo_supports_ghostty(old_intel_gl33));
+
+        let software_llvmpipe = "Accelerated: no\n\
+            Max core profile version: 4.5\n\
+            OpenGL renderer string: llvmpipe (LLVM 19.1.7, 256 bits)\n";
+        assert!(!parse_glxinfo_supports_ghostty(software_llvmpipe));
+
+        let modern_intel_gl46 = "Accelerated: yes\n\
+            Max core profile version: 4.6\n\
+            OpenGL renderer string: Mesa Intel(R) Iris(R) Xe Graphics\n";
+        assert!(parse_glxinfo_supports_ghostty(modern_intel_gl46));
+
+        let mapped = translate_args_for_xfce4_terminal(&[
+            "--gtk-single-instance=true".to_string(),
+            "-e".to_string(),
+            "htop".to_string(),
+            "-d".to_string(),
+            "10".to_string(),
+        ]);
+        assert_eq!(mapped, vec!["-x", "htop", "-d", "10"]);
     }
 }

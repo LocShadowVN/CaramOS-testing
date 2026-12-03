@@ -1183,7 +1183,7 @@ fn build_guide_window(app: &adw::Application) {
     highlights.append(&text_label(
         "• Thanh tác vụ 3 đảo nổi: Trái là Menu ứng dụng, Giữa là ứng dụng ghim/đang mở, Phải là Đồng hồ, Bộ gõ Tiếng Việt, Control Center và nút Hỗ trợ (?).\n\
          • Sẵn bộ mẫu tài liệu Word / Excel / PowerPoint khi nhấn chuột phải vào màn hình nền hoặc trình quản lý tệp Nemo → Tạo tài liệu mới.\n\
-         • Terminal hệ thống mặc định đã dùng Ghostty siêu nhanh, tự bảo vệ mật khẩu sudo khỏi bộ gõ Telex.",
+         • Terminal mặc định dùng Ghostty (tự chuyển sang xfce4-terminal mượt mà trên CPU/iGPU đời cũ), tự bảo vệ mật khẩu sudo khỏi bộ gõ Telex.",
         &["secondary"],
     ));
     p1.append(&highlights);
@@ -1198,7 +1198,7 @@ fn build_guide_window(app: &adw::Application) {
         &["hero-title"],
     ));
     hero2.append(&text_label(
-        "CaramOS tách trạng thái gõ theo từng ứng dụng: trình duyệt và soạn thảo luôn sẵn Tiếng Việt (V), còn Terminal Ghostty tự dùng tiếng Anh để gõ lệnh và mật khẩu sudo không bị sai.",
+        "CaramOS tách trạng thái gõ theo từng ứng dụng: trình duyệt và soạn thảo luôn sẵn Tiếng Việt (V), còn Terminal tự dùng tiếng Anh để gõ lệnh và mật khẩu sudo không bị sai.",
         &["dim-label", "secondary"],
     ));
     p2.append(&hero2);
@@ -1210,8 +1210,8 @@ fn build_guide_window(app: &adw::Application) {
     ));
     p2.append(&shortcut_row(
         "Ctrl + Alt + T",
-        "Mở Ghostty Terminal",
-        "Terminal thế hệ mới thay thế hoàn toàn GNOME Terminal; tự tắt Telex tạm thời khi chạy sudo, su, passwd.",
+        "Mở Terminal CaramOS",
+        "Chạy Ghostty trên GPU đời mới hoặc tự chuyển xfce4-terminal trên máy đời cũ; tự tắt Telex tạm thời khi chạy sudo, su, passwd.",
     ));
     p2.append(&shortcut_row(
         "Print / Super+Shift+S",
@@ -1231,7 +1231,7 @@ fn build_guide_window(app: &adw::Application) {
     hero3.add_css_class("hero-card");
     hero3.append(&text_label("Kiểm tra Driver & Phần cứng", &["hero-title"]));
     hero3.append(&text_label(
-        "CaramOS tự động chạy Trình kiểm tra Driver ở lần khởi động đầu tiên để rà soát Wi-Fi, mạng dây, đồ họa (NVIDIA / AMD / Intel), âm thanh, Bluetooth, webcam, máy in Canon LBP2900/3000 CAPT và đầu đọc vân tay.",
+        "CaramOS tự động chạy Trình kiểm tra Driver ở lần khởi động đầu tiên để rà soát Wi-Fi, mạng dây, đồ họa (NVIDIA / AMD / Intel), âm thanh, Bluetooth, webcam, máy in USB (Canon CAPT, HP, Epson, Brother, Samsung...) và đầu đọc vân tay.",
         &["dim-label", "secondary"],
     ));
     p3.append(&hero3);

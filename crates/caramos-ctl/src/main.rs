@@ -1230,6 +1230,14 @@ fn install_ghostty_in_chroot<W: Write>(
     }
 
     if !rootfs.join("usr/bin/ghostty").is_file() {
+        if rootfs.join("usr/bin/xfce4-terminal").is_file() {
+            let _ = writeln!(
+                writer,
+                "  [WARN] Không tải được Ghostty .deb cho Debian {} ({}); giữ xfce4-terminal làm Terminal hệ thống ổn định.",
+                suite, arch
+            );
+            return Ok(());
+        }
         return Err(CaramCtlError::CommandFailed {
             cmd: "install ghostty".to_string(),
             code: Some(1),
@@ -1324,6 +1332,31 @@ mouse-hide-while-typing = true
         atomic_write_file(&rootfs.join(rel), ghostty_cfg.as_bytes())?;
     }
 
+    // Cấu hình xfce4-terminal đồng bộ màu sắc CaramOS cho máy CPU/iGPU đời cũ (không cần OpenGL 4.3)
+    let xfce_term_cfg = r##"[Configuration]
+FontName=DejaVu Sans Mono 11
+FontUseSystem=FALSE
+MiscDefaultGeometry=110x28
+MiscMenubarDefault=FALSE
+MiscBordersDefault=TRUE
+MiscCursorBlinks=FALSE
+MiscConfirmClose=FALSE
+ScrollingOnOutput=FALSE
+ColorForeground=#f2efe9
+ColorBackground=#1e2124
+ColorCursor=#f59f22
+ColorSelection=#ffffff
+ColorSelectionBackground=#2f7048
+ColorSelectionUseDefault=FALSE
+ColorUseTheme=FALSE
+"##;
+    for rel in [
+        "etc/skel/.config/xfce4/terminal/terminalrc",
+        "etc/xdg/xfce4/terminal/terminalrc",
+    ] {
+        atomic_write_file(&rootfs.join(rel), xfce_term_cfg.as_bytes())?;
+    }
+
     let wrapper = b"#!/bin/sh\nexec /usr/local/bin/caramos-ui launch-terminal \"$@\"\n";
     atomic_write_file_mode(
         &rootfs.join("usr/local/bin/caramos-terminal"),
@@ -1333,9 +1366,42 @@ mouse-hide-while-typing = true
 
     let _ = fs::remove_file(rootfs.join("usr/share/applications/org.gnome.Terminal.desktop"));
     let ghostty_desktop = rootfs.join("usr/share/applications/com.mitchellh.ghostty.desktop");
-    if let Ok(raw) = fs::read_to_string(&ghostty_desktop) {
+    let has_ghostty_desktop = if let Ok(raw) = fs::read_to_string(&ghostty_desktop) {
         let patched = patch_ghostty_desktop_entry(&raw);
         atomic_write_file_mode(&ghostty_desktop, patched.as_bytes(), 0o644)?;
+        true
+    } else {
+        false
+    };
+
+    // Tránh trùng 2 biểu tượng Terminal trong menu ứng dụng: nếu đã có Ghostty desktop entry trỏ qua
+    // caramos-terminal (tự fallback xfce4-terminal khi iGPU cũ), ẩn xfce4-terminal.desktop khỏi menu.
+    let xfce_desktop = rootfs.join("usr/share/applications/xfce4-terminal.desktop");
+    if let Ok(raw) = fs::read_to_string(&xfce_desktop) {
+        if has_ghostty_desktop {
+            let mut updated = String::with_capacity(raw.len().saturating_add(32));
+            let mut saw_nodisplay = false;
+            for line in raw.lines() {
+                if line.trim().starts_with("NoDisplay=") {
+                    updated.push_str("NoDisplay=true\n");
+                    saw_nodisplay = true;
+                } else {
+                    updated.push_str(line);
+                    updated.push('\n');
+                }
+            }
+            if !saw_nodisplay && updated.contains("[Desktop Entry]") {
+                updated =
+                    updated.replacen("[Desktop Entry]\n", "[Desktop Entry]\nNoDisplay=true\n", 1);
+            }
+            atomic_write_file_mode(&xfce_desktop, updated.as_bytes(), 0o644)?;
+        } else {
+            let updated = raw.replace(
+                "Exec=xfce4-terminal",
+                "Exec=/usr/local/bin/caramos-terminal",
+            );
+            atomic_write_file_mode(&xfce_desktop, updated.as_bytes(), 0o644)?;
+        }
     }
 
     // Bảo đảm mọi người dùng mới tạo qua Calamares đều tự nạp script tắt Telex cho terminal & sudo
@@ -2713,6 +2779,10 @@ mod tests {
             fs::read_to_string(work.join("rootfs/etc/skel/.config/ghostty/config")).unwrap();
         assert!(ghostty_cfg.contains("window-width = 110"));
         assert!(ghostty_cfg.contains("gtk-single-instance = false"));
+        let xfce_cfg =
+            fs::read_to_string(work.join("rootfs/etc/skel/.config/xfce4/terminal/terminalrc"))
+                .unwrap();
+        assert!(xfce_cfg.contains("ColorBackground=#1e2124"));
         let skel_bashrc = fs::read_to_string(work.join("rootfs/etc/skel/.bashrc")).unwrap();
         assert!(skel_bashrc.contains("caramos-terminal-sudo.sh"));
         let kbd_default = fs::read_to_string(work.join("rootfs/etc/default/keyboard")).unwrap();

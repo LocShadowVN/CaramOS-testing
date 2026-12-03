@@ -22,3 +22,8 @@ ATTR{idProduct}=="260a|2617|262b|2636|2654|2657|266a|266e|2676|2679|267e|268b|26
   TAG+="systemd", ENV{SYSTEMD_USER_WANTS}+="caramos-driver-check-hotplug.service"
 
 LABEL="caramos_capt_end"
+
+# Generic USB printers (USB Printer Class 07): notify Driver Check on hotplug;
+# `caramos-driver-check --hotplug` exits silently when drivers are already installed.
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_interface", ATTR{bInterfaceClass}=="07", \
+  TAG+="systemd", ENV{SYSTEMD_USER_WANTS}+="caramos-driver-check-hotplug.service"

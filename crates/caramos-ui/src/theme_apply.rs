@@ -186,6 +186,19 @@ fn sync_user_fcitx5_and_terminal_config(home: &Path) {
         }
     }
 
+    let user_xfce_term = home.join(".config/xfce4/terminal/terminalrc");
+    if !user_xfce_term.is_file() {
+        for sys_xfce in [
+            Path::new("/etc/xdg/xfce4/terminal/terminalrc"),
+            Path::new("/etc/skel/.config/xfce4/terminal/terminalrc"),
+        ] {
+            if let Ok(raw) = fs::read_to_string(sys_xfce) {
+                let _ = atomic_write_bytes(&user_xfce_term, raw.as_bytes());
+                break;
+            }
+        }
+    }
+
     // Đảm bảo shell tương tác không-login (Ghostty) luôn nạp lớp bảo vệ tắt Telex khi gõ sudo/su/passwd
     let guard_snippet = "\n# CaramOS: tắt Telex trong terminal khi gõ mật khẩu sudo\nif [ -f /etc/profile.d/caramos-terminal-sudo.sh ]; then\n    . /etc/profile.d/caramos-terminal-sudo.sh\nfi\n";
     let bashrc = home.join(".bashrc");
@@ -209,7 +222,10 @@ fn sync_user_fcitx5_and_terminal_config(home: &Path) {
             .output()
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
             .unwrap_or_default();
-        if cur_term.contains("gnome-terminal") || cur_term.is_empty() {
+        if cur_term.contains("gnome-terminal")
+            || cur_term.contains("xfce4-terminal")
+            || cur_term.is_empty()
+        {
             gsettings_set(
                 "org.cinnamon.desktop.default-applications.terminal",
                 "exec",

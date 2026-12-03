@@ -259,6 +259,7 @@ jobs:
             usr/lib/systemd/system/caramos-canon-capt-setup.service \
             usr/lib/systemd/system/caramos-apt-refresh.service \
             usr/lib/systemd/system/caramos-lotus-users.service \
+            usr/lib/systemd/user/caramos-driver-check-hotplug.service \
             etc/profile.d/caramos-terminal-sudo.sh \
             etc/caramos-report-url \
             etc/dconf/db/local.d; do
@@ -324,17 +325,29 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          TAG_NOTES=$(git tag -l --format='%(contents)' "${GITHUB_REF_NAME}" || true)
+          if [[ "${CARAMOS_VERSION}" == *-rc* ]]; then
+            REL_LABEL="RC"
+            DEFAULT_NOTES="Bản ứng viên phát hành (**Release Candidate**) trên nền Debian 13 (Trixie) + backend 100% Rust. Gồm ảnh ISO Hybrid BIOS/UEFI và gói nâng cấp OTA \`caramos-ota-bundle-amd64.tar.gz\` (kèm mã SHA-256)."
+          elif [ "${CARAMOS_IS_PRERELEASE}" = "true" ]; then
+            REL_LABEL="Testing"
+            DEFAULT_NOTES="Bản thử nghiệm (kênh **Testing**) trên nền Debian 13 (Trixie) + backend 100% Rust. Gồm ảnh ISO Hybrid BIOS/UEFI và gói nâng cấp OTA \`caramos-ota-bundle-amd64.tar.gz\` (kèm mã SHA-256)."
+          else
+            REL_LABEL="Stable"
+            DEFAULT_NOTES="Bản phát hành ổn định chính thức (**Stable**) trên nền Debian 13 (Trixie) + backend 100% Rust. Gồm ảnh ISO Hybrid BIOS/UEFI và gói nâng cấp OTA \`caramos-ota-bundle-amd64.tar.gz\` (kèm mã SHA-256)."
+          fi
+          NOTES_BODY="${TAG_NOTES:-$DEFAULT_NOTES}"
           if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
             gh release upload "${GITHUB_REF_NAME}" work/iso-out/* --clobber
           elif [ "${CARAMOS_IS_PRERELEASE}" = "true" ]; then
             gh release create "${GITHUB_REF_NAME}" work/iso-out/* \
-              --title "CaramOS ${CARAMOS_VERSION} [Testing]" \
-              --notes "Bản thử nghiệm (kênh **Testing**) trên nền Debian 13 (Trixie) + backend 100% Rust. Gồm ảnh ISO Hybrid BIOS/UEFI và gói nâng cấp OTA \`caramos-ota-bundle-amd64.tar.gz\` (kèm mã SHA-256)." \
+              --title "CaramOS ${CARAMOS_VERSION} [${REL_LABEL}]" \
+              --notes "${NOTES_BODY}" \
               --prerelease
           else
             gh release create "${GITHUB_REF_NAME}" work/iso-out/* \
-              --title "CaramOS ${CARAMOS_VERSION} [Stable]" \
-              --notes "Bản phát hành ổn định chính thức (**Stable**) trên nền Debian 13 (Trixie) + backend 100% Rust. Gồm ảnh ISO Hybrid BIOS/UEFI và gói nâng cấp OTA \`caramos-ota-bundle-amd64.tar.gz\` (kèm mã SHA-256)." \
+              --title "CaramOS ${CARAMOS_VERSION} [${REL_LABEL}]" \
+              --notes "${NOTES_BODY}" \
               --latest
           fi
 
