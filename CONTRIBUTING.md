@@ -15,11 +15,12 @@ CaramOS-testing/
 ├── Makefile                        # Các lệnh chuẩn hóa: all, fmt, check, test, captdriver, dry-run, build, release
 ├── assets/                         # Biểu tượng khế vàng, splash GRUB2, phông chữ .pf2 và ảnh chụp giao diện mẫu
 ├── config/
-│   ├── packages.txt                # Danh sách gói Debian 13 (Trixie) cài đặt qua mmdebstrap
-│   └── includes.chroot/            # Lớp phủ hệ thống (Cinnamon, applet, chủ đề, udev, polkit, mẫu văn phòng)
+│   ├── packages/                   # Danh sách gói Debian 13 tách theo phiên bản (base, desktop, education, server)
+│   ├── includes.chroot/            # Lớp phủ hệ thống dùng chung (systemd, udev, polkit, grub, mẫu văn phòng)
+│   └── includes.edition/           # Lớp phủ riêng từng bản (desktop GNOME, education XFCE, server Headless)
 ├── crates/
-│   ├── caramos-ctl/                # Trình đóng gói Hybrid ISO, quản lý chroot RAII & biên dịch .po -> .mo
-│   ├── caramos-ui/                 # Đồng bộ branding, áp giao diện phiên đầu, Calamares hooks & điều khiển hệ thống
+│   ├── caramos-ctl/                # Trình đóng gói Hybrid ISO đa phiên bản & trình cài TUI caramos-server-install
+│   ├── caramos-ui/                 # Đồng bộ branding, điều khiển đa DE, Calamares hooks & các daemon bảo vệ hệ thống
 │   └── caramos-desktop/            # 4 ứng dụng GTK4/libadwaita: App Center, Driver Check, Update Center, Help
 └── packages/
     └── printer-driver-captdriver/  # Mã nguồn C gói trình điều khiển nguồn mở cho máy in Canon LBP2900/3000
@@ -66,8 +67,8 @@ make check
 # 3. Chạy toàn bộ Unit Test
 make test
 
-# 4. Kiểm tra tạo overlay thương hiệu và mô phỏng pipeline đóng gói ISO
-make dry-run
+# 4. Kiểm tra tạo overlay thương hiệu và mô phỏng pipeline đóng gói cả 3 phiên bản + Limine
+make dry-run-all
 ```
 
 ---
@@ -78,6 +79,6 @@ make dry-run
 
 - `feat:` thêm tính năng mới cho ứng dụng hoặc hệ thống
 - `fix:` sửa lỗi logic, giao diện hoặc cấu hình phần cứng
-- `config:` cập nhật `config/packages.txt`, `dconf`, `udev`, `polkit`, `mimeapps.list`
+- `config:` cập nhật `config/packages/`, `includes.edition/`, `dconf`, `udev`, `polkit`, `mimeapps.list`
 - `ci:` chỉnh sửa GitHub Actions hoặc `Makefile`
 - `docs:` cập nhật `README.md`, `CONTRIBUTING.md` hoặc tài liệu kỹ thuật
