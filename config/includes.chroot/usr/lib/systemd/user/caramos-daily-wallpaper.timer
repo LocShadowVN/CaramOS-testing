@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily refresh for CaramOS Việt Nam mỗi ngày wallpaper
+
+[Timer]
+OnBootSec=3min
+OnCalendar=daily
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -16,9 +16,9 @@
 //! bản OTA CaramOS, gói Debian và Flatpak hệ thống.
 
 use caramos_desktop::{
-    build_caramos_logo_image, install_caramos_css, invoke_self_pkexec, is_live_environment,
-    launch_caramos_help_bug, open_external_url, private_download_dir, read_caramos_version,
-    CaramDesktopError,
+    apply_gtk_renderer_guard, build_caramos_logo_image, install_caramos_css, invoke_self_pkexec,
+    is_live_environment, launch_caramos_help_bug, open_external_url, private_download_dir,
+    read_caramos_edition, read_caramos_version, CaramDesktopError,
 };
 use gtk4::glib;
 use libadwaita as adw;
@@ -302,6 +302,114 @@ fn extract_asset_sha(agent: &ureq::Agent, assets: &[GhAsset], asset: &GhAsset) -
     fetch_sha256_text(agent, &sha_asset.browser_download_url)
 }
 
+fn select_edition_ota_asset<'a>(assets: &'a [GhAsset], edition: &str) -> Option<&'a GhAsset> {
+    let preferred = format!("caramos-ota-bundle-{}-amd64.tar.gz", edition);
+    assets
+        .iter()
+        .find(|a| a.name == preferred)
+        .or_else(|| {
+            assets
+                .iter()
+                .find(|a| a.name == "caramos-ota-bundle-amd64.tar.gz")
+        })
+        .or_else(|| {
+            assets
+                .iter()
+                .find(|a| a.name.starts_with("caramos-ota-bundle") && a.name.ends_with(".tar.gz"))
+        })
+}
+
+fn should_allow_background_auto_update(
+    battery_pct: Option<u8>,
+    on_ac_power: bool,
+    metered_network: bool,
+    free_root_mib: Option<u64>,
+) -> bool {
+    if metered_network {
+        return false;
+    }
+    if !on_ac_power && battery_pct.is_some_and(|b| b < 50) {
+        return false;
+    }
+    if free_root_mib.is_some_and(|m| m < 2048) {
+        return false;
+    }
+    true
+}
+
+fn read_battery_and_ac_state() -> (Option<u8>, bool) {
+    let Ok(rd) = fs::read_dir("/sys/class/power_supply") else {
+        return (None, true);
+    };
+    let mut cap = None;
+    let mut on_ac = false;
+    let mut saw_battery = false;
+    for entry in rd.flatten() {
+        let p = entry.path();
+        let kind = fs::read_to_string(p.join("type")).unwrap_or_default();
+        match kind.trim() {
+            "Mains" => {
+                if fs::read_to_string(p.join("online"))
+                    .map(|s| s.trim() == "1")
+                    .unwrap_or(false)
+                {
+                    on_ac = true;
+                }
+            }
+            "Battery" => {
+                saw_battery = true;
+                if let Some(c) = fs::read_to_string(p.join("capacity"))
+                    .ok()
+                    .and_then(|s| s.trim().parse::<u8>().ok())
+                {
+                    cap = Some(c);
+                }
+                if fs::read_to_string(p.join("status"))
+                    .map(|s| matches!(s.trim(), "Charging" | "Full"))
+                    .unwrap_or(false)
+                {
+                    on_ac = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    if !saw_battery {
+        on_ac = true;
+    }
+    (cap, on_ac)
+}
+
+fn is_metered_connection() -> bool {
+    Command::new("nmcli")
+        .args(["-t", "-f", "GENERAL.METERED", "device", "show"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .any(|l| l.contains("yes"))
+        })
+        .unwrap_or(false)
+}
+
+fn read_free_root_mib() -> Option<u64> {
+    let out = Command::new("df")
+        .args(["-BM", "--output=avail", "/"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.lines().nth(1)?.trim().trim_end_matches('M');
+    line.parse::<u64>().ok()
+}
+
 /// Trả về `Err(())` khi không kết nối được GitHub, `Ok(None)` khi đã là bản mới nhất.
 fn check_github_release_update(channel: UpdateChannel) -> Result<Option<CaramOsReleaseUpdate>, ()> {
     let current_str = read_caramos_version();
@@ -344,16 +452,13 @@ fn check_github_release_update(channel: UpdateChannel) -> Result<Option<CaramOsR
     let Some((best_ver, rel)) = best else {
         return Ok(None);
     };
-    let ota_bundle = rel
-        .assets
-        .iter()
-        .find(|a| a.name.starts_with("caramos-ota-bundle") && a.name.ends_with(".tar.gz"))
-        .map(|a| ReleaseAssetInfo {
-            name: a.name.clone(),
-            download_url: a.browser_download_url.clone(),
-            size_bytes: a.size,
-            expected_sha256: extract_asset_sha(&agent, &rel.assets, a),
-        });
+    let edition = read_caramos_edition();
+    let ota_bundle = select_edition_ota_asset(&rel.assets, &edition).map(|a| ReleaseAssetInfo {
+        name: a.name.clone(),
+        download_url: a.browser_download_url.clone(),
+        size_bytes: a.size,
+        expected_sha256: extract_asset_sha(&agent, &rel.assets, a),
+    });
 
     Ok(Some(CaramOsReleaseUpdate {
         current_version: current_str,
@@ -473,6 +578,7 @@ const OTA_ALLOWED_PREFIXES: &[&str] = &[
     "usr/share/applications/caramos-",
     "usr/share/cinnamon/applets/caramos-",
     "usr/share/cinnamon/styles.d/",
+    "usr/share/gnome-shell/extensions/caramos-shell@caramos/",
     "usr/share/themes/CaramOS-",
     "usr/share/themes/Cinnamon-Delight",
     "usr/share/glib-2.0/schemas/",
@@ -484,20 +590,31 @@ const OTA_ALLOWED_PREFIXES: &[&str] = &[
     "usr/share/cups/usb/caramos-",
     "usr/lib/udev/rules.d/",
     "usr/lib/systemd/system/caramos-",
+    "usr/lib/systemd/system/grub-common.service.d/caramos-",
     "usr/lib/systemd/user/caramos-",
     "etc/dconf/db/local.d/",
     "etc/fastfetch/",
     "etc/xdg/fastfetch/",
     "etc/xdg/xfce4/",
+    "etc/xdg/caramos-xfce/",
     "etc/xdg/autostart/caramos-",
     "etc/calamares/branding/caramos/",
     "etc/lightdm/",
+    "etc/gdm3/",
+    "etc/environment.d/60-caramos-",
+    "etc/X11/Xsession.d/61caramos-",
+    "etc/ssh/sshd_config.d/60-caramos-",
     "etc/default/grub.d/",
+    "etc/kernel/postinst.d/99-caramos-limine",
+    "etc/kernel/postrm.d/99-caramos-limine",
     "etc/systemd/zram-generator.conf",
     "etc/profile.d/caramos-",
     "boot/grub/themes/caramos/",
+    "boot/limine/",
     "etc/caramos-version",
     "etc/caramos-release",
+    "etc/caramos-edition",
+    "etc/caramos-bootloader",
     "etc/caramos-report-url",
 ];
 
@@ -1107,6 +1224,7 @@ fn exit_from(res: Result<(), CaramDesktopError>) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    apply_gtk_renderer_guard();
     let args: Vec<String> = env::args().collect();
     let rest: Vec<String> = args.iter().skip(2).cloned().collect();
     match args.get(1).map(String::as_str) {
@@ -1118,14 +1236,33 @@ fn main() -> ExitCode {
         }
         Some("--help") | Some("-h") => {
             println!(
-                "caramos-update-center [--check]\n\
+                "caramos-update-center [--check | --auto-check]\n\
                  \n\
-                 Trung tâm cập nhật hệ thống CaramOS (OTA, Debian 13 & Flathub)."
+                 Trung tâm cập nhật hệ thống CaramOS (OTA theo phiên bản, Debian 13 & Flathub)."
             );
             return ExitCode::SUCCESS;
         }
         Some("--check") => {
             if is_live_environment() {
+                return ExitCode::SUCCESS;
+            }
+            let scan = scan_pending_updates();
+            if scan.total() > 0 {
+                notify_updates_available(&scan);
+            }
+            return ExitCode::SUCCESS;
+        }
+        Some("--auto-check") => {
+            if is_live_environment() {
+                return ExitCode::SUCCESS;
+            }
+            let (battery, on_ac) = read_battery_and_ac_state();
+            if !should_allow_background_auto_update(
+                battery,
+                on_ac,
+                is_metered_connection(),
+                read_free_root_mib(),
+            ) {
                 return ExitCode::SUCCESS;
             }
             let scan = scan_pending_updates();
@@ -1836,5 +1973,85 @@ mod tests {
         ));
         assert!(valid_version_string("0.1.1-testing.2"));
         assert!(!valid_version_string("1.0;rm -rf /"));
+    }
+
+    #[test]
+    fn edition_ota_selector_allowlist_and_auto_update_guard_work() {
+        let assets = vec![
+            GhAsset {
+                name: "caramos-ota-bundle-desktop-amd64.tar.gz".to_string(),
+                browser_download_url: "https://example.invalid/desktop.tar.gz".to_string(),
+                size: 100,
+                digest: None,
+            },
+            GhAsset {
+                name: "caramos-ota-bundle-education-amd64.tar.gz".to_string(),
+                browser_download_url: "https://example.invalid/edu.tar.gz".to_string(),
+                size: 90,
+                digest: None,
+            },
+            GhAsset {
+                name: "caramos-ota-bundle-amd64.tar.gz".to_string(),
+                browser_download_url: "https://example.invalid/generic.tar.gz".to_string(),
+                size: 80,
+                digest: None,
+            },
+        ];
+        assert_eq!(
+            select_edition_ota_asset(&assets, "education").map(|a| a.name.as_str()),
+            Some("caramos-ota-bundle-education-amd64.tar.gz")
+        );
+        assert_eq!(
+            select_edition_ota_asset(&assets, "server").map(|a| a.name.as_str()),
+            Some("caramos-ota-bundle-amd64.tar.gz")
+        );
+
+        assert!(validate_ota_entry_path(
+            "usr/share/gnome-shell/extensions/caramos-shell@caramos/extension.js"
+        ));
+        assert!(validate_ota_entry_path(
+            "etc/xdg/caramos-xfce/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml"
+        ));
+        assert!(validate_ota_entry_path(
+            "etc/kernel/postinst.d/99-caramos-limine"
+        ));
+        assert!(validate_ota_entry_path(
+            "etc/environment.d/60-caramos-im.conf"
+        ));
+        assert!(validate_ota_entry_path("etc/X11/Xsession.d/61caramos-xfce"));
+        assert!(validate_ota_entry_path(
+            "etc/ssh/sshd_config.d/60-caramos-server.conf"
+        ));
+
+        assert!(should_allow_background_auto_update(
+            Some(80),
+            false,
+            false,
+            Some(8192)
+        ));
+        assert!(!should_allow_background_auto_update(
+            Some(30),
+            false,
+            false,
+            Some(8192)
+        ));
+        assert!(should_allow_background_auto_update(
+            Some(30),
+            true,
+            false,
+            Some(8192)
+        ));
+        assert!(!should_allow_background_auto_update(
+            Some(95),
+            true,
+            true,
+            Some(8192)
+        ));
+        assert!(!should_allow_background_auto_update(
+            Some(95),
+            true,
+            false,
+            Some(1024)
+        ));
     }
 }

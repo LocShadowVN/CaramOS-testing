@@ -1,0 +1,36 @@
+/* CaramOS GNOME Wayland — Thanh tác vụ 3 cụm đảo nổi bo tròn (Dash-to-Panel + CaramOS Shell) */
+#panel.dashtopanelMainPanel,
+#panel.caramos-island-shell {
+  background-color: transparent;
+  box-shadow: none;
+  border: none;
+}
+
+#panel.dashtopanelMainPanel .show-apps,
+#panel.dashtopanelMainPanel #dashtopanelScrollview,
+#panel.dashtopanelMainPanel #panelRight {
+  background-color: rgba(24, 28, 34, 0.84);
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  margin: 4px 6px;
+  padding: 0 6px;
+}
+
+#panel.dashtopanelMainPanel .show-apps {
+  padding: 0 4px;
+}
+
+#panel.dashtopanelMainPanel .panel-button {
+  border-radius: 999px;
+  margin: 2px 1px;
+}
+
+#panel.dashtopanelMainPanel .panel-button:hover,
+#panel.dashtopanelMainPanel .panel-button:active,
+#panel.dashtopanelMainPanel .panel-button:checked {
+  background-color: rgba(246, 166, 35, 0.22);
+}
+
+.caramos-help-icon {
+  icon-size: 16px;
+}

@@ -1,0 +1,11 @@
+# CaramOS Education (XFCE): nạp cấu hình mặc định 3 đảo nổi + phím Super mở Whisker Menu (xcape)
+case ":${XDG_CONFIG_DIRS:-/etc/xdg}:" in
+    *:/etc/xdg/caramos-xfce:*) ;;
+    *) XDG_CONFIG_DIRS="/etc/xdg/caramos-xfce:${XDG_CONFIG_DIRS:-/etc/xdg}" ;;
+esac
+export XDG_CONFIG_DIRS
+
+if [ -x /usr/bin/xcape ] && [ -n "${DISPLAY:-}" ]; then
+    pkill -u "$(id -u)" -x xcape 2>/dev/null || true
+    /usr/bin/xcape -e 'Super_L=Alt_L|F1' &
+fi

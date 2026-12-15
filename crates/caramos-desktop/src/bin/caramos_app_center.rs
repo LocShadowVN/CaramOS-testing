@@ -16,12 +16,12 @@
 //! mở tài liệu văn phòng (`--open-document`), liên kết sâu `caramos-app://install/...` và thanh cài đặt cố định.
 
 use caramos_desktop::{
-    build_caramos_logo_image, detect_installed_catalog_ids, download_direct_deb_to_tmp,
-    download_github_deb_to_tmp, fetch_flathub_app_meta, find_catalog_app_by_flathub_id,
-    format_size_mb, install_caramos_css, install_flatpak_app, install_github_appimage,
-    invoke_self_pkexec, invoke_self_pkexec_batch, is_flatpak_installed, is_live_environment,
-    launch_caramos_help_bug, matches_vietnamese_query, open_external_url, parse_install_link,
-    remove_flatpak_app, remove_github_appimage, run_privileged_apt_batch,
+    apply_gtk_renderer_guard, build_caramos_logo_image, detect_installed_catalog_ids,
+    download_direct_deb_to_tmp, download_github_deb_to_tmp, fetch_flathub_app_meta,
+    find_catalog_app_by_flathub_id, format_size_mb, install_caramos_css, install_flatpak_app,
+    install_github_appimage, invoke_self_pkexec, invoke_self_pkexec_batch, is_flatpak_installed,
+    is_live_environment, launch_caramos_help_bug, matches_vietnamese_query, open_external_url,
+    parse_install_link, remove_flatpak_app, remove_github_appimage, run_privileged_apt_batch,
     run_privileged_apt_install, run_privileged_apt_remove, split_batch_args, AppCategory, AppEntry,
     CaramDesktopError, FlathubAppMeta, InstallSource, StepSelectionMode, CARAMOS_APP_CATALOG,
     CARAMOS_LINK_PREFIX, VNLF_APPS_URL,
@@ -296,6 +296,7 @@ fn try_open_documents_or_prompt(raw_args: &[String]) -> Option<PendingDocPrompt>
 }
 
 fn main() -> ExitCode {
+    apply_gtk_renderer_guard();
     let args: Vec<String> = env::args().collect();
 
     if args.get(1).map(String::as_str) == Some("--pkexec-install") {
@@ -1812,6 +1813,10 @@ fn execute_batch_install(entries: Vec<&'static AppEntry>, tx: async_channel::Sen
             }
             InstallSource::GithubAppImage { .. } => appimage_entries.push(entry),
             InstallSource::Flatpak { .. } => flatpak_entries.push(entry),
+            InstallSource::ExternalWebsite { url } => {
+                let _ = Command::new("xdg-open").arg(url).spawn();
+                succeeded.push(entry.name.to_string());
+            }
         }
     }
 
@@ -2028,7 +2033,9 @@ fn show_confirm_uninstall_dialog(
                     log_line: format!("Gỡ ứng dụng {}", entry.id),
                 });
                 let result = match entry.source {
-                    InstallSource::Preinstalled { .. } => Ok(()),
+                    InstallSource::Preinstalled { .. } | InstallSource::ExternalWebsite { .. } => {
+                        Ok(())
+                    }
                     InstallSource::Flatpak { app_id } => remove_flatpak_app(app_id),
                     InstallSource::Apt { packages, .. } => {
                         let pkgs: Vec<String> = packages.iter().map(|s| (*s).to_string()).collect();

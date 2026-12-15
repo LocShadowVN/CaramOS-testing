@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Chế độ Tiếng Anh (SGK Tin học)
+Name[en]=Switch UI to Informatics Textbook English
+Comment=Đổi giao diện sang tiếng Anh khớp SGK Tin học, vẫn giữ gõ tiếng Việt Lotus
+Exec=/usr/local/bin/caramos-ui education-lang --mode en
+Icon=preferences-desktop-locale
+Terminal=false
+Categories=Settings;Education;

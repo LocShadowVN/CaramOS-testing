@@ -14,12 +14,12 @@
 //! (thẻ tổng quan, lưới 2 cột 6 nhóm phần cứng chính, máy in Canon CAPT / vân tay, thanh dưới cố định).
 
 use caramos_desktop::{
-    build_caramos_logo_image, install_caramos_css, invoke_self_pkexec, is_live_environment,
-    launch_caramos_help_bug, load_saved_fingerprint, read_caramos_version, redact_sensitive_log,
-    register_connected_canon_capt_v271_queues, run_full_hardware_scan, run_privileged_apt_install,
-    run_privileged_install_canon_capt_v271, save_fingerprint, user_xdg_desktop_dir,
-    CanonCaptAction, CaramDesktopError, DriverScanReport, DriverStatus, HardwareCategory,
-    HardwareFinding,
+    apply_gtk_renderer_guard, build_caramos_logo_image, install_caramos_css, invoke_self_pkexec,
+    is_live_environment, launch_caramos_help_bug, load_saved_fingerprint, read_caramos_version,
+    redact_sensitive_log, register_connected_canon_capt_v271_queues, run_full_hardware_scan,
+    run_privileged_apt_install, run_privileged_install_canon_capt_v271, save_fingerprint,
+    user_xdg_desktop_dir, CanonCaptAction, CaramDesktopError, DriverScanReport, DriverStatus,
+    HardwareCategory, HardwareFinding,
 };
 use gtk4::{gio, glib};
 use libadwaita as adw;
@@ -107,6 +107,7 @@ fn consume_first_boot_driver_scan() -> bool {
 }
 
 fn main() -> ExitCode {
+    apply_gtk_renderer_guard();
     let args: Vec<String> = env::args().collect();
     match args.get(1).map(String::as_str) {
         Some("--pkexec-install") => {

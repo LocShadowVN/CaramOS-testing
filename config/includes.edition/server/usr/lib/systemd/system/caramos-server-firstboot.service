@@ -1,0 +1,23 @@
+[Unit]
+Description=CaramOS Server First-Boot Firewall & Services Setup (UFW 22/9090, SSH, Cockpit, fail2ban)
+ConditionKernelCommandLine=!boot=live
+ConditionPathExists=!/var/lib/caramos-server-firstboot.done
+After=network-online.target local-fs.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -eu -c '\
+    if command -v ufw >/dev/null 2>&1; then \
+        ufw --force default deny incoming; \
+        ufw --force default allow outgoing; \
+        ufw allow 22/tcp comment "OpenSSH"; \
+        ufw allow 9090/tcp comment "Cockpit Web UI"; \
+        ufw --force enable; \
+    fi; \
+    systemctl enable --now ssh.service fail2ban.service cockpit.socket 2>/dev/null || true; \
+    touch /var/lib/caramos-server-firstboot.done'
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -289,6 +289,11 @@ fn sync_xdg_office_templates(home: &Path) {
 }
 
 pub fn run_apply_theme(force: bool) -> Result<(), CaramUiError> {
+    let de = control::detect_desktop_env();
+    if de == control::DesktopEnv::Headless {
+        return Ok(());
+    }
+
     let home = env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/tmp"));
@@ -307,10 +312,8 @@ pub fn run_apply_theme(force: bool) -> Result<(), CaramUiError> {
     let themes_dir = Path::new("/usr/share/themes");
     let icons_dir = Path::new("/usr/share/icons");
 
-    let shell_theme = pick_first_existing(themes_dir, &["Cinnamon-Delight", "Arc"], "cinnamon")
-        .unwrap_or_else(|| "Cinnamon-Delight".to_string());
     let gtk_theme = pick_first_existing(themes_dir, &["Cinnamon-Delight", "Arc"], "gtk-3.0")
-        .unwrap_or_else(|| "Arc".to_string());
+        .unwrap_or_else(|| "Adwaita".to_string());
     let icon_theme = pick_first_existing(
         icons_dir,
         &["Tela-circle-light", "Tela-circle", "Papirus"],
@@ -330,47 +333,88 @@ pub fn run_apply_theme(force: bool) -> Result<(), CaramUiError> {
         ("Noto Sans 10", "Noto Sans Semi-Bold 10")
     };
 
-    gsettings_set("org.cinnamon.theme", "name", &shell_theme);
-    gsettings_set("org.cinnamon.desktop.interface", "gtk-theme", &gtk_theme);
-    gsettings_set("org.cinnamon.desktop.interface", "icon-theme", &icon_theme);
-    gsettings_set(
-        "org.cinnamon.desktop.interface",
-        "cursor-theme",
-        &cursor_theme,
-    );
-    gsettings_set("org.cinnamon.desktop.interface", "font-name", ui_font);
-    gsettings_set("org.cinnamon.desktop.wm.preferences", "theme", &gtk_theme);
-    gsettings_set(
-        "org.cinnamon.desktop.wm.preferences",
-        "titlebar-font",
-        title_font,
-    );
-    gsettings_set(
-        "org.cinnamon.desktop.wm.preferences",
-        "button-layout",
-        ":minimize,maximize,close",
-    );
-    gsettings_set("org.gnome.desktop.interface", "gtk-theme", &gtk_theme);
-    gsettings_set("org.gnome.desktop.interface", "icon-theme", &icon_theme);
-    gsettings_set("org.gnome.desktop.interface", "cursor-theme", &cursor_theme);
-    gsettings_set("org.gnome.desktop.interface", "font-name", ui_font);
-    gsettings_set("org.gnome.desktop.wm.preferences", "theme", &gtk_theme);
-
-    gsettings_set("org.nemo.desktop", "computer-icon-visible", "false");
-    gsettings_set("org.nemo.desktop", "home-icon-visible", "false");
-    gsettings_set("org.nemo.desktop", "trash-icon-visible", "false");
-    gsettings_set("org.nemo.desktop", "network-icon-visible", "false");
-    gsettings_set("org.nemo.desktop", "volumes-visible", "true");
-    gsettings_set("org.nemo.window-state", "side-pane-view", "tree");
-    gsettings_set("org.nemo.preferences", "show-image-thumbnails", "always");
+    match de {
+        control::DesktopEnv::Gnome => {
+            gsettings_set("org.gnome.desktop.interface", "icon-theme", &icon_theme);
+            gsettings_set("org.gnome.desktop.interface", "cursor-theme", &cursor_theme);
+            gsettings_set("org.gnome.desktop.interface", "font-name", ui_font);
+            gsettings_set("org.gnome.desktop.interface", "document-font-name", ui_font);
+            gsettings_set(
+                "org.gnome.desktop.wm.preferences",
+                "titlebar-font",
+                title_font,
+            );
+            gsettings_set(
+                "org.gnome.desktop.wm.preferences",
+                "button-layout",
+                ":minimize,maximize,close",
+            );
+        }
+        control::DesktopEnv::Xfce => {
+            control::xfconf_set("xsettings", "/Net/ThemeName", "string", &gtk_theme);
+            control::xfconf_set("xsettings", "/Net/IconThemeName", "string", &icon_theme);
+            control::xfconf_set("xsettings", "/Gtk/FontName", "string", ui_font);
+            control::xfconf_set("xsettings", "/Gtk/CursorThemeName", "string", &cursor_theme);
+            control::xfconf_set("xfwm4", "/general/theme", "string", &gtk_theme);
+            control::xfconf_set("xfwm4", "/general/title_font", "string", title_font);
+            gsettings_set("org.gnome.desktop.interface", "gtk-theme", &gtk_theme);
+            gsettings_set("org.gnome.desktop.interface", "icon-theme", &icon_theme);
+            gsettings_set("org.gnome.desktop.interface", "cursor-theme", &cursor_theme);
+            gsettings_set("org.gnome.desktop.interface", "font-name", ui_font);
+            gsettings_set("org.nemo.desktop", "computer-icon-visible", "false");
+            gsettings_set("org.nemo.desktop", "home-icon-visible", "false");
+            gsettings_set("org.nemo.desktop", "trash-icon-visible", "false");
+            gsettings_set("org.nemo.desktop", "network-icon-visible", "false");
+            gsettings_set("org.nemo.desktop", "volumes-visible", "true");
+            gsettings_set("org.nemo.window-state", "side-pane-view", "tree");
+            gsettings_set("org.nemo.preferences", "show-image-thumbnails", "always");
+        }
+        control::DesktopEnv::Cinnamon => {
+            let shell_theme =
+                pick_first_existing(themes_dir, &["Cinnamon-Delight", "Arc"], "cinnamon")
+                    .unwrap_or_else(|| "Cinnamon-Delight".to_string());
+            gsettings_set("org.cinnamon.theme", "name", &shell_theme);
+            gsettings_set("org.cinnamon.desktop.interface", "gtk-theme", &gtk_theme);
+            gsettings_set("org.cinnamon.desktop.interface", "icon-theme", &icon_theme);
+            gsettings_set(
+                "org.cinnamon.desktop.interface",
+                "cursor-theme",
+                &cursor_theme,
+            );
+            gsettings_set("org.cinnamon.desktop.interface", "font-name", ui_font);
+            gsettings_set("org.cinnamon.desktop.wm.preferences", "theme", &gtk_theme);
+            gsettings_set(
+                "org.cinnamon.desktop.wm.preferences",
+                "titlebar-font",
+                title_font,
+            );
+            gsettings_set(
+                "org.cinnamon.desktop.wm.preferences",
+                "button-layout",
+                ":minimize,maximize,close",
+            );
+            gsettings_set("org.gnome.desktop.interface", "gtk-theme", &gtk_theme);
+            gsettings_set("org.gnome.desktop.interface", "icon-theme", &icon_theme);
+            gsettings_set("org.gnome.desktop.interface", "cursor-theme", &cursor_theme);
+            gsettings_set("org.gnome.desktop.interface", "font-name", ui_font);
+            gsettings_set("org.gnome.desktop.wm.preferences", "theme", &gtk_theme);
+        }
+        control::DesktopEnv::Headless => return Ok(()),
+    }
 
     let light_wp = control::find_themed_wallpaper(false);
     let dark_wp = control::find_themed_wallpaper(true);
     if let Some(ref uri) = light_wp {
-        gsettings_set("org.cinnamon.desktop.background", "picture-uri", uri);
-        gsettings_set("org.cinnamon.desktop.background", "picture-options", "zoom");
+        if de == control::DesktopEnv::Cinnamon {
+            gsettings_set("org.cinnamon.desktop.background", "picture-uri", uri);
+            gsettings_set("org.cinnamon.desktop.background", "picture-options", "zoom");
+        }
         gsettings_set("org.gnome.desktop.background", "picture-uri", uri);
         gsettings_set("org.gnome.desktop.background", "picture-options", "zoom");
+        if de == control::DesktopEnv::Xfce {
+            let local = uri.strip_prefix("file://").unwrap_or(uri);
+            crate::system_guards::apply_xfce_wallpaper_all_monitors(Path::new(local));
+        }
     }
     if let Some(ref dark_uri) = dark_wp.or(light_wp) {
         gsettings_set("org.gnome.desktop.background", "picture-uri-dark", dark_uri);

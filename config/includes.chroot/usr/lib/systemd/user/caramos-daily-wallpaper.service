@@ -1,0 +1,7 @@
+[Unit]
+Description=CaramOS Daily Vietnam Wallpaper (Việt Nam mỗi ngày)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/caramos-ui daily-wallpaper

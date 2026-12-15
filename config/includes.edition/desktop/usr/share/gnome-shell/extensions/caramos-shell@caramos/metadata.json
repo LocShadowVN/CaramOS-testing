@@ -1,0 +1,8 @@
+{
+  "uuid": "caramos-shell@caramos",
+  "name": "CaramOS Shell",
+  "description": "Thanh tác vụ 3 cụm đảo nổi, nút Góp ý & Hỗ trợ (?) và Thiết lập nhanh CaramOS trên GNOME Wayland.",
+  "shell-version": ["46", "47", "48", "49"],
+  "version": 1,
+  "url": "https://github.com/LocShadowVN/CaramOS-testing"
+}

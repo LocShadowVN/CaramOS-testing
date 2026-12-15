@@ -1,0 +1,11 @@
+[Unit]
+Description=Check every 30s whether CaramOS reached a healthy desktop/server session
+ConditionKernelCommandLine=!boot=live
+
+[Timer]
+OnBootSec=45s
+OnUnitActiveSec=30s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

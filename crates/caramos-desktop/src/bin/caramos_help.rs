@@ -19,9 +19,10 @@
 //!   `--refresh`, `--requests`, `--type os|driver|bug|feedback`) và `caramos-control-center@caramos` (`--accent-picker`).
 
 use caramos_desktop::{
-    build_caramos_logo_image, caramos_report_portal_url, detect_kernel_release,
-    detect_virtual_machine, install_caramos_css, is_live_environment, open_external_url,
-    read_caramos_version, redact_sensitive_log, run_full_hardware_scan,
+    apply_gtk_renderer_guard, build_caramos_logo_image, caramos_report_portal_url,
+    detect_kernel_release, detect_virtual_machine, install_caramos_css, is_live_environment,
+    open_external_url, read_caramos_edition, read_caramos_version, redact_sensitive_log,
+    run_full_hardware_scan,
 };
 use gtk4::{gdk, gio, glib};
 use libadwaita as adw;
@@ -1128,14 +1129,27 @@ fn build_guide_window(app: &adw::Application) {
     hero1.append(&big_logo);
     let hero1_txt = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
     hero1_txt.set_hexpand(true);
+    let edition = read_caramos_edition();
+    let (edition_subtitle, edition_highlights) = if edition == "education" {
+        (
+            "Phiên bản CaramOS Education (XFCE 3 đảo nổi siêu nhẹ) trên nền Debian 13 (Trixie), tối ưu cho phòng máy trường học, máy RAM 2 GB và bộ công cụ hệ thống thuần Rust.",
+            "• Thanh tác vụ 3 đảo nổi (XFCE): Trái là Menu ứng dụng, Giữa là ứng dụng ghim/đang mở, Phải là Đồng hồ, Bộ gõ Tiếng Việt, Control Center và nút Hỗ trợ (?).\n\
+             • Sẵn bộ mẫu tài liệu Word / Excel / PowerPoint khi nhấn chuột phải vào màn hình nền hoặc trình quản lý tệp Nemo → Tạo tài liệu mới, cùng công cụ Khôi phục giao diện & Veyon.\n\
+             • Terminal mặc định dùng Ghostty (tự chuyển sang xfce4-terminal mượt mà trên CPU/iGPU đời cũ), tự bảo vệ mật khẩu sudo khỏi bộ gõ Telex.",
+        )
+    } else {
+        (
+            "Hệ điều hành Linux thân thiện cho người Việt trên nền Debian 13 (Trixie) ổn định, giao diện GNOME Wayland 3 đảo nổi hiện đại và bộ công cụ hệ thống viết thuần Rust nhẹ mượt.",
+            "• Thanh tác vụ 3 đảo nổi (GNOME Wayland): Trái là Menu ứng dụng, Giữa là ứng dụng ghim/đang mở, Phải là Đồng hồ, Bộ gõ Tiếng Việt, nút Hỗ trợ (?) và Khay hệ thống.\n\
+             • Sẵn bộ mẫu tài liệu Word / Excel / PowerPoint khi nhấn chuột phải vào trình quản lý tệp → Tạo tài liệu mới, cùng hình nền Việt Nam mỗi ngày.\n\
+             • Terminal mặc định dùng Ghostty (tự chuyển sang GNOME Console mượt mà trên CPU/iGPU đời cũ), tự bảo vệ mật khẩu sudo khỏi bộ gõ Telex.",
+        )
+    };
     hero1_txt.append(&text_label(
         &format!("Chào mừng bạn đến với CaramOS {}", ver),
         &["hero-title"],
     ));
-    hero1_txt.append(&text_label(
-        "Hệ điều hành Linux thân thiện cho người Việt trên nền Debian 13 (Trixie) ổn định, giao diện Cinnamon 3 đảo nổi hiện đại và bộ công cụ hệ thống viết thuần Rust nhẹ mượt.",
-        &["dim-label", "secondary"],
-    ));
+    hero1_txt.append(&text_label(edition_subtitle, &["dim-label", "secondary"]));
     hero1.append(&hero1_txt);
     p1.append(&hero1);
 
@@ -1151,9 +1165,9 @@ fn build_guide_window(app: &adw::Application) {
     ));
     let theme_btns = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
     theme_btns.set_homogeneous(true);
-    let light_btn = gtk4::Button::with_label("Giao diện Sáng (Giấy kem)");
+    let light_btn = gtk4::Button::with_label("Giao diện Sáng");
     light_btn.add_css_class("pill-outline");
-    let dark_btn = gtk4::Button::with_label("Giao diện Tối (Đêm chàm)");
+    let dark_btn = gtk4::Button::with_label("Giao diện Tối");
     dark_btn.add_css_class("pill-outline");
     {
         let toast_l = toast_overlay.clone();
@@ -1180,12 +1194,7 @@ fn build_guide_window(app: &adw::Application) {
         "Sẵn sàng dùng ngay sau khi cài",
         &["card-title"],
     ));
-    highlights.append(&text_label(
-        "• Thanh tác vụ 3 đảo nổi: Trái là Menu ứng dụng, Giữa là ứng dụng ghim/đang mở, Phải là Đồng hồ, Bộ gõ Tiếng Việt, Control Center và nút Hỗ trợ (?).\n\
-         • Sẵn bộ mẫu tài liệu Word / Excel / PowerPoint khi nhấn chuột phải vào màn hình nền hoặc trình quản lý tệp Nemo → Tạo tài liệu mới.\n\
-         • Terminal mặc định dùng Ghostty (tự chuyển sang xfce4-terminal mượt mà trên CPU/iGPU đời cũ), tự bảo vệ mật khẩu sudo khỏi bộ gõ Telex.",
-        &["secondary"],
-    ));
+    highlights.append(&text_label(edition_highlights, &["secondary"]));
     p1.append(&highlights);
     stack.add_named(&wrap_page(&p1), Some("step1"));
 
@@ -2068,6 +2077,7 @@ fn build_help_window(app: &adw::Application, opts: CliOptions) {
 }
 
 fn main() -> ExitCode {
+    apply_gtk_renderer_guard();
     let args: Vec<String> = env::args().collect();
     if matches!(args.get(1).map(String::as_str), Some("--help") | Some("-h")) {
         println!(

@@ -1,0 +1,31 @@
+# ==============================================================================
+# CaramOS Server — Headless Debian 13 (Trixie), 0 gói GUI, OpenSSH + Cockpit :9090
+# ==============================================================================
+
+# --- Kết nối từ xa, Tường lửa & Quản trị Web Cockpit ---
+openssh-server
+ufw
+fail2ban
+cockpit
+cockpit-storaged
+cockpit-networkmanager
+systemd-resolved
+unattended-upgrades
+apt-listchanges
+
+# --- Lưu trữ, Mạng & Công cụ quản trị hệ thống CLI ---
+gdisk
+lvm2
+mdadm
+tmux
+htop
+btop
+jq
+vim-tiny
+ncdu
+lsof
+strace
+tcpdump
+dnsutils
+net-tools
+cron

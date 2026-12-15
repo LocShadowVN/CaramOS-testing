@@ -1,4 +1,4 @@
-name: CaramOS Rust CI, ISO & Two-Channel Release (Testing / Stable)
+name: CaramOS Rust CI, Multi-Edition ISO & Release (Desktop / Education / Server)
 
 on:
   push:
@@ -9,10 +9,18 @@ on:
   workflow_dispatch:
     inputs:
       build_iso:
-        description: "Dựng ảnh ISO Debian 13 + gói OTA bundle và tải lên Artifact"
+        description: "Dựng đủ 3 ảnh ISO Debian 13 (Desktop, Education, Server) + OTA bundle"
         required: false
         default: true
         type: boolean
+      bootloader:
+        description: "Bootloader cho ảnh ISO (grub mặc định hỗ trợ Secure Boot; limine thử nghiệm)"
+        required: false
+        default: "grub"
+        type: choice
+        options:
+          - grub
+          - limine
       commit_legacy_cleanup:
         description: "Tự động git rm các file di sản Mint/Ubiquity/Python còn sót và commit"
         required: false
@@ -25,7 +33,7 @@ env:
 
 jobs:
   verify-rust-workspace:
-    name: Auto-Format, Clippy, Test, Guard & Dry-Run
+    name: Auto-Format, Clippy, Test, Guard & 3-Edition Dry-Run
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -81,7 +89,7 @@ jobs:
           restore-keys: |
             trixie-rust-
 
-      - name: Build, Clippy, Test & Dry-Run Inside Genuine Debian 13 (debian:trixie) Container
+      - name: Build, Clippy, Test & 3-Edition Dry-Run Inside Debian 13 Container
         run: |
           set -euo pipefail
           mkdir -p .ci-cargo target-trixie dist/trixie dist/host
@@ -107,7 +115,7 @@ jobs:
               cargo test --workspace --verbose
               cargo build --workspace --release
 
-              for bin in caramos-ctl caramos-ui caramos-app-center caramos-driver-check caramos-update-center caramos-help; do
+              for bin in caramos-ctl caramos-ui caramos-server-install caramos-app-center caramos-driver-check caramos-update-center caramos-help; do
                 cp "/work/target-trixie/release/${bin}" "/work/dist/trixie/${bin}"
                 strip "/work/dist/trixie/${bin}"
                 "/work/dist/trixie/${bin}" --help >/dev/null
@@ -119,40 +127,45 @@ jobs:
               done
 
               CC_x86_64_unknown_linux_musl=musl-gcc cargo build --release -p caramos-ctl -p caramos-ui --target x86_64-unknown-linux-musl
-              cp /work/target-trixie/x86_64-unknown-linux-musl/release/caramos-ctl /work/dist/host/caramos-ctl
-              cp /work/target-trixie/x86_64-unknown-linux-musl/release/caramos-ui /work/dist/host/caramos-ui
-              strip /work/dist/host/caramos-ctl /work/dist/host/caramos-ui
-              /work/dist/host/caramos-ctl --help >/dev/null
-              /work/dist/host/caramos-ui --help >/dev/null
+              for hbin in caramos-ctl caramos-ui caramos-server-install; do
+                cp "/work/target-trixie/x86_64-unknown-linux-musl/release/${hbin}" "/work/dist/host/${hbin}"
+                strip "/work/dist/host/${hbin}"
+                "/work/dist/host/${hbin}" --help >/dev/null
+              done
 
-              mkdir -p /tmp/caramos-ci-branding /tmp/caramos-ci-work
+              mkdir -p /tmp/caramos-ci-branding
               /work/dist/trixie/caramos-ui branding \
                 --output-root /tmp/caramos-ci-branding \
                 --wallpaper-dir config/includes.chroot/usr/share/backgrounds \
-                --assets-dir assets --version-str "0.1.0-ci" --width 1280 --height 720
-              test -f /tmp/caramos-ci-branding/usr/share/backgrounds/caramos/sage-mist.png
-              test -f /tmp/caramos-ci-branding/usr/share/backgrounds/caramos/indigo-night.png
-              test -f /tmp/caramos-ci-branding/boot/grub/themes/caramos/splash.png
+                --assets-dir assets --version-str "0.1.0-rc.2" --width 1280 --height 720
+              test -f /tmp/caramos-ci-branding/boot/grub/themes/caramos/background.png
+              test -f /tmp/caramos-ci-branding/boot/grub/themes/caramos/select_c.png
+              test -f /tmp/caramos-ci-branding/boot/limine/background.png
               test -f /tmp/caramos-ci-branding/etc/calamares/branding/caramos/show.qml
-              test -f /tmp/caramos-ci-branding/usr/share/cinnamon/applets/caramos-control-center@caramos/applet.js
-              test -f /tmp/caramos-ci-branding/usr/share/cinnamon/applets/caramos-help@caramos/applet.js
-              printf "placeholder" > /tmp/caramos-ci-work/dummy-capt_0.1_amd64.deb
+
+              for ed in desktop education server; do
+                WORK="/tmp/caramos-ci-${ed}"
+                mkdir -p "${WORK}"
+                /work/dist/trixie/caramos-ctl build \
+                  --edition "${ed}" --bootloader grub \
+                  --arch amd64 --version-str "0.1.0-rc.2" \
+                  --work-dir "${WORK}" \
+                  --includes-dir config/includes.chroot \
+                  --extra-overlay /tmp/caramos-ci-branding \
+                  --stage-bin /work/dist/trixie/caramos-ctl \
+                  --stage-bin /work/dist/trixie/caramos-ui \
+                  --dry-run
+                test "$(tr -d "\n" < "${WORK}/rootfs/etc/caramos-edition")" = "${ed}"
+              done
+
               /work/dist/trixie/caramos-ctl build \
-                --arch amd64 --version-str "0.1.0-ci" \
-                --work-dir /tmp/caramos-ci-work \
+                --edition desktop --bootloader limine \
+                --arch amd64 --version-str "0.1.0-rc.2" \
+                --work-dir /tmp/caramos-ci-limine \
                 --includes-dir config/includes.chroot \
                 --extra-overlay /tmp/caramos-ci-branding \
-                --extra-deb /tmp/caramos-ci-work/dummy-capt_0.1_amd64.deb \
-                --stage-bin /work/dist/trixie/caramos-ctl \
-                --stage-bin /work/dist/trixie/caramos-ui \
-                --stage-bin /work/dist/trixie/caramos-app-center \
-                --stage-bin /work/dist/trixie/caramos-driver-check \
-                --stage-bin /work/dist/trixie/caramos-update-center \
-                --stage-bin /work/dist/trixie/caramos-help \
-                --packages-file config/packages.txt \
-                --output-iso /tmp/caramos-ci-work/CaramOS-0.1.0-ci-debian-trixie-amd64.iso \
                 --dry-run
-              test -f /tmp/caramos-ci-work/rootfs/var/cache/caramos-debs/dummy-capt_0.1_amd64.deb
+              test -f /tmp/caramos-ci-limine/iso/boot/limine/limine.conf
             '
           sudo chown -R "$(id -u):$(id -g)" dist .ci-cargo target-trixie
 
@@ -164,7 +177,7 @@ jobs:
           retention-days: 1
 
   build-debian-iso:
-    name: Build Debian 13 ISO + OTA Bundle & Publish Release (Testing/Stable)
+    name: Build Debian 13 ISO (${{ matrix.edition }})
     needs: verify-rust-workspace
     if: >
       startsWith(github.ref, 'refs/tags/v') ||
@@ -172,8 +185,10 @@ jobs:
       (github.event_name == 'push' && github.ref == 'refs/heads/main' && !startsWith(github.event.head_commit.message, 'style: auto-format'))
     runs-on: ubuntu-latest
     timeout-minutes: 90
-    permissions:
-      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        edition: [desktop, education, server]
     steps:
       - name: Free Runner Disk Space (~25 GB for mmdebstrap + squashfs)
         run: |
@@ -208,15 +223,26 @@ jobs:
           gpg --batch --yes --dearmor -o /tmp/debian-trixie-keyring.gpg /tmp/debian-trixie-keys.asc
           chmod 644 /tmp/debian-trixie-keyring.gpg
 
-      - name: Build Open-Source Canon LBP2900/3000 CAPT Driver (.deb) Inside Debian 13 Container
+      - name: Prepare Experimental Limine Bootloader Binaries
+        if: inputs.bootloader == 'limine'
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/limine
+          git clone --branch=v8.x-binary --depth=1 https://github.com/limine-bootloader/limine.git /tmp/limine
+          make -C /tmp/limine
+
+      - name: Build Open-Source Canon LBP2900/3000 CAPT Driver (.deb)
+        if: matrix.edition != 'server'
         run: |
           set -euo pipefail
           make -C packages/printer-driver-captdriver deb BUILD_IMAGE=debian:trixie
           ls -lh packages/printer-driver-captdriver/build/*.deb
 
-      - name: Resolve Version & Channel, Stage Branding & Package OTA Bundle
+      - name: Resolve Version & Channel, Stage Branding & Package Edition OTA Bundle
         run: |
           set -euo pipefail
+          EDITION="${{ matrix.edition }}"
+          BOOTLOADER="${{ inputs.bootloader || 'grub' }}"
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             VER="${GITHUB_REF_NAME#v}"
             if [[ "${VER}" == *-* ]]; then
@@ -227,13 +253,15 @@ jobs:
               IS_PRE="false"
             fi
           else
-            VER="0.1.0-testing.0"
+            VER="0.1.0-rc.2"
             CHANNEL="testing"
             IS_PRE="true"
           fi
           echo "CARAMOS_VERSION=${VER}" >> "$GITHUB_ENV"
           echo "CARAMOS_CHANNEL=${CHANNEL}" >> "$GITHUB_ENV"
           echo "CARAMOS_IS_PRERELEASE=${IS_PRE}" >> "$GITHUB_ENV"
+          echo "CARAMOS_EDITION=${EDITION}" >> "$GITHUB_ENV"
+          echo "CARAMOS_BOOTLOADER=${BOOTLOADER}" >> "$GITHUB_ENV"
 
           mkdir -p work/branding work/iso-out work/ota-stage/usr/local/bin
           ./dist/host/caramos-ui branding \
@@ -242,27 +270,45 @@ jobs:
             --assets-dir assets --version-str "${VER}" --width 1920 --height 1080
           mkdir -p work/branding/etc
           echo "${VER}" > work/branding/etc/caramos-version
+          echo "${EDITION}" > work/branding/etc/caramos-edition
 
-          # Đóng gói OTA bundle kèm toàn bộ binary Rust chuẩn Debian 13, hình nền 2K, applet, giao diện & cấu hình
-          cp -a work/branding/. work/ota-stage/
+          if [ "${EDITION}" != "server" ]; then
+            cp -a work/branding/. work/ota-stage/
+            rm -rf work/ota-stage/usr/share/cinnamon
+            if [ "${EDITION}" = "desktop" ]; then
+              rm -rf work/ota-stage/etc/lightdm
+            fi
+            cp dist/trixie/caramos-ctl dist/trixie/caramos-ui \
+               dist/trixie/caramos-app-center dist/trixie/caramos-driver-check \
+               dist/trixie/caramos-update-center dist/trixie/caramos-help \
+               work/ota-stage/usr/local/bin/
+            printf '#!/bin/sh\nexec /usr/local/bin/caramos-ui launch-terminal "$@"\n' > work/ota-stage/usr/local/bin/caramos-terminal
+          else
+            mkdir -p work/ota-stage/etc work/ota-stage/boot
+            echo "${VER}" > work/ota-stage/etc/caramos-version
+            echo "${EDITION}" > work/ota-stage/etc/caramos-edition
+            if [ -d work/branding/boot/grub/themes/caramos ]; then
+              mkdir -p work/ota-stage/boot/grub/themes
+              cp -a work/branding/boot/grub/themes/caramos work/ota-stage/boot/grub/themes/
+            fi
+            if [ -d work/branding/boot/limine ]; then
+              cp -a work/branding/boot/limine work/ota-stage/boot/
+            fi
+            cp dist/trixie/caramos-ctl dist/trixie/caramos-ui dist/trixie/caramos-server-install \
+               work/ota-stage/usr/local/bin/
+          fi
+
           for sub in \
             usr/share/caramos \
-            usr/share/backgrounds/caramos \
-            usr/share/cinnamon-background-properties \
-            usr/share/gnome-background-properties \
-            usr/share/cinnamon/styles.d \
-            usr/share/themes/Cinnamon-Delight-Dark \
-            usr/share/glib-2.0/schemas \
             usr/share/polkit-1/actions/org.caramos.policy \
-            usr/share/cups/usb \
-            usr/lib/udev/rules.d \
-            usr/lib/systemd/system/caramos-canon-capt-setup.service \
+            usr/lib/systemd/system/caramos-boot-success.service \
+            usr/lib/systemd/system/caramos-boot-success.timer \
+            usr/lib/systemd/system/grub-common.service.d/caramos-boot-success.conf \
             usr/lib/systemd/system/caramos-apt-refresh.service \
-            usr/lib/systemd/system/caramos-lotus-users.service \
-            usr/lib/systemd/user/caramos-driver-check-hotplug.service \
-            etc/profile.d/caramos-terminal-sudo.sh \
-            etc/caramos-report-url \
-            etc/dconf/db/local.d; do
+            etc/default/grub.d/60-caramos.cfg \
+            etc/kernel/postinst.d/99-caramos-limine \
+            etc/kernel/postrm.d/99-caramos-limine \
+            etc/caramos-report-url; do
             if [ -d "config/includes.chroot/${sub}" ]; then
               mkdir -p "work/ota-stage/${sub}"
               cp -rL "config/includes.chroot/${sub}/." "work/ota-stage/${sub}/"
@@ -271,82 +317,137 @@ jobs:
               cp -L "config/includes.chroot/${sub}" "work/ota-stage/${sub}"
             fi
           done
-          cp dist/trixie/caramos-* work/ota-stage/usr/local/bin/
-          printf '#!/bin/sh\nexec /usr/local/bin/caramos-ui launch-terminal "$@"\n' > work/ota-stage/usr/local/bin/caramos-terminal
-          chmod 755 work/ota-stage/usr/local/bin/caramos-*
-          tar --hard-dereference -czf work/iso-out/caramos-ota-bundle-amd64.tar.gz -C work/ota-stage .
-          (cd work/iso-out && sha256sum caramos-ota-bundle-amd64.tar.gz > caramos-ota-bundle-amd64.tar.gz.sha256)
 
-          # Ghi kênh mặc định cho ảnh ISO cài mới (sau khi đóng gói OTA để không ghi đè kênh người dùng đã chọn)
+          if [ "${EDITION}" != "server" ]; then
+            for usub in \
+              usr/lib/systemd/user/caramos-sound-level.service \
+              usr/lib/systemd/user/caramos-daily-wallpaper.service \
+              usr/lib/systemd/user/caramos-daily-wallpaper.timer; do
+              if [ -e "config/includes.chroot/${usub}" ]; then
+                mkdir -p "work/ota-stage/$(dirname "${usub}")"
+                cp -L "config/includes.chroot/${usub}" "work/ota-stage/${usub}"
+              fi
+            done
+          fi
+
+          if [ -d "config/includes.edition/${EDITION}" ]; then
+            cp -rL "config/includes.edition/${EDITION}/." work/ota-stage/
+          fi
+          chmod 755 work/ota-stage/usr/local/bin/caramos-*
+          chmod 755 work/ota-stage/etc/kernel/postinst.d/99-caramos-limine work/ota-stage/etc/kernel/postrm.d/99-caramos-limine 2>/dev/null || true
+
+          OTA_TAR="caramos-ota-bundle-${EDITION}-amd64.tar.gz"
+          tar --hard-dereference -czf "work/iso-out/${OTA_TAR}" -C work/ota-stage .
+          (cd work/iso-out && sha256sum "${OTA_TAR}" > "${OTA_TAR}.sha256")
+          if [ "${EDITION}" = "desktop" ]; then
+            cp "work/iso-out/${OTA_TAR}" "work/iso-out/caramos-ota-bundle-amd64.tar.gz"
+            (cd work/iso-out && sha256sum caramos-ota-bundle-amd64.tar.gz > caramos-ota-bundle-amd64.tar.gz.sha256)
+          fi
+
           echo "${CHANNEL}" > work/branding/etc/caramos-channel
 
-      - name: Build Full Hybrid BIOS+UEFI CaramOS ISO (Debian 13 Trixie)
+      - name: Build Full Hybrid BIOS+UEFI CaramOS ISO (${{ matrix.edition }})
         run: |
           set -euo pipefail
-          ISO_NAME="CaramOS-${CARAMOS_VERSION}-debian-trixie-amd64.iso"
+          EDITION="${CARAMOS_EDITION}"
+          ISO_NAME="CaramOS-${CARAMOS_VERSION}-${EDITION}-debian-trixie-amd64.iso"
           ISO_PATH="work/iso-out/${ISO_NAME}"
-          CAPT_DEB=$(ls packages/printer-driver-captdriver/build/printer-driver-captdriver_*_amd64.deb | head -n 1)
-          EXTRA_FLAGS=(--extra-deb "${CAPT_DEB}")
+          EXTRA_FLAGS=()
+          STAGE_FLAGS=(
+            --stage-bin ./dist/trixie/caramos-ctl
+            --stage-bin ./dist/trixie/caramos-ui
+          )
+          if [ "${EDITION}" = "server" ]; then
+            STAGE_FLAGS+=(--stage-bin ./dist/trixie/caramos-server-install)
+          else
+            CAPT_DEB=$(ls packages/printer-driver-captdriver/build/printer-driver-captdriver_*_amd64.deb | head -n 1)
+            EXTRA_FLAGS+=(--extra-deb "${CAPT_DEB}")
+            STAGE_FLAGS+=(
+              --stage-bin ./dist/trixie/caramos-app-center
+              --stage-bin ./dist/trixie/caramos-driver-check
+              --stage-bin ./dist/trixie/caramos-update-center
+              --stage-bin ./dist/trixie/caramos-help
+            )
+          fi
           if [ "${CARAMOS_CHANNEL}" = "stable" ]; then
             EXTRA_FLAGS+=(--release)
           fi
+          if [ "${CARAMOS_BOOTLOADER}" = "limine" ] && [ -d /tmp/limine ]; then
+            EXTRA_FLAGS+=(--limine-dir /tmp/limine)
+          fi
+
           sudo ./dist/host/caramos-ctl build \
+            --edition "${EDITION}" \
+            --bootloader "${CARAMOS_BOOTLOADER}" \
             --arch amd64 \
             --suite trixie \
             --version-str "${CARAMOS_VERSION}" \
             "${EXTRA_FLAGS[@]}" \
             --keyring /tmp/debian-trixie-keyring.gpg \
-            --work-dir work/build \
+            --work-dir "work/build-${EDITION}" \
             --includes-dir config/includes.chroot \
             --extra-overlay work/branding \
-            --stage-bin ./dist/trixie/caramos-ctl \
-            --stage-bin ./dist/trixie/caramos-ui \
-            --stage-bin ./dist/trixie/caramos-app-center \
-            --stage-bin ./dist/trixie/caramos-driver-check \
-            --stage-bin ./dist/trixie/caramos-update-center \
-            --stage-bin ./dist/trixie/caramos-help \
-            --packages-file config/packages.txt \
+            "${STAGE_FLAGS[@]}" \
             --output-iso "$ISO_PATH"
           sudo chown -R "$(id -u):$(id -g)" work/iso-out
           (cd work/iso-out && sha256sum "${ISO_NAME}" > "${ISO_NAME}.sha256")
           ls -lh work/iso-out
           xorriso -indev "$ISO_PATH" -report_el_torito plain
 
-      - name: Upload ISO & OTA Bundle Artifacts
+      - name: Upload Edition ISO & OTA Bundle
         uses: actions/upload-artifact@v4
         with:
-          name: CaramOS-${{ env.CARAMOS_VERSION }}-debian-trixie-amd64
+          name: caramos-release-${{ matrix.edition }}
           path: work/iso-out/*
           retention-days: 7
 
-      - name: Publish GitHub Release (Testing = Pre-release, Stable = Latest)
-        if: startsWith(github.ref, 'refs/tags/v')
+  publish-release:
+    name: Publish Multi-Edition GitHub Release
+    needs: build-debian-iso
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: caramos-release-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Create or Update GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          TAG_NOTES=$(git tag -l --format='%(contents)' "${GITHUB_REF_NAME}" || true)
-          if [[ "${CARAMOS_VERSION}" == *-rc* ]]; then
+          VER="${GITHUB_REF_NAME#v}"
+          IS_PRE="false"
+          REL_LABEL="Stable"
+          if [[ "${VER}" == *-rc* ]]; then
+            IS_PRE="true"
             REL_LABEL="RC"
-            DEFAULT_NOTES="Bản ứng viên phát hành (**Release Candidate**) trên nền Debian 13 (Trixie) + backend 100% Rust. Gồm ảnh ISO Hybrid BIOS/UEFI và gói nâng cấp OTA \`caramos-ota-bundle-amd64.tar.gz\` (kèm mã SHA-256)."
-          elif [ "${CARAMOS_IS_PRERELEASE}" = "true" ]; then
+          elif [[ "${VER}" == *-* ]]; then
+            IS_PRE="true"
             REL_LABEL="Testing"
-            DEFAULT_NOTES="Bản thử nghiệm (kênh **Testing**) trên nền Debian 13 (Trixie) + backend 100% Rust. Gồm ảnh ISO Hybrid BIOS/UEFI và gói nâng cấp OTA \`caramos-ota-bundle-amd64.tar.gz\` (kèm mã SHA-256)."
-          else
-            REL_LABEL="Stable"
-            DEFAULT_NOTES="Bản phát hành ổn định chính thức (**Stable**) trên nền Debian 13 (Trixie) + backend 100% Rust. Gồm ảnh ISO Hybrid BIOS/UEFI và gói nâng cấp OTA \`caramos-ota-bundle-amd64.tar.gz\` (kèm mã SHA-256)."
           fi
+          TAG_NOTES=$(git tag -l --format='%(contents)' "${GITHUB_REF_NAME}" || true)
+          DEFAULT_NOTES="Phát hành đa phiên bản **CaramOS ${VER}** (Debian 13 Trixie + backend 100% Rust): Desktop (GNOME Wayland), Education (XFCE 3 đảo + Veyon) và Server (Headless + Cockpit + TUI Installer), kèm gói OTA riêng theo từng bản & SHA-256."
           NOTES_BODY="${TAG_NOTES:-$DEFAULT_NOTES}"
+          ls -lh release-assets/
           if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
-            gh release upload "${GITHUB_REF_NAME}" work/iso-out/* --clobber
-          elif [ "${CARAMOS_IS_PRERELEASE}" = "true" ]; then
-            gh release create "${GITHUB_REF_NAME}" work/iso-out/* \
-              --title "CaramOS ${CARAMOS_VERSION} [${REL_LABEL}]" \
+            gh release upload "${GITHUB_REF_NAME}" release-assets/* --clobber
+          elif [ "${IS_PRE}" = "true" ]; then
+            gh release create "${GITHUB_REF_NAME}" release-assets/* \
+              --title "CaramOS ${VER} [${REL_LABEL}]" \
               --notes "${NOTES_BODY}" \
               --prerelease
           else
-            gh release create "${GITHUB_REF_NAME}" work/iso-out/* \
-              --title "CaramOS ${CARAMOS_VERSION} [${REL_LABEL}]" \
+            gh release create "${GITHUB_REF_NAME}" release-assets/* \
+              --title "CaramOS ${VER} [${REL_LABEL}]" \
               --notes "${NOTES_BODY}" \
               --latest
           fi

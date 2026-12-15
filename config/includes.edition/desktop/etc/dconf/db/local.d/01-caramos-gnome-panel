@@ -1,0 +1,22 @@
+# CaramOS Desktop (GNOME Wayland) — Thanh tác vụ 3 cụm đảo nổi + Fcitx5 Kimpanel + AppIndicator + CaramOS Shell
+[org/gnome/shell]
+enabled-extensions=['dash-to-panel@jderose9.github.com', 'appindicatorsupport@rgcjonas.gmail.com', 'ubuntu-appindicators@ubuntu.com', 'kimpanel@kde.org', 'caramos-shell@caramos']
+favorite-apps=['firefox-esr.desktop', 'org.gnome.Nautilus.desktop', 'caramos-app-center.desktop', 'caramos-driver-check.desktop', 'com.mitchellh.ghostty.desktop', 'org.gnome.Settings.desktop']
+
+[org/gnome/shell/extensions/dash-to-panel]
+panel-positions='{"0":"BOTTOM"}'
+panel-sizes='{"0":48}'
+panel-lengths='{"0":100}'
+panel-element-positions='{"0":[{"element":"showAppsButton","visible":true,"position":"stackedTL"},{"element":"leftBox","visible":true,"position":"stackedTL"},{"element":"taskbar","visible":true,"position":"centerMonitor"},{"element":"centerBox","visible":true,"position":"stackedBR"},{"element":"rightBox","visible":true,"position":"stackedBR"},{"element":"dateMenu","visible":true,"position":"stackedBR"},{"element":"systemMenu","visible":true,"position":"stackedBR"},{"element":"desktopButton","visible":true,"position":"stackedBR"}]}'
+show-apps-icon-file='/usr/share/pixmaps/caramos-logo.png'
+trans-use-custom-opacity=true
+trans-panel-opacity=0.0
+trans-use-dynamic-opacity=false
+dot-style-focused='DOTS'
+dot-style-unfocused='DOTS'
+dot-position='BOTTOM'
+group-apps=true
+show-showdesktop-button=true
+showdesktop-button-width=10
+appicon-margin=4
+appicon-padding=6

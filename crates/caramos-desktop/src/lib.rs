@@ -73,121 +73,19 @@ pub enum CaramDesktopError {
 }
 
 // ============================================================================
-// 2. BẢNG MÀU & CSS CHUẨN CARAMOS VNLF (KHỚP `app-center.webp`, `driver-check.webp`, `update-center.webp`)
+// 2. GIAO DIỆN LIBADWAITA CHUẨN CARAMOS (`DESIGN.md` — 11/12/2026)
+// Bỏ nền kem #f7f3e9 & xanh rừng cứng; theo màu nhấn hệ thống @accent_bg_color
 // ============================================================================
 
 pub const CARAMOS_STYLE_CSS: &str = r#"
-@define-color vnlf_green_900 #1f4f32;
-@define-color vnlf_green_800 #285f3d;
-@define-color vnlf_green_700 #2f7048;
-@define-color vnlf_orange #f59f22;
-@define-color vnlf_caramel #7a5514;
-@define-color vnlf_line #e3dfd1;
-@define-color vnlf_muted #657064;
-@define-color vnlf_red #b3412a;
-
-@define-color accent_bg_color @vnlf_green_700;
-@define-color accent_fg_color #ffffff;
-@define-color accent_color @vnlf_green_800;
-@define-color window_bg_color #f7f3e9;
-@define-color window_fg_color #1f2a22;
-@define-color view_bg_color #fffdf7;
-@define-color view_fg_color #1f2a22;
-@define-color card_bg_color #fffdf7;
-@define-color card_fg_color #1f2a22;
-@define-color headerbar_bg_color @vnlf_green_900;
-@define-color headerbar_fg_color #fffaf0;
-@define-color headerbar_backdrop_color @vnlf_green_800;
-@define-color headerbar_border_color @vnlf_green_900;
-@define-color popover_bg_color #fffdf7;
-@define-color popover_fg_color #1f2a22;
-@define-color dialog_bg_color #fffdf7;
-@define-color dialog_fg_color #1f2a22;
-@define-color success_color @vnlf_green_700;
-@define-color warning_color #b36b00;
-@define-color error_color @vnlf_red;
-@define-color card_shadow alpha(black, 0.06);
-
-/* libadwaita 1.6+ (Debian 13 Trixie) dùng CSS custom properties trong :root */
-:root {
-    --accent-bg-color: #2f7048;
-    --accent-fg-color: #ffffff;
-    --accent-color: #285f3d;
-    --window-bg-color: #f7f3e9;
-    --window-fg-color: #1f2a22;
-    --view-bg-color: #fffdf7;
-    --view-fg-color: #1f2a22;
-    --card-bg-color: #fffdf7;
-    --card-fg-color: #1f2a22;
-    --headerbar-bg-color: #1f4f32;
-    --headerbar-fg-color: #fffaf0;
-    --headerbar-backdrop-color: #285f3d;
-    --headerbar-border-color: #1f4f32;
-    --headerbar-shade-color: rgba(0, 0, 0, 0.12);
-    --popover-bg-color: #fffdf7;
-    --popover-fg-color: #1f2a22;
-    --dialog-bg-color: #fffdf7;
-    --dialog-fg-color: #1f2a22;
-    --success-color: #2f7048;
-    --warning-color: #b36b00;
-    --error-color: #b3412a;
-}
+@define-color caramos_line_color rgba(0, 0, 0, 0.09);
 
 window, .background {
     font-family: "Be Vietnam Pro", "Noto Sans", sans-serif;
-    background-color: @window_bg_color;
-    color: @window_fg_color;
-}
-
-headerbar {
-    background-color: @headerbar_bg_color;
-    color: @headerbar_fg_color;
-    box-shadow: inset 0 -1px alpha(black, 0.12);
-}
-
-headerbar:backdrop {
-    background-color: @headerbar_backdrop_color;
-    color: @headerbar_fg_color;
-}
-
-headerbar windowtitle,
-headerbar windowtitle .title,
-headerbar windowtitle .subtitle,
-headerbar label,
-headerbar:backdrop windowtitle,
-headerbar:backdrop windowtitle .title,
-headerbar:backdrop windowtitle .subtitle,
-headerbar:backdrop label {
-    color: @headerbar_fg_color;
-}
-
-headerbar windowtitle .subtitle,
-headerbar:backdrop windowtitle .subtitle {
-    opacity: 0.86;
-}
-
-headerbar windowcontrols > button,
-headerbar:backdrop windowcontrols > button,
-headerbar button:not(.suggested-action):not(.destructive-action),
-headerbar:backdrop button:not(.suggested-action):not(.destructive-action) {
-    color: @headerbar_fg_color;
 }
 
 .welcome-surface {
     background-color: @window_bg_color;
-    background-image:
-        radial-gradient(circle at 0% 0%, alpha(@vnlf_orange, 0.14), transparent 42%),
-        radial-gradient(circle at 100% 100%, alpha(@vnlf_green_700, 0.09), transparent 45%);
-}
-
-button.suggested-action {
-    background-image: linear-gradient(135deg, @vnlf_green_800, @vnlf_green_700);
-    color: #ffffff;
-    font-weight: 700;
-}
-
-button.suggested-action:hover {
-    background-image: linear-gradient(135deg, shade(@vnlf_green_800, 1.08), shade(@vnlf_green_700, 1.08));
 }
 
 button.pill {
@@ -199,83 +97,74 @@ button.pill {
 button.pill-outline {
     border-radius: 999px;
     padding: 8px 18px;
-    font-weight: 700;
+    font-weight: 600;
     background-color: @card_bg_color;
-    border: 1px solid @vnlf_line;
-    color: @vnlf_green_900;
+    border: 1px solid @caramos_line_color;
+    color: @window_fg_color;
 }
 
 button.see-more {
-    color: @vnlf_green_700;
+    color: @accent_color;
     font-weight: 700;
     padding: 4px 10px;
 }
 
-.hero-card {
-    padding: 20px 24px;
-    border-radius: 22px;
+.hero-card,
+.update-hero-card {
+    padding: 18px 22px;
+    border-radius: 12px;
     background-color: @card_bg_color;
-    border: 1px solid @vnlf_line;
-    box-shadow: 0 2px 6px alpha(black, 0.04), 0 10px 26px @card_shadow;
+    color: @card_fg_color;
+    border: 1px solid @caramos_line_color;
+    box-shadow: none;
 }
 
 .hero-card-warning {
-    border: 2px solid alpha(@warning_color, 0.50);
+    border: 1.5px solid alpha(@warning_color, 0.55);
 }
 
 .hero-card-critical {
-    border: 2px solid alpha(@error_color, 0.58);
-}
-
-.update-hero-card {
-    padding: 22px 26px;
-    border-radius: 22px;
-    background-image: linear-gradient(135deg, #1f5435, #296842);
-    color: #ffffff;
-    box-shadow: 0 10px 28px alpha(black, 0.14);
+    border: 1.5px solid alpha(@error_color, 0.60);
 }
 
 .update-ver-box {
-    padding: 10px 16px;
-    border-radius: 14px;
-    background-color: alpha(white, 0.14);
-    color: #ffffff;
+    padding: 8px 14px;
+    border-radius: 10px;
+    background-color: alpha(@window_fg_color, 0.06);
+    color: @window_fg_color;
 }
 
 .update-pill {
-    padding: 6px 14px;
-    border-radius: 999px;
+    padding: 4px 12px;
+    border-radius: 8px;
     background-color: @card_bg_color;
-    border: 1px solid @vnlf_line;
+    border: 1px solid @caramos_line_color;
     font-size: 13px;
     font-weight: 600;
 }
 
-.hero-title {
-    font-size: 24px;
-    font-weight: 800;
-    color: @vnlf_green_900;
-}
-
-.hero-title-light {
-    font-size: 24px;
-    font-weight: 800;
-    color: #ffffff;
+.hero-title,
+.hero-title-light,
+.page-title {
+    font-size: 1.8em;
+    font-weight: 700;
+    color: @window_fg_color;
 }
 
 .hero-subtitle {
-    font-size: 15px;
+    font-size: 14px;
+    opacity: 0.78;
 }
 
 .status-bubble {
-    min-width: 64px;
-    min-height: 64px;
+    min-width: 56px;
+    min-height: 56px;
     border-radius: 999px;
 }
 
 .bubble-ok {
-    background-color: alpha(@vnlf_green_700, 0.14);
-    color: @vnlf_green_700;
+    background-color: alpha(@success_color, 0.14);
+    color: @success_color;
 }
 
 .bubble-warn {
@@ -289,61 +178,53 @@ button.see-more {
 }
 
 .section-number {
-    min-width: 28px;
-    min-height: 28px;
+    min-width: 26px;
+    min-height: 26px;
     border-radius: 999px;
-    background-color: @vnlf_green_700;
-    color: #ffffff;
-    font-weight: 800;
+    background-color: @accent_bg_color;
+    color: @accent_fg_color;
+    font-weight: 700;
 }
 
 .section-title {
-    font-size: 20px;
-    font-weight: 800;
-    color: @vnlf_green_900;
+    font-size: 18px;
+    font-weight: 700;
+    color: @window_fg_color;
 }
 
 .section-hint {
-    font-size: 11px;
-    font-weight: 700;
-    padding: 2px 10px;
-    border-radius: 999px;
-    background-color: alpha(@vnlf_green_700, 0.11);
-    color: @vnlf_green_800;
+    font-size: 12px;
+    font-weight: 600;
+    color: alpha(@window_fg_color, 0.62);
 }
 
-.app-card {
-    padding: 16px 18px;
-    border-radius: 18px;
+.app-card,
+.hw-card {
+    padding: 14px 16px;
+    border-radius: 12px;
     background-color: @card_bg_color;
-    border: 1.5px solid @vnlf_line;
-    box-shadow: 0 4px 14px alpha(black, 0.03);
+    border: 1px solid @caramos_line_color;
+    box-shadow: none;
 }
 
 .app-card-selected {
-    border: 2px solid @vnlf_green_700;
-    background-color: mix(@card_bg_color, @vnlf_green_700, 0.04);
-}
-
-.hw-card {
-    padding: 14px 18px;
-    border-radius: 16px;
-    background-color: @card_bg_color;
-    border: 1px solid @vnlf_line;
+    border: 1.5px solid @accent_bg_color;
+    background-color: mix(@card_bg_color, @accent_bg_color, 0.06);
 }
 
 .card-title {
-    font-size: 16px;
-    font-weight: 800;
-    color: @vnlf_green_900;
+    font-size: 15px;
+    font-weight: 700;
+    color: @window_fg_color;
 }
 
 .row-title {
-    font-weight: 700;
+    font-weight: 600;
 }
 
 .secondary {
     font-size: 13px;
+    opacity: 0.75;
 }
 
 .pro-line {
@@ -352,80 +233,80 @@ button.see-more {
 }
 
 .pro-mark {
-    color: @vnlf_green_700;
-    font-weight: 800;
+    color: @success_color;
+    font-weight: 700;
 }
 
 .con-mark {
     color: @warning_color;
-    font-weight: 800;
+    font-weight: 700;
 }
 
 .badge {
-    font-size: 11px;
-    font-weight: 700;
-    padding: 2px 9px;
-    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 6px;
 }
 
 .badge-rec {
-    background-color: alpha(@vnlf_orange, 0.22);
-    color: @vnlf_caramel;
+    background-color: alpha(@accent_bg_color, 0.14);
+    color: @accent_color;
 }
 
 .badge-src, .badge-ok {
-    background-color: alpha(@vnlf_green_700, 0.12);
-    color: @vnlf_green_800;
+    background-color: alpha(@success_color, 0.12);
+    color: @success_color;
 }
 
 .badge-warn {
-    background-color: alpha(@warning_color, 0.16);
-    color: @vnlf_caramel;
+    background-color: alpha(@warning_color, 0.14);
+    color: @warning_color;
 }
 
 .badge-err {
-    background-color: @error_color;
-    color: #ffffff;
+    background-color: alpha(@error_color, 0.14);
+    color: @error_color;
 }
 
 .badge-absent {
-    background-color: alpha(@vnlf_muted, 0.14);
-    color: @vnlf_muted;
+    background-color: alpha(@window_fg_color, 0.08);
+    color: alpha(@window_fg_color, 0.62);
 }
 
 .install-bar, .wizard-bar {
     padding: 12px 24px;
-    border-top: 1px solid @vnlf_line;
-    background-color: @card_bg_color;
-    box-shadow: 0 -8px 24px alpha(black, 0.05);
+    border-top: 1px solid @caramos_line_color;
+    background-color: @window_bg_color;
+    box-shadow: none;
 }
 
 .bar-total {
-    font-size: 15px;
-    font-weight: 800;
-    color: @vnlf_green_900;
+    font-size: 14px;
+    font-weight: 700;
+    color: @window_fg_color;
 }
 
 .more-apps-bar {
     padding: 12px 16px;
-    border-radius: 14px;
+    border-radius: 12px;
     background-color: @card_bg_color;
-    border: 1px solid @vnlf_line;
+    border: 1px solid @caramos_line_color;
 }
 
 .more-apps-bar:hover {
-    border-color: alpha(@vnlf_green_700, 0.45);
+    border-color: alpha(@accent_bg_color, 0.50);
+}
+
+list.boxed-list {
+    border-radius: 12px;
+    border: 1px solid @caramos_line_color;
+    box-shadow: none;
 }
 
 list.boxed-list > row.app-row,
 list.boxed-list > row.text-row {
-    padding: 12px 16px;
-}
-
-.page-title {
-    font-size: 22px;
-    font-weight: 800;
-    color: @vnlf_green_900;
+    padding: 12px 14px;
 }
 
 .section-heading {
@@ -434,7 +315,7 @@ list.boxed-list > row.text-row {
 }
 
 .summary-card {
-    padding: 18px 20px;
+    padding: 16px 18px;
 }
 
 .status-ok {
@@ -454,82 +335,21 @@ list.boxed-list > row.text-row {
 
 button.kind-card {
     padding: 14px 16px;
-    border-radius: 16px;
+    border-radius: 12px;
     background-color: @card_bg_color;
     background-image: none;
-    border: 2px solid @vnlf_line;
+    border: 1px solid @caramos_line_color;
     color: @window_fg_color;
 }
 
 button.kind-card:checked {
-    border-color: @vnlf_green_700;
-    background-color: mix(@card_bg_color, @vnlf_green_700, 0.10);
+    border: 1.5px solid @accent_bg_color;
+    background-color: mix(@card_bg_color, @accent_bg_color, 0.10);
 }
 "#;
 
 pub const CARAMOS_STYLE_DARK_CSS: &str = r#"
-@define-color vnlf_green_900 #d7ead9;
-@define-color vnlf_green_800 #a8d5b4;
-@define-color vnlf_green_700 #4f9a6a;
-@define-color vnlf_orange #ffb547;
-@define-color vnlf_caramel #ffd08a;
-@define-color vnlf_line #2d3b31;
-@define-color vnlf_muted #a3b0a2;
-@define-color vnlf_red #e5806b;
-
-@define-color accent_bg_color #3d8a5a;
-@define-color accent_fg_color #ffffff;
-@define-color accent_color #8fd1a6;
-@define-color window_bg_color #141d17;
-@define-color window_fg_color #eef2ea;
-@define-color view_bg_color #19231c;
-@define-color view_fg_color #eef2ea;
-@define-color card_bg_color #1c2820;
-@define-color card_fg_color #eef2ea;
-@define-color headerbar_bg_color #0f2a1a;
-@define-color headerbar_fg_color #fffaf0;
-@define-color headerbar_backdrop_color #142019;
-@define-color headerbar_border_color #0f2a1a;
-@define-color popover_bg_color #1c2820;
-@define-color popover_fg_color #eef2ea;
-@define-color dialog_bg_color #1c2820;
-@define-color dialog_fg_color #eef2ea;
-@define-color success_color #7fc29b;
-@define-color warning_color #f0b44c;
-@define-color error_color @vnlf_red;
-@define-color card_shadow alpha(black, 0.30);
-
-:root {
-    --accent-bg-color: #3d8a5a;
-    --accent-fg-color: #ffffff;
-    --accent-color: #8fd1a6;
-    --window-bg-color: #141d17;
-    --window-fg-color: #eef2ea;
-    --view-bg-color: #19231c;
-    --view-fg-color: #eef2ea;
-    --card-bg-color: #1c2820;
-    --card-fg-color: #eef2ea;
-    --headerbar-bg-color: #0f2a1a;
-    --headerbar-fg-color: #fffaf0;
-    --headerbar-backdrop-color: #142019;
-    --headerbar-border-color: #0f2a1a;
-    --headerbar-shade-color: rgba(0, 0, 0, 0.32);
-    --popover-bg-color: #1c2820;
-    --popover-fg-color: #eef2ea;
-    --dialog-bg-color: #1c2820;
-    --dialog-fg-color: #eef2ea;
-    --success-color: #7fc29b;
-    --warning-color: #f0b44c;
-    --error-color: #e5806b;
-}
-
-button.suggested-action {
-    background-image: linear-gradient(135deg, #2f7048, #3d8a5a);
-}
-
-.section-number {
-    background-color: #3d8a5a;
-}
+@define-color caramos_line_color rgba(255, 255, 255, 0.08);
 "#;
 
 /// Cài CSS chuẩn VNLF CaramOS và tự động theo dõi chế độ Sáng/Tối của hệ thống.
@@ -578,6 +398,80 @@ pub fn read_caramos_version() -> String {
         .map(|s| s.trim().trim_start_matches(['v', 'V']).to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+}
+
+pub fn read_caramos_edition() -> String {
+    fs::read_to_string("/etc/caramos-edition")
+        .ok()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| matches!(s.as_str(), "desktop" | "education" | "server"))
+        .unwrap_or_else(|| "desktop".to_string())
+}
+
+const HARDWARE_GPU_DRIVERS: &[&str] = &["i915", "xe", "amdgpu", "radeon", "nouveau", "nvidia"];
+const CAIRO_MEMORY_THRESHOLD_KIB: u64 = 8 * 1024 * 1024 + 512 * 1024;
+
+pub fn choose_gtk_renderer(
+    existing_renderer: Option<&str>,
+    drm_drivers: &HashSet<String>,
+    mem_total_kib: Option<u64>,
+) -> Option<&'static str> {
+    if existing_renderer.is_some_and(|v| !v.trim().is_empty()) {
+        return None;
+    }
+    let has_hw_gpu = drm_drivers
+        .iter()
+        .any(|d| HARDWARE_GPU_DRIVERS.contains(&d.as_str()));
+    if !has_hw_gpu {
+        return Some("cairo");
+    }
+    if mem_total_kib.is_some_and(|m| m <= CAIRO_MEMORY_THRESHOLD_KIB) {
+        return Some("cairo");
+    }
+    None
+}
+
+fn detect_drm_drivers() -> HashSet<String> {
+    let mut drivers = HashSet::new();
+    let Ok(rd) = fs::read_dir("/sys/class/drm") else {
+        return drivers;
+    };
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Some(rest) = name.strip_prefix("card") else {
+            continue;
+        };
+        if rest.is_empty() || !rest.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        if let Ok(resolved) = fs::canonicalize(entry.path().join("device/driver")) {
+            if let Some(drv) = resolved.file_name().and_then(|n| n.to_str()) {
+                drivers.insert(drv.to_string());
+            }
+        }
+    }
+    drivers
+}
+
+fn read_mem_total_kib() -> Option<u64> {
+    let raw = fs::read_to_string("/proc/meminfo").ok()?;
+    for line in raw.lines() {
+        if let Some(rest) = line.strip_prefix("MemTotal:") {
+            return rest.split_whitespace().next()?.parse::<u64>().ok();
+        }
+    }
+    None
+}
+
+/// Bảo vệ mọi ứng dụng GTK4 của CaramOS trên CPU/iGPU đời cũ hoặc máy ≤ 8 GB RAM:
+/// tự đặt `GSK_RENDERER=cairo` trước khi khởi tạo GTK (giảm ~50% RAM và tránh crash OpenGL).
+pub fn apply_gtk_renderer_guard() {
+    let existing = env::var("GSK_RENDERER").ok();
+    let drivers = detect_drm_drivers();
+    let mem = read_mem_total_kib();
+    if let Some(renderer) = choose_gtk_renderer(existing.as_deref(), &drivers, mem) {
+        env::set_var("GSK_RENDERER", renderer);
+    }
 }
 
 pub fn is_live_environment() -> bool {
@@ -970,6 +864,9 @@ pub enum InstallSource {
         check_pkgs: &'static [&'static str],
         remove_pkgs: &'static [&'static str],
     },
+    ExternalWebsite {
+        url: &'static str,
+    },
 }
 
 impl InstallSource {
@@ -980,6 +877,7 @@ impl InstallSource {
             Self::Flatpak { .. } => "Flathub",
             Self::GithubDeb { .. } | Self::GithubAppImage { .. } => "Bản VNLF",
             Self::DirectDeb { .. } => "Từ nhà phát triển",
+            Self::ExternalWebsite { .. } => "Cổng VNLF",
         }
     }
 }
@@ -1035,6 +933,28 @@ pub const CARAMOS_APP_CATALOG: &[AppEntry] = &[
         default_selected: true,
         source: InstallSource::Flatpak {
             app_id: "org.onlyoffice.desktopeditors",
+        },
+    },
+    AppEntry {
+        id: "chitup-office",
+        name: "CHITUP Office",
+        category: AppCategory::Office,
+        icon_name: "x-office-document",
+        summary: "Bộ văn phòng thuần Việt (Văn bản, Bảng tính, Trình chiếu & PDF)",
+        pros: &[
+            "Phát triển bởi đội ngũ Việt Nam, tối ưu phông & chuẩn văn bản hành chính",
+            "Miễn phí cho người dùng cá nhân",
+        ],
+        cons: &["Cần kích hoạt miễn phí cho 1 máy từ trang chính thức"],
+        licence_note: "Miễn phí cá nhân; bản doanh nghiệp theo điều khoản CHITUP.",
+        website: "https://apps.vietnamlinuxfamily.net/",
+        flathub_id: None,
+        size_mb: 320,
+        featured: true,
+        recommended: false,
+        default_selected: false,
+        source: InstallSource::ExternalWebsite {
+            url: "https://apps.vietnamlinuxfamily.net/",
         },
     },
     AppEntry {
@@ -1776,6 +1696,29 @@ pub const CARAMOS_APP_CATALOG: &[AppEntry] = &[
             check_pkgs: &["stellarium"],
         },
     },
+    AppEntry {
+        id: "veyon",
+        name: "Veyon (Quản lý phòng máy)",
+        category: AppCategory::Education,
+        icon_name: "computer",
+        summary: "Giám sát, chiếu màn hình và điều khiển phòng máy trường học qua mạng LAN",
+        pros: &[
+            "Cài sẵn từ kho Debian 13, hoạt động ổn định trong phòng tin học",
+            "Hỗ trợ giám sát màn hình, phát bài giảng và khóa máy học sinh",
+        ],
+        cons: &["Cần thiết lập khóa xác thực giữa máy giáo viên và máy học sinh"],
+        licence_note: "Mã nguồn mở (GPL-2.0+), dùng miễn phí cho trường học.",
+        website: "https://veyon.io/",
+        flathub_id: None,
+        size_mb: 45,
+        featured: true,
+        recommended: false,
+        default_selected: false,
+        source: InstallSource::Apt {
+            packages: &["veyon-master", "veyon-service"],
+            check_pkgs: &["veyon-master"],
+        },
+    },
 ];
 
 pub fn find_catalog_app_by_flathub_id(flathub_id: &str) -> Option<&'static AppEntry> {
@@ -1952,6 +1895,7 @@ pub fn detect_installed_catalog_ids() -> HashSet<String> {
             InstallSource::GithubAppImage { binary_name, .. } => {
                 is_github_appimage_installed(entry.id, binary_name)
             }
+            InstallSource::ExternalWebsite { .. } => false,
         };
         if is_present {
             installed.insert(entry.id.to_string());
@@ -4939,5 +4883,35 @@ mod tests {
             Some("FN12345"),
             "HP LaserJet 1020"
         ));
+    }
+
+    #[test]
+    fn gtk_renderer_guard_and_catalog_parity_work() {
+        let no_gpu: HashSet<String> = HashSet::new();
+        assert_eq!(
+            choose_gtk_renderer(None, &no_gpu, Some(16 * 1024 * 1024)),
+            Some("cairo")
+        );
+        let mut intel = HashSet::new();
+        intel.insert("i915".to_string());
+        assert_eq!(
+            choose_gtk_renderer(None, &intel, Some(8 * 1024 * 1024)),
+            Some("cairo")
+        );
+        assert_eq!(
+            choose_gtk_renderer(None, &intel, Some(16 * 1024 * 1024)),
+            None
+        );
+        assert_eq!(
+            choose_gtk_renderer(Some("gl"), &no_gpu, Some(2 * 1024 * 1024)),
+            None
+        );
+
+        let mut ids = HashSet::new();
+        for entry in CARAMOS_APP_CATALOG {
+            assert!(ids.insert(entry.id), "Trùng ID ứng dụng: {}", entry.id);
+        }
+        assert!(ids.contains("chitup-office"));
+        assert!(ids.contains("veyon"));
     }
 }

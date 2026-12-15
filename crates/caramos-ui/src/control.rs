@@ -8,31 +8,66 @@ use std::process::{Command, Stdio};
 
 use std::time::{Duration, Instant};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DesktopEnv {
+    Gnome,
+    Xfce,
+    Cinnamon,
+    Headless,
+}
+
+pub(crate) fn detect_desktop_env() -> DesktopEnv {
+    if let Ok(xdg) = env::var("XDG_CURRENT_DESKTOP") {
+        let low = xdg.to_ascii_lowercase();
+        if low.contains("gnome") {
+            return DesktopEnv::Gnome;
+        }
+        if low.contains("xfce") {
+            return DesktopEnv::Xfce;
+        }
+        if low.contains("cinnamon") {
+            return DesktopEnv::Cinnamon;
+        }
+    }
+    match fs::read_to_string("/etc/caramos-edition")
+        .ok()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("desktop") => DesktopEnv::Gnome,
+        Some("education") => DesktopEnv::Xfce,
+        Some("server") => DesktopEnv::Headless,
+        _ => DesktopEnv::Gnome,
+    }
+}
+
 #[derive(Debug, Subcommand)]
 pub enum ControlAction {
     /// Xuất trạng thái hiện tại dạng JSON gọn
     Status,
-    /// Đổi chế độ Sáng / Tối đồng bộ GTK, Cinnamon, WM, Portal, biểu tượng & hình nền mặc định
+    /// Đổi chế độ Sáng / Tối đồng bộ GTK, GNOME/XFCE, WM, Portal, biểu tượng & hình nền mặc định
     ToggleDark,
     /// Đặt tường minh chế độ Sáng hoặc Tối (`dark` / `light` / `true` / `false`)
     SetDark { mode: String },
-    /// Áp màu nhấn CaramOS (#RRGGBB) cho Control Center & ứng dụng GTK3/GTK4
+    /// Áp màu nhấn CaramOS (#RRGGBB) cho hệ thống & ứng dụng GTK3/GTK4
     SetAccent { hex: String },
+    /// Đổi bố cục thanh tác vụ GNOME Dash-to-Panel: Giữa (Windows 11) ↔ Trái (Windows 10)
+    TogglePanelLayout,
     /// Chuyển chế độ nguồn (performance | balanced | power-saver)
     SetPower { profile: String },
     /// Đặt mức âm lượng đầu ra (0..=100) qua PipeWire/wpctl
     SetVolume { percent: u8 },
     /// Bật/tắt tiếng đầu ra mặc định
     ToggleMute,
-    /// Đặt độ sáng màn hình (5..=100) qua brightnessctl, Cinnamon CSD và sysfs
+    /// Đặt độ sáng màn hình (5..=100) qua brightnessctl, sysfs và ddcutil
     SetBrightness { percent: u8 },
-    /// Bật/tắt Ánh sáng đêm (Cinnamon Color plugin + xrandr dự phòng)
+    /// Bật/tắt Ánh sáng đêm (GNOME/Cinnamon Color plugin + xrandr dự phòng)
     ToggleNightLight,
     /// Thực thi nhanh một hành động an toàn trong danh sách trắng
     Action { name: String },
 }
 
-fn user_home() -> PathBuf {
+pub(crate) fn user_home() -> PathBuf {
     env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/tmp"))
@@ -44,7 +79,7 @@ fn user_state_dir() -> PathBuf {
         .unwrap_or_else(|| user_home().join(".local/state"))
 }
 
-const SYS_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+pub(crate) const SYS_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
 fn resolve_sys_bin(bin: &str) -> PathBuf {
     if bin.contains('/') {
@@ -66,7 +101,7 @@ fn resolve_sys_bin(bin: &str) -> PathBuf {
     PathBuf::from(bin)
 }
 
-fn cmd_stdout(bin: &str, args: &[&str]) -> Option<String> {
+pub(crate) fn cmd_stdout(bin: &str, args: &[&str]) -> Option<String> {
     let out = Command::new(resolve_sys_bin(bin))
         .env("PATH", SYS_PATH)
         .args(args)
@@ -81,7 +116,7 @@ fn cmd_stdout(bin: &str, args: &[&str]) -> Option<String> {
     }
 }
 
-fn run_quiet(bin: &str, args: &[&str]) -> bool {
+pub(crate) fn run_quiet(bin: &str, args: &[&str]) -> bool {
     Command::new(resolve_sys_bin(bin))
         .env("PATH", SYS_PATH)
         .args(args)
@@ -177,27 +212,23 @@ fn read_battery_percent() -> Option<u8> {
 }
 
 fn is_dark_mode() -> bool {
-    cmd_stdout("gsettings", &["get", "org.x.apps.portal", "color-scheme"])
-        .or_else(|| {
-            cmd_stdout(
-                "gsettings",
-                &["get", "org.gnome.desktop.interface", "color-scheme"],
-            )
-        })
-        .map(|s| s.contains("prefer-dark"))
-        .unwrap_or(false)
+    cmd_stdout(
+        "gsettings",
+        &["get", "org.gnome.desktop.interface", "color-scheme"],
+    )
+    .or_else(|| cmd_stdout("gsettings", &["get", "org.x.apps.portal", "color-scheme"]))
+    .map(|s| s.contains("prefer-dark"))
+    .unwrap_or(false)
 }
 
 fn is_night_light_enabled() -> bool {
-    if let Some(val) = cmd_stdout(
-        "gsettings",
-        &[
-            "get",
-            "org.cinnamon.settings-daemon.plugins.color",
-            "night-light-enabled",
-        ],
-    ) {
-        return val.trim() == "true";
+    for schema in [
+        "org.gnome.settings-daemon.plugins.color",
+        "org.cinnamon.settings-daemon.plugins.color",
+    ] {
+        if let Some(val) = cmd_stdout("gsettings", &["get", schema, "night-light-enabled"]) {
+            return val.trim() == "true";
+        }
     }
     fs::read_to_string(user_home().join(".config/caramos/night-light"))
         .map(|s| s.trim() == "1")
@@ -237,8 +268,17 @@ fn print_control_status() {
     );
 }
 
-fn gset(schema: &str, key: &str, val: &str) {
+pub(crate) fn gset(schema: &str, key: &str, val: &str) {
     let _ = run_quiet("gsettings", &["set", schema, key, val]);
+}
+
+pub(crate) fn xfconf_set(channel: &str, property: &str, val_type: &str, val: &str) {
+    let _ = run_quiet(
+        "xfconf-query",
+        &[
+            "-c", channel, "-p", property, "--create", "-t", val_type, "-s", val,
+        ],
+    );
 }
 
 fn pick_installed_dir(base: &str, names: &[&str], marker: &str) -> Option<String> {
@@ -252,8 +292,11 @@ fn pick_installed_dir(base: &str, names: &[&str], marker: &str) -> Option<String
 }
 
 fn apply_wallpaper_pair(active_uri: &str, dark_uri: Option<&str>) {
-    gset("org.cinnamon.desktop.background", "picture-uri", active_uri);
-    gset("org.cinnamon.desktop.background", "picture-options", "zoom");
+    let de = detect_desktop_env();
+    if de == DesktopEnv::Cinnamon {
+        gset("org.cinnamon.desktop.background", "picture-uri", active_uri);
+        gset("org.cinnamon.desktop.background", "picture-options", "zoom");
+    }
     gset("org.gnome.desktop.background", "picture-uri", active_uri);
     gset(
         "org.gnome.desktop.background",
@@ -261,6 +304,10 @@ fn apply_wallpaper_pair(active_uri: &str, dark_uri: Option<&str>) {
         dark_uri.unwrap_or(active_uri),
     );
     gset("org.gnome.desktop.background", "picture-options", "zoom");
+    if de == DesktopEnv::Xfce {
+        let local = active_uri.strip_prefix("file://").unwrap_or(active_uri);
+        crate::system_guards::apply_xfce_wallpaper_all_monitors(Path::new(local));
+    }
 }
 
 fn is_caramos_default_wallpaper(uri: &str) -> bool {
@@ -291,12 +338,19 @@ fn toggle_dark_mode() {
 }
 
 fn set_dark_mode(next_dark: bool) {
+    let de = detect_desktop_env();
     let light_wp = find_themed_wallpaper(false);
     let dark_wp = find_themed_wallpaper(true);
     let current_wp = cmd_stdout(
         "gsettings",
-        &["get", "org.cinnamon.desktop.background", "picture-uri"],
+        &["get", "org.gnome.desktop.background", "picture-uri"],
     )
+    .or_else(|| {
+        cmd_stdout(
+            "gsettings",
+            &["get", "org.cinnamon.desktop.background", "picture-uri"],
+        )
+    })
     .unwrap_or_default()
     .trim_matches('\'')
     .to_string();
@@ -307,12 +361,6 @@ fn set_dark_mode(next_dark: bool) {
     if next_dark {
         gset("org.gnome.desktop.interface", "color-scheme", "prefer-dark");
         gset("org.x.apps.portal", "color-scheme", "prefer-dark");
-        let shell = pick_installed_dir(
-            "/usr/share/themes",
-            &["Cinnamon-Delight-Dark", "Arc-Dark", "Cinnamon-Delight"],
-            "cinnamon",
-        )
-        .unwrap_or_else(|| "Cinnamon-Delight-Dark".to_string());
         let gtk = pick_installed_dir(
             "/usr/share/themes",
             &["Cinnamon-Delight-Dark", "Arc-Dark", "Adwaita-dark"],
@@ -326,15 +374,35 @@ fn set_dark_mode(next_dark: bool) {
         )
         .unwrap_or_else(|| "Papirus".to_string());
 
-        gset("org.cinnamon.theme", "name", &shell);
-        gset("org.cinnamon.desktop.interface", "gtk-theme", &gtk);
-        gset("org.cinnamon.desktop.wm.preferences", "theme", &gtk);
-        gset("org.gnome.desktop.interface", "gtk-theme", &gtk);
-        gset("org.gnome.desktop.wm.preferences", "theme", &gtk);
-        gset("org.cinnamon.desktop.interface", "icon-theme", &icon);
-        gset("org.gnome.desktop.interface", "icon-theme", &icon);
+        match de {
+            DesktopEnv::Gnome => {
+                gset("org.gnome.desktop.interface", "icon-theme", &icon);
+            }
+            DesktopEnv::Xfce => {
+                xfconf_set("xsettings", "/Net/ThemeName", "string", &gtk);
+                xfconf_set("xsettings", "/Net/IconThemeName", "string", &icon);
+                xfconf_set("xfwm4", "/general/theme", "string", &gtk);
+                xfconf_set("xfce4-panel", "/panels/dark-mode", "bool", "true");
+                gset("org.gnome.desktop.interface", "gtk-theme", &gtk);
+                gset("org.gnome.desktop.interface", "icon-theme", &icon);
+            }
+            DesktopEnv::Cinnamon => {
+                let shell = pick_installed_dir(
+                    "/usr/share/themes",
+                    &["Cinnamon-Delight-Dark", "Arc-Dark", "Cinnamon-Delight"],
+                    "cinnamon",
+                )
+                .unwrap_or_else(|| "Cinnamon-Delight-Dark".to_string());
+                gset("org.cinnamon.theme", "name", &shell);
+                gset("org.cinnamon.desktop.interface", "gtk-theme", &gtk);
+                gset("org.cinnamon.desktop.wm.preferences", "theme", &gtk);
+                gset("org.cinnamon.desktop.interface", "icon-theme", &icon);
+                gset("org.gnome.desktop.interface", "gtk-theme", &gtk);
+                gset("org.gnome.desktop.interface", "icon-theme", &icon);
+            }
+            DesktopEnv::Headless => {}
+        }
 
-        // Chỉ tự đổi sang Indigo Night nếu người dùng đang để hình nền mặc định CaramOS (không ghi đè ảnh riêng)
         if is_caramos_default_wallpaper(&current_wp) {
             if !current_wp.is_empty() {
                 let _ = atomic_write_bytes(&saved_wp_file, current_wp.as_bytes());
@@ -346,14 +414,8 @@ fn set_dark_mode(next_dark: bool) {
     } else {
         gset("org.gnome.desktop.interface", "color-scheme", "default");
         gset("org.x.apps.portal", "color-scheme", "default");
-        let shell = pick_installed_dir(
-            "/usr/share/themes",
-            &["Cinnamon-Delight", "Arc"],
-            "cinnamon",
-        )
-        .unwrap_or_else(|| "Cinnamon-Delight".to_string());
         let gtk = pick_installed_dir("/usr/share/themes", &["Cinnamon-Delight", "Arc"], "gtk-3.0")
-            .unwrap_or_else(|| "Arc".to_string());
+            .unwrap_or_else(|| "Adwaita".to_string());
         let icon = pick_installed_dir(
             "/usr/share/icons",
             &["Tela-circle-light", "Tela-circle", "Papirus"],
@@ -361,13 +423,34 @@ fn set_dark_mode(next_dark: bool) {
         )
         .unwrap_or_else(|| "Papirus".to_string());
 
-        gset("org.cinnamon.theme", "name", &shell);
-        gset("org.cinnamon.desktop.interface", "gtk-theme", &gtk);
-        gset("org.cinnamon.desktop.wm.preferences", "theme", &gtk);
-        gset("org.gnome.desktop.interface", "gtk-theme", &gtk);
-        gset("org.gnome.desktop.wm.preferences", "theme", &gtk);
-        gset("org.cinnamon.desktop.interface", "icon-theme", &icon);
-        gset("org.gnome.desktop.interface", "icon-theme", &icon);
+        match de {
+            DesktopEnv::Gnome => {
+                gset("org.gnome.desktop.interface", "icon-theme", &icon);
+            }
+            DesktopEnv::Xfce => {
+                xfconf_set("xsettings", "/Net/ThemeName", "string", &gtk);
+                xfconf_set("xsettings", "/Net/IconThemeName", "string", &icon);
+                xfconf_set("xfwm4", "/general/theme", "string", &gtk);
+                xfconf_set("xfce4-panel", "/panels/dark-mode", "bool", "false");
+                gset("org.gnome.desktop.interface", "gtk-theme", &gtk);
+                gset("org.gnome.desktop.interface", "icon-theme", &icon);
+            }
+            DesktopEnv::Cinnamon => {
+                let shell = pick_installed_dir(
+                    "/usr/share/themes",
+                    &["Cinnamon-Delight", "Arc"],
+                    "cinnamon",
+                )
+                .unwrap_or_else(|| "Cinnamon-Delight".to_string());
+                gset("org.cinnamon.theme", "name", &shell);
+                gset("org.cinnamon.desktop.interface", "gtk-theme", &gtk);
+                gset("org.cinnamon.desktop.wm.preferences", "theme", &gtk);
+                gset("org.cinnamon.desktop.interface", "icon-theme", &icon);
+                gset("org.gnome.desktop.interface", "gtk-theme", &gtk);
+                gset("org.gnome.desktop.interface", "icon-theme", &icon);
+            }
+            DesktopEnv::Headless => {}
+        }
 
         if is_caramos_default_wallpaper(&current_wp) {
             let restored = fs::read_to_string(&saved_wp_file)
@@ -435,6 +518,37 @@ pub(crate) fn find_themed_wallpaper(dark: bool) -> Option<String> {
     target.map(|p| format!("file://{}", p.display()))
 }
 
+pub(crate) fn nearest_gnome_accent_name(hex: &str) -> &'static str {
+    let trimmed = hex.trim().trim_start_matches('#');
+    let (Some(rs), Some(gs), Some(bs)) = (trimmed.get(0..2), trimmed.get(2..4), trimmed.get(4..6))
+    else {
+        return "orange";
+    };
+    let r = i32::from(u8::from_str_radix(rs, 16).unwrap_or(245));
+    let g = i32::from(u8::from_str_radix(gs, 16).unwrap_or(159));
+    let b = i32::from(u8::from_str_radix(bs, 16).unwrap_or(34));
+    let palette: [(&str, i32, i32, i32); 8] = [
+        ("blue", 53, 132, 228),
+        ("teal", 33, 144, 164),
+        ("green", 58, 148, 74),
+        ("yellow", 200, 136, 0),
+        ("orange", 237, 91, 0),
+        ("red", 230, 45, 66),
+        ("pink", 213, 97, 153),
+        ("purple", 145, 65, 172),
+    ];
+    let mut best = "orange";
+    let mut best_dist = i32::MAX;
+    for (name, pr, pg, pb) in palette {
+        let dist = (r - pr).pow(2) + (g - pg).pow(2) + (b - pb).pow(2);
+        if dist < best_dist {
+            best_dist = dist;
+            best = name;
+        }
+    }
+    best
+}
+
 fn set_accent_color(hex: &str) -> Result<(), CaramUiError> {
     if !is_valid_hex_color(hex) {
         return Err(CaramUiError::InvalidArgs(format!(
@@ -448,7 +562,11 @@ fn set_accent_color(hex: &str) -> Result<(), CaramUiError> {
         &home.join(".config/caramos/accent.hex"),
         format!("{}\n", norm).as_bytes(),
     )?;
-    // Đồng bộ trực tiếp với GSettings của applet `caramos-control-center@caramos`
+    gset(
+        "org.gnome.desktop.interface",
+        "accent-color",
+        nearest_gnome_accent_name(&norm),
+    );
     gset(
         "net.vietnamlinuxfamily.caramos.control-center",
         "custom-accent",
@@ -472,6 +590,29 @@ fn set_accent_color(hex: &str) -> Result<(), CaramUiError> {
     atomic_write_bytes(&home.join(".config/gtk-4.0/gtk.css"), gtk4_css.as_bytes())?;
     atomic_write_bytes(&home.join(".config/gtk-3.0/gtk.css"), gtk3_css.as_bytes())?;
     Ok(())
+}
+
+fn toggle_panel_layout() -> Result<(), CaramUiError> {
+    let state_file = user_home().join(".config/caramos/panel-align");
+    let current = fs::read_to_string(&state_file)
+        .unwrap_or_else(|_| "center".to_string())
+        .trim()
+        .to_ascii_lowercase();
+    let next = if current == "left" { "center" } else { "left" };
+    let dtp_positions = if next == "left" {
+        r##"'{"0":[{"element":"showAppsButton","visible":true,"position":"stackedTL"},{"element":"taskbar","visible":true,"position":"stackedTL"},{"element":"leftBox","visible":true,"position":"stackedTL"},{"element":"centerBox","visible":true,"position":"stackedBR"},{"element":"rightBox","visible":true,"position":"stackedBR"},{"element":"dateMenu","visible":true,"position":"stackedBR"},{"element":"systemMenu","visible":true,"position":"stackedBR"},{"element":"desktopButton","visible":true,"position":"stackedBR"}]}'"##
+    } else {
+        r##"'{"0":[{"element":"showAppsButton","visible":true,"position":"stackedTL"},{"element":"leftBox","visible":true,"position":"stackedTL"},{"element":"taskbar","visible":true,"position":"centerMonitor"},{"element":"centerBox","visible":true,"position":"stackedBR"},{"element":"rightBox","visible":true,"position":"stackedBR"},{"element":"dateMenu","visible":true,"position":"stackedBR"},{"element":"systemMenu","visible":true,"position":"stackedBR"},{"element":"desktopButton","visible":true,"position":"stackedBR"}]}'"##
+    };
+    let _ = run_quiet(
+        "dconf",
+        &[
+            "write",
+            "/org/gnome/shell/extensions/dash-to-panel/panel-element-positions",
+            dtp_positions,
+        ],
+    );
+    atomic_write_bytes(&state_file, format!("{}\n", next).as_bytes())
 }
 
 fn set_power_profile(profile: &str) -> Result<(), CaramUiError> {
@@ -528,16 +669,26 @@ fn set_brightness(percent: u8) {
 fn toggle_night_light() -> Result<(), CaramUiError> {
     let next_on = !is_night_light_enabled();
     let marker = user_home().join(".config/caramos/night-light");
-    let gsettings_ok = run_quiet(
+    let flag = if next_on { "true" } else { "false" };
+    let gnome_ok = run_quiet(
+        "gsettings",
+        &[
+            "set",
+            "org.gnome.settings-daemon.plugins.color",
+            "night-light-enabled",
+            flag,
+        ],
+    );
+    let cinnamon_ok = run_quiet(
         "gsettings",
         &[
             "set",
             "org.cinnamon.settings-daemon.plugins.color",
             "night-light-enabled",
-            if next_on { "true" } else { "false" },
+            flag,
         ],
     );
-    if !gsettings_ok {
+    if !gnome_ok && !cinnamon_ok {
         let gamma = if next_on {
             "1.0:0.86:0.70"
         } else {
@@ -557,21 +708,54 @@ fn toggle_night_light() -> Result<(), CaramUiError> {
 }
 
 fn run_whitelisted_action(name: &str) -> Result<(), CaramUiError> {
+    let de = detect_desktop_env();
     match name {
-        "screenshot" => spawn_detached("flameshot", &["gui"]),
+        "screenshot" => match de {
+            DesktopEnv::Gnome => spawn_detached("gnome-shell", &["--screenshot"]),
+            DesktopEnv::Xfce => spawn_detached("xfce4-screenshooter", &["-r"]),
+            _ => spawn_detached("flameshot", &["gui"]),
+        },
         "apps" => spawn_detached("/usr/local/bin/caramos-app-center", &[]),
         "drivers" => spawn_detached("/usr/local/bin/caramos-driver-check", &[]),
         "updates" => spawn_detached("/usr/local/bin/caramos-update-center", &[]),
         "help" => spawn_detached("/usr/local/bin/caramos-help", &[]),
         "guide" => spawn_detached("/usr/local/bin/caramos-help", &["--guide"]),
-        "settings" => spawn_detached("cinnamon-settings", &[]),
-        "network" => spawn_detached("cinnamon-settings", &["network"]),
-        "bluetooth" => spawn_detached("blueman-manager", &[]),
-        "lock" => spawn_detached("cinnamon-screensaver-command", &["-l"]),
-        // Luôn hiện hộp thoại xác nhận của Cinnamon để tránh mất tài liệu đang mở
-        "reboot" => spawn_detached("cinnamon-session-quit", &["--reboot"]),
-        "poweroff" => spawn_detached("cinnamon-session-quit", &["--power-off"]),
-        "logout" => spawn_detached("cinnamon-session-quit", &["--logout"]),
+        "accent" => spawn_detached("/usr/local/bin/caramos-help", &["--accent-picker"]),
+        "restore-look" => spawn_detached("/usr/local/bin/caramos-ui", &["restore-look"]),
+        "settings" => match de {
+            DesktopEnv::Gnome => spawn_detached("gnome-control-center", &[]),
+            DesktopEnv::Xfce => spawn_detached("xfce4-settings-manager", &[]),
+            _ => spawn_detached("cinnamon-settings", &[]),
+        },
+        "network" => match de {
+            DesktopEnv::Gnome => spawn_detached("gnome-control-center", &["wifi"]),
+            DesktopEnv::Xfce => spawn_detached("nm-connection-editor", &[]),
+            _ => spawn_detached("cinnamon-settings", &["network"]),
+        },
+        "bluetooth" => match de {
+            DesktopEnv::Gnome => spawn_detached("gnome-control-center", &["bluetooth"]),
+            _ => spawn_detached("blueman-manager", &[]),
+        },
+        "lock" => match de {
+            DesktopEnv::Gnome => spawn_detached("loginctl", &["lock-session"]),
+            DesktopEnv::Xfce => spawn_detached("xflock4", &[]),
+            _ => spawn_detached("cinnamon-screensaver-command", &["-l"]),
+        },
+        "reboot" => match de {
+            DesktopEnv::Gnome => spawn_detached("gnome-session-quit", &["--reboot"]),
+            DesktopEnv::Xfce => spawn_detached("xfce4-session-logout", &["--reboot"]),
+            _ => spawn_detached("cinnamon-session-quit", &["--reboot"]),
+        },
+        "poweroff" => match de {
+            DesktopEnv::Gnome => spawn_detached("gnome-session-quit", &["--power-off"]),
+            DesktopEnv::Xfce => spawn_detached("xfce4-session-logout", &["--halt"]),
+            _ => spawn_detached("cinnamon-session-quit", &["--power-off"]),
+        },
+        "logout" => match de {
+            DesktopEnv::Gnome => spawn_detached("gnome-session-quit", &["--logout"]),
+            DesktopEnv::Xfce => spawn_detached("xfce4-session-logout", &["--logout"]),
+            _ => spawn_detached("cinnamon-session-quit", &["--logout"]),
+        },
         _ => {
             return Err(CaramUiError::InvalidArgs(format!(
                 "Hành động Control Center không được phép: '{}'",
@@ -598,6 +782,7 @@ pub fn run_control_command(action: ControlAction) -> Result<(), CaramUiError> {
             Ok(())
         }
         ControlAction::SetAccent { hex } => set_accent_color(&hex),
+        ControlAction::TogglePanelLayout => toggle_panel_layout(),
         ControlAction::SetPower { profile } => set_power_profile(&profile),
         ControlAction::SetVolume { percent } => {
             set_volume(percent);
@@ -666,15 +851,17 @@ fn copy_skel_missing(src: &Path, dst: &Path) {
     }
 }
 
-pub(crate) fn patch_lightdm_conf_for_live(raw: &str) -> String {
+pub(crate) fn patch_lightdm_conf_for_live(raw: &str, session: &str) -> String {
     let mut out = Vec::new();
     let mut in_seat = false;
     let mut injected = false;
-    let live_block = [
+    let autologin_sess = format!("autologin-session={}", session);
+    let user_sess = format!("user-session={}", session);
+    let live_block: [&str; 6] = [
         "autologin-user=user",
         "autologin-user-timeout=0",
-        "autologin-session=cinnamon",
-        "user-session=cinnamon",
+        &autologin_sess,
+        &user_sess,
         "greeter-session=slick-greeter",
         "greeter-hide-users=false",
     ];
@@ -720,6 +907,66 @@ pub(crate) fn patch_lightdm_conf_for_live(raw: &str) -> String {
         for item in live_block {
             out.push(item.to_string());
         }
+    }
+    format!("{}\n", out.join("\n"))
+}
+
+pub(crate) fn patch_gdm3_conf_for_live(raw: &str) -> String {
+    let mut out = Vec::new();
+    let mut in_daemon = false;
+    let mut injected = false;
+    let live_block = [
+        "WaylandEnable=true",
+        "AutomaticLoginEnable=True",
+        "AutomaticLogin=user",
+    ];
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            if in_daemon && !injected {
+                for item in live_block {
+                    out.push(item.to_string());
+                }
+                injected = true;
+            }
+            in_daemon = trimmed == "[daemon]";
+            out.push(line.to_string());
+            continue;
+        }
+        if in_daemon
+            && (trimmed.starts_with("AutomaticLoginEnable=")
+                || trimmed.starts_with("AutomaticLogin=")
+                || trimmed.starts_with("WaylandEnable="))
+        {
+            continue;
+        }
+        out.push(line.to_string());
+    }
+
+    if in_daemon && !injected {
+        for item in live_block {
+            out.push(item.to_string());
+        }
+    } else if !injected {
+        out.push("[daemon]".to_string());
+        for item in live_block {
+            out.push(item.to_string());
+        }
+    }
+    format!("{}\n", out.join("\n"))
+}
+
+pub(crate) fn clean_gdm3_conf_post_install(raw: &str) -> String {
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.eq_ignore_ascii_case("AutomaticLoginEnable=True")
+            || trimmed == "AutomaticLogin=user"
+        {
+            continue;
+        }
+        out.push(line);
     }
     format!("{}\n", out.join("\n"))
 }
@@ -788,15 +1035,31 @@ pub fn run_live_setup() -> Result<(), CaramUiError> {
 
     let live_home = Path::new("/home/user");
     copy_skel_missing(Path::new("/etc/skel"), live_home);
-    let _ = atomic_write_bytes(&live_home.join(".dmrc"), b"[Desktop]\nSession=cinnamon\n");
-    let _ = run_quiet("chown", &["-R", "user:user", "/home/user"]);
 
-    // Ghi hồ sơ AccountsService để Slick Greeter và LightDM nhận diện `user` + phiên `cinnamon` ngay lập tức
-    let accounts_user = "[User]\nSession=cinnamon\nXSession=cinnamon\nSystemAccount=false\n";
-    let _ = atomic_write_bytes(
-        Path::new("/var/lib/AccountsService/users/user"),
-        accounts_user.as_bytes(),
-    );
+    let edition = fs::read_to_string("/etc/caramos-edition")
+        .ok()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "desktop".to_string());
+    let session_name = match edition.as_str() {
+        "education" => "xfce",
+        "server" => "none",
+        _ => "gnome",
+    };
+
+    if session_name != "none" {
+        let dmrc = format!("[Desktop]\nSession={}\n", session_name);
+        let _ = atomic_write_bytes(&live_home.join(".dmrc"), dmrc.as_bytes());
+        let accounts_user = format!(
+            "[User]\nSession={s}\nXSession={s}\nSystemAccount=false\n",
+            s = session_name
+        );
+        let _ = atomic_write_bytes(
+            Path::new("/var/lib/AccountsService/users/user"),
+            accounts_user.as_bytes(),
+        );
+    }
+    let _ = run_quiet("chown", &["-R", "user:user", "/home/user"]);
 
     for grp in [
         "sudo",
@@ -839,9 +1102,31 @@ polkit.addRule(function(action, subject) {
         0o644,
     );
 
-    let pam_autologin = Path::new("/etc/pam.d/lightdm-autologin");
-    if !pam_autologin.is_file() {
-        let pam_content = r##"#%PAM-1.0
+    if !user_exists("user") {
+        let _ = fs::remove_file("/etc/lightdm/lightdm.conf.d/60-caramos-live-autologin.conf");
+        return Err(CaramUiError::SystemCommand(
+            "Không tìm thấy tài khoản Live 'user' trong /etc/passwd".to_string(),
+        ));
+    }
+
+    match edition.as_str() {
+        "desktop" => {
+            let gdm_conf = Path::new("/etc/gdm3/daemon.conf");
+            let existing = fs::read_to_string(gdm_conf).unwrap_or_default();
+            let patched = patch_gdm3_conf_for_live(&existing);
+            atomic_write_bytes(gdm_conf, patched.as_bytes())?;
+        }
+        "server" => {
+            let getty_dropin = "[Service]\nExecStart=\nExecStart=-/sbin/agetty --autologin user --noclear %I $TERM\n";
+            atomic_write_bytes(
+                Path::new("/etc/systemd/system/getty@tty1.service.d/caramos-live-autologin.conf"),
+                getty_dropin.as_bytes(),
+            )?;
+        }
+        _ => {
+            let pam_autologin = Path::new("/etc/pam.d/lightdm-autologin");
+            if !pam_autologin.is_file() {
+                let pam_content = r##"#%PAM-1.0
 auth      requisite pam_nologin.so
 auth      required  pam_succeed_if.so user != root quiet_success
 auth      required  pam_permit.so
@@ -854,35 +1139,33 @@ session   required  pam_env.so readenv=1 envfile=/etc/default/locale
 session   optional  pam_gnome_keyring.so auto_start
 @include common-password
 "##;
-        let _ = atomic_write_bytes(pam_autologin, pam_content.as_bytes());
-    }
+                let _ = atomic_write_bytes(pam_autologin, pam_content.as_bytes());
+            }
 
-    if !user_exists("user") {
-        let _ = fs::remove_file("/etc/lightdm/lightdm.conf.d/60-caramos-live-autologin.conf");
-        return Err(CaramUiError::SystemCommand(
-            "Không tìm thấy tài khoản Live 'user' trong /etc/passwd".to_string(),
-        ));
-    }
+            let autologin = format!(
+                "[Seat:*]\n\
+                 pam-service=lightdm\n\
+                 pam-autologin-service=lightdm-autologin\n\
+                 pam-greeter-service=lightdm-greeter\n\
+                 autologin-user=user\n\
+                 autologin-user-timeout=0\n\
+                 autologin-session={s}\n\
+                 user-session={s}\n\
+                 greeter-session=slick-greeter\n\
+                 greeter-hide-users=false\n",
+                s = session_name
+            );
+            atomic_write_bytes(
+                Path::new("/etc/lightdm/lightdm.conf.d/60-caramos-live-autologin.conf"),
+                autologin.as_bytes(),
+            )?;
 
-    let autologin = "[Seat:*]\n\
-        pam-service=lightdm\n\
-        pam-autologin-service=lightdm-autologin\n\
-        pam-greeter-service=lightdm-greeter\n\
-        autologin-user=user\n\
-        autologin-user-timeout=0\n\
-        autologin-session=cinnamon\n\
-        user-session=cinnamon\n\
-        greeter-session=slick-greeter\n\
-        greeter-hide-users=false\n";
-    atomic_write_bytes(
-        Path::new("/etc/lightdm/lightdm.conf.d/60-caramos-live-autologin.conf"),
-        autologin.as_bytes(),
-    )?;
-
-    let main_lightdm = Path::new("/etc/lightdm/lightdm.conf");
-    if let Ok(raw_ldm) = fs::read_to_string(main_lightdm) {
-        let patched_ldm = patch_lightdm_conf_for_live(&raw_ldm);
-        let _ = atomic_write_bytes(main_lightdm, patched_ldm.as_bytes());
+            let main_lightdm = Path::new("/etc/lightdm/lightdm.conf");
+            if let Ok(raw_ldm) = fs::read_to_string(main_lightdm) {
+                let patched_ldm = patch_lightdm_conf_for_live(&raw_ldm, session_name);
+                let _ = atomic_write_bytes(main_lightdm, patched_ldm.as_bytes());
+            }
+        }
     }
     Ok(())
 }
@@ -922,9 +1205,57 @@ pub fn run_ensure_lotus_users() -> Result<(), CaramUiError> {
     Ok(())
 }
 
-/// Cài đặt GRUB2 hoàn toàn ngoại tuyến trong Calamares cho cả UEFI Secure Boot (`\EFI\debian` + `--removable`)
-/// lẫn Legacy BIOS (không cần tải `grub-pc` / `grub-efi-amd64` qua Internet).
+/// Suy ra thiết bị đĩa cha từ phân vùng gốc (ví dụ `/dev/nvme0n1p2` -> `/dev/nvme0n1`, `/dev/vda2` -> `/dev/vda`).
+pub(crate) fn derive_parent_disk(partition: &str) -> Option<String> {
+    let trimmed = partition.trim();
+    if !trimmed.starts_with("/dev/") {
+        return None;
+    }
+    let dev = trimmed.strip_prefix("/dev/")?;
+    if dev.starts_with("nvme") || dev.starts_with("mmcblk") || dev.starts_with("loop") {
+        if let Some((base, part)) = dev.rsplit_once('p') {
+            if !base.is_empty() && !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()) {
+                return Some(format!("/dev/{}", base));
+            }
+        }
+        return Some(trimmed.to_string());
+    }
+    let base = dev.trim_end_matches(|c: char| c.is_ascii_digit());
+    if base.is_empty() {
+        None
+    } else {
+        Some(format!("/dev/{}", base))
+    }
+}
+
+fn detect_root_parent_disk() -> Option<String> {
+    if let Some(src) = cmd_stdout("findmnt", &["-no", "SOURCE", "/"]) {
+        if let Some(disk) = derive_parent_disk(&src) {
+            return Some(disk);
+        }
+    }
+    if let Some(pk) = cmd_stdout("lsblk", &["-no", "PKNAME", "/"]) {
+        let first = pk.lines().next().map(str::trim).unwrap_or("");
+        if !first.is_empty() {
+            return Some(format!("/dev/{}", first));
+        }
+    }
+    None
+}
+
+/// Cài đặt Bootloader hoàn toàn ngoại tuyến trong Calamares/Server Installer cho cả
+/// UEFI Secure Boot (`\EFI\debian` + `--removable`), Legacy BIOS (`i386-pc`) và Limine (`--bootloader limine`).
 pub fn run_install_bootloader() -> Result<(), CaramUiError> {
+    let target_disk = detect_root_parent_disk();
+    let bootloader = fs::read_to_string("/etc/caramos-bootloader")
+        .ok()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_else(|| "grub".to_string());
+
+    if bootloader == "limine" {
+        return crate::system_guards::install_limine_bootloader(target_disk.as_deref());
+    }
+
     if Path::new("/sys/firmware/efi").is_dir() && Path::new("/boot/efi").is_dir() {
         let _ = run_quiet(
             "grub-install",
@@ -943,6 +1274,11 @@ pub fn run_install_bootloader() -> Result<(), CaramUiError> {
                 "--bootloader-id=caramos",
                 "--removable",
             ],
+        );
+    } else if let Some(ref disk) = target_disk {
+        let _ = run_quiet(
+            "grub-install",
+            &["--target=i386-pc", "--recheck", disk.as_str()],
         );
     }
     if Path::new("/usr/sbin/update-grub").is_file() {
@@ -1210,6 +1546,8 @@ pub fn run_post_install() -> Result<(), CaramUiError> {
         "/etc/systemd/system/multi-user.target.wants/caramos-live-setup.service",
         "/etc/systemd/system/graphical.target.wants/caramos-live-setup.service",
         "/etc/systemd/system/lightdm.service.d/10-caramos-live-order.conf",
+        "/etc/systemd/system/gdm3.service.d/10-caramos-live-order.conf",
+        "/etc/systemd/system/getty@tty1.service.d/caramos-live-autologin.conf",
     ] {
         let _ = fs::remove_file(live_artifact);
     }
@@ -1219,6 +1557,13 @@ pub fn run_post_install() -> Result<(), CaramUiError> {
         let cleaned = clean_lightdm_conf_post_install(&raw_ldm);
         if cleaned != raw_ldm {
             let _ = atomic_write_bytes(main_lightdm, cleaned.as_bytes());
+        }
+    }
+    let main_gdm = Path::new("/etc/gdm3/daemon.conf");
+    if let Ok(raw_gdm) = fs::read_to_string(main_gdm) {
+        let cleaned = clean_gdm3_conf_post_install(&raw_gdm);
+        if cleaned != raw_gdm {
+            let _ = atomic_write_bytes(main_gdm, cleaned.as_bytes());
         }
     }
     if !user_exists("user") {
@@ -1767,13 +2112,24 @@ pub(crate) fn translate_args_for_xfce4_terminal(args: &[String]) -> Vec<String> 
 }
 
 fn find_fallback_terminal() -> Option<(&'static str, bool)> {
-    for (bin, is_xfce) in [
-        ("/usr/bin/xfce4-terminal", true),
-        ("/usr/bin/gnome-terminal", false),
-        ("/usr/bin/mate-terminal", false),
-        ("/usr/bin/lxterminal", false),
-        ("/usr/bin/xterm", false),
-    ] {
+    let candidates: &[(&str, bool)] = match detect_desktop_env() {
+        DesktopEnv::Gnome => &[
+            ("/usr/bin/kgx", false),
+            ("/usr/bin/ptyxis", false),
+            ("/usr/bin/gnome-terminal", false),
+            ("/usr/bin/xfce4-terminal", true),
+            ("/usr/bin/xterm", false),
+        ],
+        _ => &[
+            ("/usr/bin/xfce4-terminal", true),
+            ("/usr/bin/kgx", false),
+            ("/usr/bin/gnome-terminal", false),
+            ("/usr/bin/mate-terminal", false),
+            ("/usr/bin/lxterminal", false),
+            ("/usr/bin/xterm", false),
+        ],
+    };
+    for &(bin, is_xfce) in candidates {
         if Path::new(bin).is_file() {
             return Some((bin, is_xfce));
         }
@@ -1938,9 +2294,9 @@ mod tests {
         assert!(home.join("Desktop/install-caramos.desktop").is_file());
 
         let ldm = "[LightDM]\n\n[Seat:*]\n#autologin-user=\ngreeter-hide-users=true\n";
-        let live_ldm = patch_lightdm_conf_for_live(ldm);
+        let live_ldm = patch_lightdm_conf_for_live(ldm, "xfce");
         assert!(live_ldm.contains("autologin-user=user\n"));
-        assert!(live_ldm.contains("autologin-session=cinnamon\n"));
+        assert!(live_ldm.contains("autologin-session=xfce\n"));
         assert!(live_ldm.contains("greeter-hide-users=false\n"));
         assert!(!live_ldm.contains("greeter-hide-users=true"));
 
@@ -2045,5 +2401,36 @@ mod tests {
             "10".to_string(),
         ]);
         assert_eq!(mapped, vec!["-x", "htop", "-d", "10"]);
+
+        assert_eq!(
+            derive_parent_disk("/dev/nvme0n1p2"),
+            Some("/dev/nvme0n1".to_string())
+        );
+        assert_eq!(
+            derive_parent_disk("/dev/vda2"),
+            Some("/dev/vda".to_string())
+        );
+        assert_eq!(
+            derive_parent_disk("/dev/mmcblk0p3"),
+            Some("/dev/mmcblk0".to_string())
+        );
+        assert_eq!(derive_parent_disk("UUID=abc"), None);
+
+        let gdm_live = patch_gdm3_conf_for_live("[daemon]\n#WaylandEnable=false\n");
+        assert!(gdm_live.contains("WaylandEnable=true"));
+        assert!(gdm_live.contains("AutomaticLoginEnable=True"));
+        assert!(gdm_live.contains("AutomaticLogin=user"));
+        let gdm_clean = clean_gdm3_conf_post_install(&gdm_live);
+        assert!(!gdm_clean.contains("AutomaticLogin=user"));
+        assert!(gdm_clean.contains("WaylandEnable=true"));
+
+        let ldm_xfce = patch_lightdm_conf_for_live("[Seat:*]\n", "xfce");
+        assert!(ldm_xfce.contains("autologin-session=xfce"));
+        assert!(ldm_xfce.contains("user-session=xfce"));
+
+        assert_eq!(nearest_gnome_accent_name("#f59f22"), "yellow");
+        assert_eq!(nearest_gnome_accent_name("#ed5b00"), "orange");
+        assert_eq!(nearest_gnome_accent_name("#1f4f32"), "green");
+        assert_eq!(nearest_gnome_accent_name("#3584e4"), "blue");
     }
 }

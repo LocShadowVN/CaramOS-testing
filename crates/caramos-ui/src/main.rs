@@ -11,6 +11,7 @@
 )]
 
 mod control;
+mod system_guards;
 mod theme_apply;
 
 use clap::{Parser, Subcommand};
@@ -104,10 +105,32 @@ enum Commands {
         #[arg(long)]
         lang: Option<String>,
     },
-    /// Cài đặt GRUB2 ngoại tuyến (BIOS & UEFI Secure Boot) trong tiến trình Calamares
+    /// Cài đặt Bootloader ngoại tuyến (GRUB2 BIOS/UEFI Secure Boot hoặc Limine)
     InstallBootloader,
-    /// Hoàn tất cấu hình người dùng mới và dọn tệp Live sau khi cài Calamares
+    /// Hoàn tất cấu hình người dùng mới và dọn tệp Live sau khi cài đặt
     PostInstall,
+    /// Đánh dấu phiên khởi động ổn định ≥ 60s để xóa cờ cứu hộ GRUB recordfail
+    BootSuccess,
+    /// Giữ đúng mức âm lượng loa HDMI/USB trên PipeWire khi boot hoặc cắm thiết bị mới
+    SoundLevelGuard,
+    /// Đồng bộ limine.conf từ danh sách kernel /boot và nhận diện Windows EFI
+    SyncLimine,
+    /// Hình nền "Việt Nam mỗi ngày" tự đổi hằng ngày từ Wikimedia Commons
+    DailyWallpaper {
+        #[arg(long)]
+        enable: bool,
+        #[arg(long)]
+        disable: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Khôi phục giao diện thanh tác vụ & chủ đề CaramOS mặc định (XFCE & GNOME)
+    RestoreLook,
+    /// Đổi ngôn ngữ giao diện Education (vi ↔ en SGK Tin học) mà vẫn giữ bộ gõ tiếng Việt Lotus
+    EducationLang {
+        #[arg(long, default_value = "vi")]
+        mode: String,
+    },
     /// Kiểm tra nhanh bản phát hành OTA dạng ANSI trên terminal
     #[command(visible_alias = "updater")]
     Ota {
@@ -521,26 +544,60 @@ fn build_caramos_branding_overlay(
         }
     }
 
-    // 3. Giao diện GRUB2 chuẩn `boot-menu.webp` của CaramOS gốc (`assets/splash.png` + `DejaVu Sans` cỡ lớn + thanh đếm ngược cam vàng)
+    // 3. Giao diện GRUB2 hoa sen 1920x1080 chuẩn CaramOS 1.5.4+ (`background.png` + `select_*.png` + font tiếng Việt)
+    let limine_dir = output_root.join("boot/limine");
+    let bg_bytes = assets_dir
+        .map(|ad| ad.join("grub/background.png"))
+        .filter(|p| p.is_file())
+        .and_then(|p| fs::read(p).ok())
+        .or_else(|| {
+            assets_dir
+                .map(|ad| ad.join("splash.png"))
+                .filter(|p| p.is_file())
+                .and_then(|p| fs::read(p).ok())
+        })
+        .unwrap_or_else(|| dark_bytes.clone());
     let splash_bytes = assets_dir
         .map(|ad| ad.join("splash.png"))
         .filter(|p| p.is_file())
         .and_then(|p| fs::read(p).ok())
-        .unwrap_or_else(|| dark_bytes.clone());
+        .unwrap_or_else(|| bg_bytes.clone());
+    atomic_write_bytes(&grub_dir.join("background.png"), &bg_bytes)?;
     atomic_write_bytes(&grub_dir.join("splash.png"), &splash_bytes)?;
-    atomic_write_bytes(&grub_dir.join("background.png"), &splash_bytes)?;
+    atomic_write_bytes(&limine_dir.join("background.png"), &bg_bytes)?;
 
     let mut has_dejavu_pf2 = false;
+    let mut has_select_pixmaps = false;
+    let mut has_mono_pf2 = false;
     if let Some(ad) = assets_dir {
-        for pf2 in ["dejavu-sans-18.pf2", "dejavu-sans-bold-24.pf2"] {
+        for pf2 in [
+            "dejavu-sans-18.pf2",
+            "dejavu-sans-bold-24.pf2",
+            "dejavu-sans-mono-20.pf2",
+        ] {
             let src = ad.join("grub").join(pf2);
             if src.is_file() {
                 if let Ok(raw) = fs::read(&src) {
                     atomic_write_bytes(&grub_dir.join(pf2), &raw)?;
-                    has_dejavu_pf2 = true;
+                    if pf2 == "dejavu-sans-mono-20.pf2" {
+                        has_mono_pf2 = true;
+                    } else {
+                        has_dejavu_pf2 = true;
+                    }
                 }
             }
         }
+        let mut copied_sel = 0usize;
+        for sel in ["select_c.png", "select_w.png"] {
+            let src = ad.join("grub").join(sel);
+            if src.is_file() {
+                if let Ok(raw) = fs::read(&src) {
+                    atomic_write_bytes(&grub_dir.join(sel), &raw)?;
+                    copied_sel += 1;
+                }
+            }
+        }
+        has_select_pixmaps = copied_sel == 2;
     }
 
     let (menu_font, msg_font) = if has_dejavu_pf2 {
@@ -548,58 +605,75 @@ fn build_caramos_branding_overlay(
     } else {
         ("Unifont Regular 16", "Unifont Regular 16")
     };
+    let term_font = if has_mono_pf2 {
+        "DejaVu Sans Mono Regular 20"
+    } else {
+        "Unifont Regular 16"
+    };
+    let select_line = if has_select_pixmaps {
+        "    selected_item_pixmap_style = \"select_*.png\"\n"
+    } else {
+        ""
+    };
     let grub_theme = format!(
-        r##"desktop-image: "splash.png"
-desktop-image-scale-method: "padding"
-desktop-color: "#000000"
+        r##"desktop-image: "background.png"
+desktop-image-scale-method: "crop"
+desktop-image-h-align: "center"
+desktop-image-v-align: "center"
+desktop-color: "#0b0d12"
 title-text: ""
 message-font: "{msg}"
-terminal-font: "Unifont Regular 16"
+message-color: "#d9d4cc"
+terminal-font: "{term}"
+terminal-left: "0"
+terminal-top: "0"
+terminal-width: "100%"
+terminal-height: "100%"
+terminal-border: "0"
 
 + boot_menu {{
-    left = 8%
-    width = 84%
-    top = 52%
-    height = 48%-92
+    left = 7%
+    width = 860
+    top = 34%
+    height = 66%-110
     item_font = "{item}"
     selected_item_font = "{item}"
-    item_color = "#b4b4b4"
+    item_color = "#cfc9c0"
     selected_item_color = "#f6a623"
-    item_height = 34
-    item_padding = 0
+{sel}    item_height = 40
+    item_padding = 8
     item_spacing = 4
     icon_width = 0
     icon_height = 0
     item_icon_space = 0
+    scrollbar = false
 }}
 
-+ progress_bar {{
++ label {{
     id = "__timeout__"
-    left = 15%
-    width = 70%
-    top = 100%-88
+    left = 7%
+    width = 860
+    top = 100%-104
     height = 28
     font = "{msg}"
-    text_color = "#000000"
-    fg_color = "#f6a623"
-    bg_color = "#a8a8a8"
-    border_color = "#ffffff"
+    color = "#e8e2d8"
     text = "CaramOS tự khởi động sau %d giây"
 }}
 
 + label {{
-    top = 100%-48
-    left = 0
-    width = 100%
+    left = 7%
+    width = 860
+    top = 100%-66
     height = 26
-    align = "center"
-    color = "#ffffff"
     font = "{msg}"
-    text = "Enter: khởi động · e: tùy chọn · c: dòng lệnh (Esc để quay lại)"
+    color = "#99938a"
+    text = "Enter: khởi động · e: sửa lệnh khởi động · c: dòng lệnh (Esc để quay lại)"
 }}
 "##,
         item = menu_font,
-        msg = msg_font
+        msg = msg_font,
+        term = term_font,
+        sel = select_line,
     );
     atomic_write_bytes(&grub_dir.join("theme.txt"), grub_theme.as_bytes())?;
 
@@ -1014,7 +1088,7 @@ Comment=Đồng bộ giao diện, biểu tượng Màn hình nền và thư mụ
 Exec=/usr/local/bin/caramos-ui apply-theme
 X-GNOME-Autostart-enabled=true
 NoDisplay=true
-OnlyShowIn=X-Cinnamon;
+OnlyShowIn=GNOME;XFCE;X-Cinnamon;
 "##,
         ),
         (
@@ -1026,7 +1100,7 @@ Exec=/usr/local/bin/caramos-driver-check --autostart
 X-GNOME-Autostart-enabled=true
 X-GNOME-Autostart-Delay=2
 NoDisplay=true
-OnlyShowIn=X-Cinnamon;
+OnlyShowIn=GNOME;XFCE;X-Cinnamon;
 "##,
         ),
         (
@@ -1038,7 +1112,7 @@ Exec=/usr/local/bin/caramos-help --first-boot-guide
 X-GNOME-Autostart-enabled=true
 X-GNOME-Autostart-Delay=4
 NoDisplay=true
-OnlyShowIn=X-Cinnamon;
+OnlyShowIn=GNOME;XFCE;X-Cinnamon;
 "##,
         ),
         (
@@ -1046,11 +1120,11 @@ OnlyShowIn=X-Cinnamon;
             r##"[Desktop Entry]
 Type=Application
 Name=CaramOS Update Notifier
-Exec=/usr/local/bin/caramos-update-center --check
+Exec=/usr/local/bin/caramos-update-center --auto-check
 X-GNOME-Autostart-enabled=true
 X-GNOME-Autostart-Delay=25
 NoDisplay=true
-OnlyShowIn=X-Cinnamon;
+OnlyShowIn=GNOME;XFCE;X-Cinnamon;
 "##,
         ),
     ];
@@ -1181,6 +1255,16 @@ fn main() -> ExitCode {
         } => control::run_calamares(display.as_deref(), xauthority.as_deref(), lang.as_deref()),
         Commands::InstallBootloader => control::run_install_bootloader(),
         Commands::PostInstall => control::run_post_install(),
+        Commands::BootSuccess => system_guards::run_boot_success(),
+        Commands::SoundLevelGuard => system_guards::run_sound_level_guard(),
+        Commands::SyncLimine => system_guards::run_sync_limine(),
+        Commands::DailyWallpaper {
+            enable,
+            disable,
+            dry_run,
+        } => system_guards::run_daily_wallpaper(enable, disable, dry_run),
+        Commands::RestoreLook => system_guards::run_restore_look(),
+        Commands::EducationLang { mode } => system_guards::run_education_lang(&mode),
         Commands::Ota { endpoint, dry_run } => run_ota_tui(&endpoint, dry_run),
     };
 
@@ -1223,6 +1307,24 @@ mod tests {
             .path()
             .join("usr/share/backgrounds/caramos/indigo-night.png")
             .is_file());
+        assert!(dir
+            .path()
+            .join("boot/grub/themes/caramos/background.png")
+            .is_file());
+        assert!(dir
+            .path()
+            .join("boot/grub/themes/caramos/select_c.png")
+            .is_file());
+        assert!(dir
+            .path()
+            .join("boot/grub/themes/caramos/dejavu-sans-mono-20.pf2")
+            .is_file());
+        assert!(dir.path().join("boot/limine/background.png").is_file());
+        let grub_txt =
+            fs::read_to_string(dir.path().join("boot/grub/themes/caramos/theme.txt")).unwrap();
+        assert!(grub_txt.contains("desktop-image-scale-method: \"crop\""));
+        assert!(grub_txt.contains("selected_item_pixmap_style = \"select_*.png\""));
+        assert!(grub_txt.contains("terminal-width: \"100%\""));
         assert!(dir
             .path()
             .join("boot/grub/themes/caramos/splash.png")

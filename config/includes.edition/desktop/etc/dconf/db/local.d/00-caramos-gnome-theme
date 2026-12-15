@@ -1,0 +1,38 @@
+# CaramOS Desktop (GNOME Wayland) — Giao diện, phông chữ, phím tắt quen thuộc Windows
+[org/gnome/desktop/interface]
+font-name='Be Vietnam Pro 10'
+document-font-name='Be Vietnam Pro 10'
+icon-theme='Tela-circle-light'
+cursor-theme='Bibata-Modern-Classic'
+color-scheme='default'
+accent-color='yellow'
+clock-show-date=true
+clock-format='24h'
+enable-hot-corners=false
+
+[org/gnome/desktop/background]
+picture-uri='file:///usr/share/backgrounds/caramos/03-sage-mist-2k.jpg'
+picture-uri-dark='file:///usr/share/backgrounds/caramos/02-indigo-night-2k.jpg'
+picture-options='zoom'
+
+[org/gnome/desktop/screensaver]
+picture-uri='file:///usr/share/backgrounds/caramos/02-indigo-night-2k.jpg'
+picture-options='zoom'
+
+[org/gnome/desktop/wm/preferences]
+titlebar-font='Be Vietnam Pro Semi-Bold 10'
+button-layout=':minimize,maximize,close'
+
+[org/gnome/mutter]
+center-new-windows=true
+
+[org/gnome/desktop/input-sources]
+sources=[('xkb', 'us')]
+
+[org/gnome/settings-daemon/plugins/media-keys]
+screensaver=['<Super>l']
+home=['<Super>e']
+logout=['<Control><Alt>Delete']
+
+[org/gnome/shell/keybindings]
+show-screenshot-ui=['Print', '<Shift><Super>s']

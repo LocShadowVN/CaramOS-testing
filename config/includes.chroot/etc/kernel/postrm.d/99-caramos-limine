@@ -1,0 +1,8 @@
+#!/bin/sh
+set -e
+if [ -f /etc/caramos-bootloader ] && [ "$(tr -d ' \t\r\n' < /etc/caramos-bootloader)" = "limine" ]; then
+    if [ -x /usr/local/bin/caramos-ui ]; then
+        /usr/local/bin/caramos-ui sync-limine || true
+    fi
+fi
+exit 0

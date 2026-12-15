@@ -12,9 +12,10 @@
 
 mod caramos_assets;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -57,8 +58,66 @@ struct Cli {
     command: Commands,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Edition {
+    Desktop,
+    Education,
+    Server,
+}
+
+impl Edition {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Desktop => "desktop",
+            Self::Education => "education",
+            Self::Server => "server",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Desktop => "Desktop GNOME",
+            Self::Education => "Education XFCE",
+            Self::Server => "Server",
+        }
+    }
+
+    pub fn variant_label(self) -> &'static str {
+        match self {
+            Self::Desktop => "Desktop (GNOME Wayland)",
+            Self::Education => "Education (XFCE)",
+            Self::Server => "Server",
+        }
+    }
+
+    pub fn is_graphical(self) -> bool {
+        !matches!(self, Self::Server)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Bootloader {
+    Grub,
+    Limine,
+}
+
+impl Bootloader {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Grub => "grub",
+            Self::Limine => "limine",
+        }
+    }
+}
+
 #[derive(Debug, Args)]
 struct BuildConfig {
+    #[arg(long, value_enum, default_value_t = Edition::Desktop)]
+    edition: Edition,
+    #[arg(long, value_enum, default_value_t = Bootloader::Grub)]
+    bootloader: Bootloader,
+    #[arg(long)]
+    limine_dir: Option<PathBuf>,
     #[arg(long, default_value = "amd64")]
     arch: String,
     #[arg(long, default_value = "trixie")]
@@ -75,14 +134,16 @@ struct BuildConfig {
     work_dir: PathBuf,
     #[arg(long)]
     includes_dir: Option<PathBuf>,
+    #[arg(long)]
+    edition_includes_dir: Option<PathBuf>,
     #[arg(long = "extra-overlay")]
     extra_overlays: Vec<PathBuf>,
     #[arg(long = "extra-deb")]
     extra_debs: Vec<PathBuf>,
     #[arg(long = "stage-bin")]
     stage_bins: Vec<PathBuf>,
-    #[arg(long, default_value = "config/packages.txt")]
-    packages_file: PathBuf,
+    #[arg(long)]
+    packages_file: Option<PathBuf>,
     #[arg(long)]
     output_iso: Option<PathBuf>,
     #[arg(long)]
@@ -130,14 +191,37 @@ impl BuildConfig {
         default_inc.is_dir().then_some(default_inc)
     }
 
+    fn effective_edition_includes_dir(&self) -> Option<PathBuf> {
+        if let Some(ref inc) = self.edition_includes_dir {
+            return Some(inc.clone());
+        }
+        let default_inc = PathBuf::from("config/includes.edition").join(self.edition.as_str());
+        default_inc.is_dir().then_some(default_inc)
+    }
+
+    fn effective_packages_files(&self) -> Vec<PathBuf> {
+        if let Some(ref pf) = self.packages_file {
+            return vec![pf.clone()];
+        }
+        let base = PathBuf::from("config/packages/base.txt");
+        let ed = PathBuf::from(format!("config/packages/{}.txt", self.edition.as_str()));
+        if base.is_file() && ed.is_file() {
+            return vec![base, ed];
+        }
+        vec![PathBuf::from("config/packages.txt")]
+    }
+
     fn effective_output_iso(&self) -> PathBuf {
         if let Some(ref out) = self.output_iso {
             return out.clone();
         }
         let ver = self.effective_version();
         self.work_dir.join(format!(
-            "CaramOS-{}-debian-{}-{}.iso",
-            ver, self.suite, self.arch
+            "CaramOS-{}-{}-debian-{}-{}.iso",
+            ver,
+            self.edition.as_str(),
+            self.suite,
+            self.arch
         ))
     }
 }
@@ -303,6 +387,24 @@ fn parse_packages_file(path: &Path) -> Result<Vec<String>, CaramCtlError> {
         ));
     }
     Ok(pkgs)
+}
+
+fn parse_packages_files(paths: &[PathBuf]) -> Result<Vec<String>, CaramCtlError> {
+    let mut seen = HashSet::new();
+    let mut merged = Vec::new();
+    for path in paths {
+        for pkg in parse_packages_file(path)? {
+            if seen.insert(pkg.clone()) {
+                merged.push(pkg);
+            }
+        }
+    }
+    if merged.is_empty() {
+        return Err(CaramCtlError::InvalidConfig(
+            "Danh mục gói Debian rỗng".to_string(),
+        ));
+    }
+    Ok(merged)
 }
 
 const KNOWN_LEGACY_RELPATHS: &[&str] = &[
@@ -1616,7 +1718,7 @@ Name=Fcitx 5
 Exec=/usr/bin/fcitx5 -d --replace
 X-GNOME-Autostart-enabled=true
 NoDisplay=true
-OnlyShowIn=X-Cinnamon;
+OnlyShowIn=GNOME;XFCE;X-Cinnamon;
 "##;
         atomic_write_file(
             &rootfs.join("etc/xdg/autostart/org.fcitx.Fcitx5.desktop"),
@@ -1865,7 +1967,8 @@ impl IsoBuildPipeline {
     }
 
     fn run<W: Write>(&self, writer: &mut W) -> Result<(), CaramCtlError> {
-        let packages = parse_packages_file(&self.config.packages_file)?;
+        let pkg_files = self.config.effective_packages_files();
+        let packages = parse_packages_files(&pkg_files)?;
         fs::create_dir_all(&self.rootfs_dir).map_err(|e| CaramCtlError::Io {
             context: format!("Tạo '{}'", self.rootfs_dir.display()),
             source: e,
@@ -1878,8 +1981,10 @@ impl IsoBuildPipeline {
         let version = self.config.effective_version();
         let _ = writeln!(
             writer,
-            "▶ [STAGE 1] Bootstrap CaramOS {} — Debian {} ({}) với {} gói (dry_run={})",
+            "▶ [STAGE 1] Bootstrap CaramOS {} [{} / {}] — Debian {} ({}) với {} gói (dry_run={})",
             version,
+            self.config.edition.display_name(),
+            self.config.bootloader.as_str(),
             self.config.suite,
             self.config.arch,
             packages.len(),
@@ -1928,9 +2033,19 @@ impl IsoBuildPipeline {
             let count = copy_directory_tree_overlay(&inc, &self.rootfs_dir)?;
             let _ = writeln!(
                 writer,
-                "  ✔ Đã sao chép {} tệp từ '{}'.",
+                "  ✔ Đã sao chép {} tệp nền tảng từ '{}'.",
                 count,
                 inc.display()
+            );
+        }
+        if let Some(ed_inc) = self.config.effective_edition_includes_dir() {
+            let count = copy_directory_tree_overlay(&ed_inc, &self.rootfs_dir)?;
+            let _ = writeln!(
+                writer,
+                "  ✔ Đã sao chép {} tệp phiên bản '{}' từ '{}'.",
+                count,
+                self.config.edition.as_str(),
+                ed_inc.display()
             );
         }
         for overlay in &self.config.extra_overlays {
@@ -1942,6 +2057,8 @@ impl IsoBuildPipeline {
                 overlay.display()
             );
         }
+
+        self.prune_mismatched_edition_overlay();
 
         let bin_dir = self.rootfs_dir.join("usr/local/bin");
         fs::create_dir_all(&bin_dir).map_err(|e| CaramCtlError::Io {
@@ -1966,7 +2083,9 @@ impl IsoBuildPipeline {
         self.write_os_release_and_identity(&version, &channel)?;
         self.configure_vietnamese_caramos_defaults()?;
         configure_fastfetch_caramos_logo(&self.rootfs_dir, &version)?;
-        configure_calamares_post_install(&self.rootfs_dir, &version)?;
+        if self.config.edition.is_graphical() {
+            configure_calamares_post_install(&self.rootfs_dir, &version)?;
+        }
         let staged_debs = stage_and_collect_extra_debs(&self.rootfs_dir, &self.config.extra_debs)?;
 
         let lotus_installed = if !self.config.dry_run {
@@ -1986,167 +2105,212 @@ impl IsoBuildPipeline {
                 &["-o", "DPkg::Lock::Timeout=120", "update"],
                 "apt-get update",
             );
-            let ok = install_fcitx5_lotus_in_chroot(&self.rootfs_dir, &self.config.suite, writer);
-            install_ghostty_in_chroot(
-                &self.rootfs_dir,
-                &self.config.suite,
-                &self.config.arch,
-                writer,
-            )?;
             install_staged_extra_debs(&self.rootfs_dir, &staged_debs, writer)?;
-            caramos_assets::install_caramos_desktop_assets(&self.rootfs_dir, &version, writer)?;
-            configure_ghostty_terminal(&self.rootfs_dir)?;
-            let _ = run_chroot_if_present(
-                &self.rootfs_dir,
-                "/usr/bin/update-alternatives",
-                &[
-                    "--install",
-                    "/usr/bin/x-terminal-emulator",
-                    "x-terminal-emulator",
-                    "/usr/local/bin/caramos-terminal",
-                    "70",
-                ],
-                "update-alternatives install caramos-terminal",
-            );
-            let _ = run_chroot_if_present(
-                &self.rootfs_dir,
-                "/usr/bin/update-alternatives",
-                &[
-                    "--set",
-                    "x-terminal-emulator",
-                    "/usr/local/bin/caramos-terminal",
-                ],
-                "update-alternatives set caramos-terminal",
-            );
-            verify_calamares_in_chroot(&self.rootfs_dir)?;
-            let _ = writeln!(
-                writer,
-                "  ✔ Đã xác thực Calamares (ldd, Qt6 offscreen, settings.conf & branding) trong chroot."
-            );
-            let _ = run_chroot_if_present(
-                &self.rootfs_dir,
-                "/usr/bin/flatpak",
-                &[
-                    "remote-add",
-                    "--if-not-exists",
-                    "--system",
-                    "flathub",
-                    "https://dl.flathub.org/repo/flathub.flatpakrepo",
-                ],
-                "flatpak remote-add flathub",
-            );
-            run_chroot_if_present(&self.rootfs_dir, "/usr/bin/fc-cache", &["-f"], "fc-cache")?;
-            run_chroot_if_present(&self.rootfs_dir, "/usr/sbin/locale-gen", &[], "locale-gen")?;
 
-            // Cài đặt mặc định Plymouth CaramOS (two-step animation) và đóng vào initrd
-            let ply_default = self
-                .rootfs_dir
-                .join("usr/share/plymouth/themes/default.plymouth");
-            if self
-                .rootfs_dir
-                .join("usr/share/plymouth/themes/caramos/caramos.plymouth")
-                .is_file()
-            {
-                let _ = fs::remove_file(&ply_default);
-                #[cfg(unix)]
-                {
-                    let _ = symlink(
-                        "/usr/share/plymouth/themes/caramos/caramos.plymouth",
-                        &ply_default,
-                    );
-                }
+            let ok = if self.config.edition.is_graphical() {
+                let lotus_ok =
+                    install_fcitx5_lotus_in_chroot(&self.rootfs_dir, &self.config.suite, writer);
+                install_ghostty_in_chroot(
+                    &self.rootfs_dir,
+                    &self.config.suite,
+                    &self.config.arch,
+                    writer,
+                )?;
+                caramos_assets::install_caramos_desktop_assets(
+                    &self.rootfs_dir,
+                    self.config.edition,
+                    &version,
+                    writer,
+                )?;
+                configure_ghostty_terminal(&self.rootfs_dir)?;
                 let _ = run_chroot_if_present(
                     &self.rootfs_dir,
-                    "/usr/sbin/plymouth-set-default-theme",
-                    &["-R", "caramos"],
-                    "plymouth-set-default-theme",
+                    "/usr/bin/update-alternatives",
+                    &[
+                        "--install",
+                        "/usr/bin/x-terminal-emulator",
+                        "x-terminal-emulator",
+                        "/usr/local/bin/caramos-terminal",
+                        "70",
+                    ],
+                    "update-alternatives install caramos-terminal",
                 );
+                let _ = run_chroot_if_present(
+                    &self.rootfs_dir,
+                    "/usr/bin/update-alternatives",
+                    &[
+                        "--set",
+                        "x-terminal-emulator",
+                        "/usr/local/bin/caramos-terminal",
+                    ],
+                    "update-alternatives set caramos-terminal",
+                );
+                verify_calamares_in_chroot(&self.rootfs_dir)?;
+                let _ = writeln!(
+                    writer,
+                    "  ✔ Đã xác thực Calamares (ldd, Qt6 offscreen, settings.conf & branding) trong chroot."
+                );
+                let _ = run_chroot_if_present(
+                    &self.rootfs_dir,
+                    "/usr/bin/flatpak",
+                    &[
+                        "remote-add",
+                        "--if-not-exists",
+                        "--system",
+                        "flathub",
+                        "https://dl.flathub.org/repo/flathub.flatpakrepo",
+                    ],
+                    "flatpak remote-add flathub",
+                );
+                run_chroot_if_present(&self.rootfs_dir, "/usr/bin/fc-cache", &["-f"], "fc-cache")?;
+                lotus_ok
+            } else {
+                false
+            };
+
+            run_chroot_if_present(&self.rootfs_dir, "/usr/sbin/locale-gen", &[], "locale-gen")?;
+
+            // Cài đặt mặc định Plymouth CaramOS (chỉ trên các bản có đồ họa) và đóng vào initrd
+            if self.config.edition.is_graphical() {
+                let ply_default = self
+                    .rootfs_dir
+                    .join("usr/share/plymouth/themes/default.plymouth");
+                if self
+                    .rootfs_dir
+                    .join("usr/share/plymouth/themes/caramos/caramos.plymouth")
+                    .is_file()
+                {
+                    let _ = fs::remove_file(&ply_default);
+                    #[cfg(unix)]
+                    {
+                        let _ = symlink(
+                            "/usr/share/plymouth/themes/caramos/caramos.plymouth",
+                            &ply_default,
+                        );
+                    }
+                    let _ = run_chroot_if_present(
+                        &self.rootfs_dir,
+                        "/usr/sbin/plymouth-set-default-theme",
+                        &["-R", "caramos"],
+                        "plymouth-set-default-theme",
+                    );
+                }
             }
             ok
         } else {
-            true
+            self.config.edition.is_graphical()
         };
 
-        write_fcitx5_profile_and_config(&self.rootfs_dir, lotus_installed)?;
-        configure_ghostty_terminal(&self.rootfs_dir)?;
-        self.configure_cinnamon_caramos_desktop()?;
+        if self.config.edition.is_graphical() {
+            write_fcitx5_profile_and_config(&self.rootfs_dir, lotus_installed)?;
+            configure_ghostty_terminal(&self.rootfs_dir)?;
+        }
+        self.configure_edition_desktop()?;
 
         if !self.config.dry_run {
             let _mount_guard = ChrootMountGuard::activate(&self.rootfs_dir);
             let _policy_guard = ChrootPolicyRcGuard::activate(&self.rootfs_dir);
 
-            run_chroot_if_present(
-                &self.rootfs_dir,
-                "/usr/bin/dconf",
-                &["update"],
-                "dconf update",
-            )?;
-            run_chroot_if_present(
-                &self.rootfs_dir,
-                "/usr/bin/glib-compile-schemas",
-                &["/usr/share/glib-2.0/schemas"],
-                "glib-compile-schemas",
-            )?;
-            run_chroot_if_present(
-                &self.rootfs_dir,
-                "/usr/bin/update-desktop-database",
-                &["/usr/share/applications"],
-                "update-desktop-database",
-            )?;
-            for icon_dir in [
-                "/usr/share/icons/hicolor",
-                "/usr/share/icons/Tela-circle",
-                "/usr/share/icons/Tela-circle-light",
-                "/usr/share/icons/Tela-circle-dark",
-            ] {
-                if self
-                    .rootfs_dir
-                    .join(icon_dir.trim_start_matches('/'))
-                    .is_dir()
-                {
+            if self.config.edition.is_graphical() {
+                run_chroot_if_present(
+                    &self.rootfs_dir,
+                    "/usr/bin/dconf",
+                    &["update"],
+                    "dconf update",
+                )?;
+                run_chroot_if_present(
+                    &self.rootfs_dir,
+                    "/usr/bin/glib-compile-schemas",
+                    &["/usr/share/glib-2.0/schemas"],
+                    "glib-compile-schemas",
+                )?;
+                run_chroot_if_present(
+                    &self.rootfs_dir,
+                    "/usr/bin/update-desktop-database",
+                    &["/usr/share/applications"],
+                    "update-desktop-database",
+                )?;
+                for icon_dir in [
+                    "/usr/share/icons/hicolor",
+                    "/usr/share/icons/Tela-circle",
+                    "/usr/share/icons/Tela-circle-light",
+                    "/usr/share/icons/Tela-circle-dark",
+                ] {
+                    if self
+                        .rootfs_dir
+                        .join(icon_dir.trim_start_matches('/'))
+                        .is_dir()
+                    {
+                        let _ = run_chroot_if_present(
+                            &self.rootfs_dir,
+                            "/usr/bin/gtk-update-icon-cache",
+                            &["-f", "-t", icon_dir],
+                            "gtk-update-icon-cache",
+                        );
+                    }
+                }
+                if lotus_installed {
                     let _ = run_chroot_if_present(
                         &self.rootfs_dir,
-                        "/usr/bin/gtk-update-icon-cache",
-                        &["-f", "-t", icon_dir],
-                        "gtk-update-icon-cache",
+                        "/usr/bin/systemd-sysusers",
+                        &[],
+                        "systemd-sysusers",
+                    );
+                    let _ = run_chroot_if_present(
+                        &self.rootfs_dir,
+                        "/usr/sbin/groupadd",
+                        &["-f", "lotus"],
+                        "groupadd lotus",
+                    );
+                    let _ = run_chroot_if_present(
+                        &self.rootfs_dir,
+                        "/usr/bin/systemctl",
+                        &["enable", "fcitx5-lotus-server@user.service"],
+                        "enable fcitx5-lotus-server@user",
                     );
                 }
             }
-            if lotus_installed {
-                let _ = run_chroot_if_present(
-                    &self.rootfs_dir,
-                    "/usr/bin/systemd-sysusers",
-                    &[],
-                    "systemd-sysusers",
-                );
-                let _ = run_chroot_if_present(
-                    &self.rootfs_dir,
-                    "/usr/sbin/groupadd",
-                    &["-f", "lotus"],
-                    "groupadd lotus",
-                );
-                let _ = run_chroot_if_present(
-                    &self.rootfs_dir,
-                    "/usr/bin/systemctl",
-                    &["enable", "fcitx5-lotus-server@user.service"],
-                    "enable fcitx5-lotus-server@user",
-                );
-            }
-            for unit in [
+
+            let common_units: &[&str] = &[
                 "live-config.service",
                 "caramos-live-setup.service",
+                "caramos-boot-success.timer",
                 "NetworkManager.service",
                 "systemd-timesyncd.service",
                 "earlyoom.service",
-                "upower.service",
-                "power-profiles-daemon.service",
-                "cups.service",
-                "avahi-daemon.service",
-                "bluetooth.service",
-                "spice-vdagentd.service",
-                "caramos-lotus-users.service",
                 "caramos-apt-refresh.timer",
-            ] {
+            ];
+            let edition_units: &[&str] = match self.config.edition {
+                Edition::Desktop => &[
+                    "gdm3.service",
+                    "upower.service",
+                    "power-profiles-daemon.service",
+                    "cups.service",
+                    "avahi-daemon.service",
+                    "bluetooth.service",
+                    "spice-vdagentd.service",
+                    "caramos-lotus-users.service",
+                ],
+                Edition::Education => &[
+                    "lightdm.service",
+                    "veyon.service",
+                    "upower.service",
+                    "power-profiles-daemon.service",
+                    "cups.service",
+                    "avahi-daemon.service",
+                    "bluetooth.service",
+                    "spice-vdagentd.service",
+                    "caramos-lotus-users.service",
+                ],
+                Edition::Server => &[
+                    "ssh.service",
+                    "ufw.service",
+                    "fail2ban.service",
+                    "cockpit.socket",
+                    "caramos-server-firstboot.service",
+                ],
+            };
+            for unit in common_units.iter().chain(edition_units.iter()) {
                 let _ = run_chroot_if_present(
                     &self.rootfs_dir,
                     "/usr/bin/systemctl",
@@ -2164,24 +2328,79 @@ impl IsoBuildPipeline {
         Ok(())
     }
 
+    fn prune_mismatched_edition_overlay(&self) {
+        // Loại bỏ tệp di sản Cinnamon không còn dùng trên 3 bản mới (GNOME / XFCE / Server)
+        for rel in [
+            "etc/dconf/db/local.d/00-caramos-theme",
+            "etc/dconf/db/local.d/01-caramos-task17-panel",
+            "etc/dconf/db/local.d/02-caramos-screenshot-keys",
+            "etc/xdg/xdg-cinnamon",
+            "usr/share/cinnamon",
+            "usr/share/cinnamon-background-properties",
+        ] {
+            let p = self.rootfs_dir.join(rel);
+            if p.is_dir() {
+                let _ = fs::remove_dir_all(&p);
+            } else if p.exists() {
+                let _ = fs::remove_file(&p);
+            }
+        }
+        match self.config.edition {
+            Edition::Desktop => {
+                let _ = fs::remove_file(self.rootfs_dir.join("etc/lightdm/slick-greeter.conf"));
+            }
+            Edition::Education => {}
+            Edition::Server => {
+                for rel in [
+                    "etc/lightdm",
+                    "etc/gdm3",
+                    "etc/dconf",
+                    "etc/xdg/autostart",
+                    "etc/xdg/fcitx5",
+                    "etc/xdg/mimeapps.list",
+                    "etc/profile.d/caramos-fcitx5.sh",
+                    "usr/share/backgrounds",
+                    "usr/share/plymouth",
+                    "usr/share/themes",
+                    "usr/share/icons/Tela-circle",
+                    "usr/share/gnome-background-properties",
+                    "usr/share/gnome-shell",
+                ] {
+                    let p = self.rootfs_dir.join(rel);
+                    if p.is_dir() {
+                        let _ = fs::remove_dir_all(&p);
+                    } else if p.exists() {
+                        let _ = fs::remove_file(&p);
+                    }
+                }
+            }
+        }
+    }
+
     fn write_os_release_and_identity(
         &self,
         version: &str,
         channel: &str,
     ) -> Result<(), CaramCtlError> {
+        let edition_id = self.config.edition.as_str();
+        let variant_label = self.config.edition.variant_label();
         let os_release = format!(
-            "PRETTY_NAME=\"CaramOS {v} (Debian 13 Trixie)\"\n\
+            "PRETTY_NAME=\"CaramOS {v} {var} (Debian 13 Trixie)\"\n\
              NAME=\"CaramOS\"\n\
              VERSION_ID=\"{v}\"\n\
              VERSION=\"{v} (Trixie)\"\n\
              VERSION_CODENAME={s}\n\
+             VARIANT=\"{var}\"\n\
+             VARIANT_ID={eid}\n\
              ID=caramos\n\
              ID_LIKE=debian\n\
              HOME_URL=\"https://github.com/LocShadowVN/CaramOS-testing\"\n\
              SUPPORT_URL=\"https://caramos-report.pages.dev\"\n\
              BUG_REPORT_URL=\"https://caramos-report.pages.dev\"\n",
             v = version,
-            s = self.config.suite
+            s = self.config.suite,
+            var = variant_label,
+            eid = edition_id,
         );
         // Chuẩn Debian 13: ghi tệp thật tại /usr/lib/os-release và trỏ symlink /etc/os-release -> ../usr/lib/os-release
         atomic_write_file(
@@ -2205,18 +2424,19 @@ impl IsoBuildPipeline {
 
         let lsb = format!(
             "DISTRIB_ID=CaramOS\nDISTRIB_RELEASE={v}\nDISTRIB_CODENAME={s}\n\
-             DISTRIB_DESCRIPTION=\"CaramOS {v} Cinnamon (Debian 13)\"\n",
+             DISTRIB_DESCRIPTION=\"CaramOS {v} {var} (Debian 13)\"\n",
             v = version,
-            s = self.config.suite
+            s = self.config.suite,
+            var = variant_label,
         );
         atomic_write_file(&self.rootfs_dir.join("etc/lsb-release"), lsb.as_bytes())?;
         atomic_write_file(
             &self.rootfs_dir.join("etc/issue"),
-            format!("CaramOS {} \\n \\l\n\n", version).as_bytes(),
+            format!("CaramOS {} {} \\n \\l\n\n", version, variant_label).as_bytes(),
         )?;
         atomic_write_file(
             &self.rootfs_dir.join("etc/issue.net"),
-            format!("CaramOS {}\n", version).as_bytes(),
+            format!("CaramOS {} {}\n", version, variant_label).as_bytes(),
         )?;
 
         let ver_file = self.rootfs_dir.join("etc/caramos-version");
@@ -2227,10 +2447,21 @@ impl IsoBuildPipeline {
         atomic_write_file(
             &rel_file,
             format!(
-                "VERSION=\"{}\"\nCODENAME=\"{}\"\n",
-                version, self.config.suite
+                "VERSION=\"{}\"\nCODENAME=\"{}\"\nEDITION=\"{}\"\nBOOTLOADER=\"{}\"\n",
+                version,
+                self.config.suite,
+                edition_id,
+                self.config.bootloader.as_str(),
             )
             .as_bytes(),
+        )?;
+        atomic_write_file(
+            &self.rootfs_dir.join("etc/caramos-edition"),
+            format!("{}\n", edition_id).as_bytes(),
+        )?;
+        atomic_write_file(
+            &self.rootfs_dir.join("etc/caramos-bootloader"),
+            format!("{}\n", self.config.bootloader.as_str()).as_bytes(),
         )?;
         let ch_file = self.rootfs_dir.join("etc/caramos-channel");
         if !ch_file.is_file() {
@@ -2284,13 +2515,13 @@ Caramos_Live_User
             0o755,
         )?;
 
-        // Dịch vụ systemd chặn trước AccountsService & LightDM đảm bảo tài khoản `user` & autologin luôn sẵn sàng
+        // Dịch vụ systemd chặn trước AccountsService & Display Manager đảm bảo tài khoản `user` & autologin luôn sẵn sàng
         let live_setup_unit = r##"[Unit]
 Description=CaramOS Live User & Autologin Setup
 ConditionKernelCommandLine=boot=live
 DefaultDependencies=no
 After=local-fs.target systemd-remount-fs.service systemd-sysusers.service live-config.service
-Before=accounts-daemon.service systemd-user-sessions.service display-manager.service lightdm.service
+Before=accounts-daemon.service systemd-user-sessions.service display-manager.service gdm3.service lightdm.service getty@tty1.service
 Wants=local-fs.target
 
 [Service]
@@ -2310,28 +2541,64 @@ WantedBy=multi-user.target graphical.target
             live_setup_unit.as_bytes(),
         )?;
 
-        let lightdm_order = r##"[Unit]
+        let dm_order = r##"[Unit]
 After=live-config.service caramos-live-setup.service systemd-user-sessions.service plymouth-quit.service
 "##;
-        atomic_write_file(
-            &etc.join("systemd/system/lightdm.service.d/10-caramos-live-order.conf"),
-            lightdm_order.as_bytes(),
-        )?;
-
-        // Đăng ký Display Manager chuẩn Debian (`/etc/X11/default-display-manager` + `display-manager.service`)
-        atomic_write_file(
-            &etc.join("X11/default-display-manager"),
-            b"/usr/sbin/lightdm\n",
-        )?;
+        match self.config.edition {
+            Edition::Desktop => {
+                atomic_write_file(
+                    &etc.join("systemd/system/gdm3.service.d/10-caramos-live-order.conf"),
+                    dm_order.as_bytes(),
+                )?;
+                atomic_write_file(
+                    &etc.join("X11/default-display-manager"),
+                    b"/usr/sbin/gdm3\n",
+                )?;
+                #[cfg(unix)]
+                {
+                    let dm_link = etc.join("systemd/system/display-manager.service");
+                    let _ = fs::remove_file(&dm_link);
+                    if let Some(p) = dm_link.parent() {
+                        let _ = fs::create_dir_all(p);
+                    }
+                    let _ = symlink("/lib/systemd/system/gdm3.service", &dm_link);
+                }
+            }
+            Edition::Education => {
+                atomic_write_file(
+                    &etc.join("systemd/system/lightdm.service.d/10-caramos-live-order.conf"),
+                    dm_order.as_bytes(),
+                )?;
+                atomic_write_file(
+                    &etc.join("X11/default-display-manager"),
+                    b"/usr/sbin/lightdm\n",
+                )?;
+                #[cfg(unix)]
+                {
+                    let dm_link = etc.join("systemd/system/display-manager.service");
+                    let _ = fs::remove_file(&dm_link);
+                    if let Some(p) = dm_link.parent() {
+                        let _ = fs::create_dir_all(p);
+                    }
+                    let _ = symlink("/lib/systemd/system/lightdm.service", &dm_link);
+                }
+            }
+            Edition::Server => {
+                let _ = fs::remove_file(etc.join("X11/default-display-manager"));
+                let _ = fs::remove_file(etc.join("systemd/system/display-manager.service"));
+                #[cfg(unix)]
+                {
+                    let default_target = etc.join("systemd/system/default.target");
+                    if let Some(p) = default_target.parent() {
+                        let _ = fs::create_dir_all(p);
+                    }
+                    let _ = fs::remove_file(&default_target);
+                    let _ = symlink("/lib/systemd/system/multi-user.target", &default_target);
+                }
+            }
+        }
         #[cfg(unix)]
         {
-            let dm_link = etc.join("systemd/system/display-manager.service");
-            let _ = fs::remove_file(&dm_link);
-            if let Some(p) = dm_link.parent() {
-                let _ = fs::create_dir_all(p);
-            }
-            let _ = symlink("/lib/systemd/system/lightdm.service", &dm_link);
-
             for target_wants in [
                 "systemd/system/multi-user.target.wants",
                 "systemd/system/graphical.target.wants",
@@ -2371,21 +2638,18 @@ After=live-config.service caramos-live-setup.service systemd-user-sessions.servi
             b"XKBMODEL=\"pc105\"\nXKBLAYOUT=\"us\"\nXKBVARIANT=\"\"\nXKBOPTIONS=\"\"\nBACKSPACE=\"guess\"\n",
         )?;
         atomic_write_file(&etc.join("timezone"), b"Asia/Ho_Chi_Minh\n")?;
-        atomic_write_file(&etc.join("skel/.xinputrc"), b"run_im fcitx5\n")?;
-        atomic_write_file(
-            &etc.join("environment.d/60-fcitx5.conf"),
-            b"GTK_IM_MODULE=fcitx\nQT_IM_MODULE=fcitx\nXMODIFIERS=@im=fcitx\nCLUTTER_IM_MODULE=fcitx\nSDL_IM_MODULE=fcitx\nGLFW_IM_MODULE=ibus\n",
-        )?;
+        if self.config.edition.is_graphical() {
+            atomic_write_file(&etc.join("skel/.xinputrc"), b"run_im fcitx5\n")?;
+            atomic_write_file(
+                &etc.join("environment.d/60-fcitx5.conf"),
+                b"GTK_IM_MODULE=fcitx\nQT_IM_MODULE=fcitx\nXMODIFIERS=@im=fcitx\nCLUTTER_IM_MODULE=fcitx\nSDL_IM_MODULE=fcitx\nGLFW_IM_MODULE=ibus\n",
+            )?;
+        }
         Ok(())
     }
 
-    fn configure_cinnamon_caramos_desktop(&self) -> Result<(), CaramCtlError> {
-        let themes = self.rootfs_dir.join("usr/share/themes");
+    fn configure_edition_desktop(&self) -> Result<(), CaramCtlError> {
         let icons = self.rootfs_dir.join("usr/share/icons");
-        let applets = self.rootfs_dir.join("usr/share/cinnamon/applets");
-
-        let shell_theme = pick_existing_theme(&themes, &["Cinnamon-Delight", "Arc"], "cinnamon");
-        let gtk_theme = pick_existing_theme(&themes, &["Cinnamon-Delight", "Arc"], "gtk-3.0");
         let icon_theme = pick_existing_theme(
             &icons,
             &["Tela-circle-light", "Tela-circle", "Papirus"],
@@ -2396,24 +2660,6 @@ After=live-config.service caramos-live-setup.service systemd-user-sessions.servi
             &["Bibata-Modern-Classic", "breeze_cursors"],
             "cursors",
         );
-        let menu_applet = if applets.join("Cinnamenu@json").is_dir() {
-            "Cinnamenu@json"
-        } else {
-            "menu@cinnamon.org"
-        };
-        let has_cc = applets.join("caramos-control-center@caramos").is_dir();
-        let has_help = applets.join("caramos-help@caramos").is_dir();
-        let right_applets = match (has_cc, has_help) {
-            (true, true) => {
-                "'panel1:right:0:xapp-status@cinnamon.org:3', 'panel1:right:1:systray@cinnamon.org:2', 'panel1:right:2:notifications@cinnamon.org:5', 'panel1:right:3:calendar@cinnamon.org:7', 'panel1:right:4:caramos-control-center@caramos:6', 'panel1:right:5:caramos-help@caramos:8'"
-            }
-            (true, false) => {
-                "'panel1:right:0:xapp-status@cinnamon.org:3', 'panel1:right:1:systray@cinnamon.org:2', 'panel1:right:2:notifications@cinnamon.org:5', 'panel1:right:3:calendar@cinnamon.org:7', 'panel1:right:4:caramos-control-center@caramos:6'"
-            }
-            _ => {
-                "'panel1:right:0:xapp-status@cinnamon.org:3', 'panel1:right:1:systray@cinnamon.org:2', 'panel1:right:2:notifications@cinnamon.org:5', 'panel1:right:3:calendar@cinnamon.org:7', 'panel1:right:4:network@cinnamon.org:4', 'panel1:right:5:sound@cinnamon.org:6', 'panel1:right:6:power@cinnamon.org:8'"
-            }
-        };
         let (ui_font, title_font) = if self
             .rootfs_dir
             .join("usr/share/fonts/truetype/be-vietnam-pro")
@@ -2443,131 +2689,243 @@ After=live-config.service caramos-live-setup.service systemd-user-sessions.servi
             "file:///usr/share/backgrounds/caramos/indigo-night.png"
         };
 
-        let dconf_island = format!(
-            "[org/cinnamon]\n\
-             app-menu-icon-name='/usr/share/pixmaps/caramos-logo.png'\n\
-             system-icon='/usr/share/pixmaps/caramos-logo.png'\n\
-             panels-enabled=['1:0:bottom']\n\
-             panels-autohide=['1:false']\n\
-             panels-height=['1:48']\n\
-             panel-scale-text-icons=false\n\
-             panel-zone-icon-sizes='[{{\"panelId\": 1, \"left\": 32, \"center\": 32, \"right\": 18}}]'\n\
-             panel-zone-symbolic-icon-sizes='[{{\"panelId\": 1, \"left\": 20, \"center\": 20, \"right\": 16}}]'\n\
-             panel-zone-text-sizes='[{{\"panelId\": 1, \"left\": 0.0, \"center\": 0.0, \"right\": 0.0}}]'\n\
-             favorite-apps=@as []\n\
-             enabled-applets=['panel1:left:0:{menu}:0', 'panel1:center:0:grouped-window-list@cinnamon.org:1', {right}]\n\n\
-             [org/cinnamon/theme]\nname='{shell}'\n\n\
-             [org/cinnamon/desktop/interface]\ngtk-theme='{gtk}'\nicon-theme='{icon}'\ncursor-theme='{cursor}'\nfont-name='{font}'\nclock-show-date=true\nclock-use-24h=true\n\n\
-             [org/cinnamon/desktop/background]\npicture-uri='{lwp}'\npicture-options='zoom'\n\n\
-             [org/gnome/desktop/interface]\ngtk-theme='{gtk}'\nicon-theme='{icon}'\ncursor-theme='{cursor}'\nfont-name='{font}'\ncolor-scheme='default'\n\n\
-             [org/gnome/desktop/background]\npicture-uri='{lwp}'\npicture-uri-dark='{dwp}'\npicture-options='zoom'\n\n\
-             [org/gnome/desktop/wm/preferences]\ntheme='{gtk}'\ntitlebar-font='{title_font}'\nbutton-layout=':minimize,maximize,close'\n\n\
-             [org/cinnamon/desktop/wm/preferences]\ntheme='{gtk}'\ntitlebar-font='{title_font}'\nbutton-layout=':minimize,maximize,close'\n",
-            menu = menu_applet,
-            right = right_applets,
-            shell = shell_theme,
-            gtk = gtk_theme,
-            icon = icon_theme,
-            cursor = cursor_theme,
-            font = ui_font,
-            title_font = title_font,
-            lwp = light_wp,
-            dwp = dark_wp,
-        );
-
-        // Xóa tệp 99-caramos-island.gschema.override cũ tránh xung đột thứ tự ASCII với 99_caramos.gschema.override
         let _ = fs::remove_file(
             self.rootfs_dir
                 .join("usr/share/glib-2.0/schemas/99-caramos-island.gschema.override"),
         );
 
-        atomic_write_file(
-            &self
-                .rootfs_dir
-                .join("etc/dconf/db/local.d/99-caramos-island"),
-            dconf_island.as_bytes(),
-        )?;
+        match self.config.edition {
+            Edition::Desktop => {
+                let dconf_gnome = format!(
+                    "[org/gnome/desktop/interface]\n\
+                     icon-theme='{icon}'\n\
+                     cursor-theme='{cursor}'\n\
+                     font-name='{font}'\n\
+                     document-font-name='{font}'\n\
+                     color-scheme='default'\n\
+                     clock-show-date=true\n\
+                     clock-format='24h'\n\n\
+                     [org/gnome/desktop/background]\n\
+                     picture-uri='{lwp}'\n\
+                     picture-uri-dark='{dwp}'\n\
+                     picture-options='zoom'\n\n\
+                     [org/gnome/desktop/screensaver]\n\
+                     picture-uri='{dwp}'\n\
+                     picture-options='zoom'\n\n\
+                     [org/gnome/desktop/wm/preferences]\n\
+                     titlebar-font='{title_font}'\n\
+                     button-layout=':minimize,maximize,close'\n",
+                    icon = icon_theme,
+                    cursor = cursor_theme,
+                    font = ui_font,
+                    title_font = title_font,
+                    lwp = light_wp,
+                    dwp = dark_wp,
+                );
+                atomic_write_file(
+                    &self
+                        .rootfs_dir
+                        .join("etc/dconf/db/local.d/99-caramos-gnome-defaults"),
+                    dconf_gnome.as_bytes(),
+                )?;
+            }
+            Edition::Education => {
+                for (theme_name, css_file) in [
+                    ("Cinnamon-Delight", "panel-islands.css"),
+                    ("Cinnamon-Delight-Dark", "panel-islands-dark.css"),
+                ] {
+                    let gtk_css = self
+                        .rootfs_dir
+                        .join("usr/share/themes")
+                        .join(theme_name)
+                        .join("gtk-3.0/gtk.css");
+                    let import_line =
+                        format!("@import url(\"/usr/share/caramos/xfce/{}\");\n", css_file);
+                    if let Ok(mut existing) = fs::read_to_string(&gtk_css) {
+                        if !existing.contains(css_file) {
+                            existing.push('\n');
+                            existing.push_str(&import_line);
+                            let _ = atomic_write_file(&gtk_css, existing.as_bytes());
+                        }
+                    }
+                }
+            }
+            Edition::Server => {}
+        }
+
+        #[cfg(unix)]
+        if self.config.edition.is_graphical() {
+            let etc = self.rootfs_dir.join("etc");
+            for (wants_rel, unit_path, unit_name) in [
+                (
+                    "systemd/user/pipewire-pulse.service.wants",
+                    "/usr/lib/systemd/user/caramos-sound-level.service",
+                    "caramos-sound-level.service",
+                ),
+                (
+                    "systemd/user/timers.target.wants",
+                    "/usr/lib/systemd/user/caramos-daily-wallpaper.timer",
+                    "caramos-daily-wallpaper.timer",
+                ),
+            ] {
+                let wants_dir = etc.join(wants_rel);
+                let _ = fs::create_dir_all(&wants_dir);
+                let dst = wants_dir.join(unit_name);
+                let _ = fs::remove_file(&dst);
+                let _ = symlink(unit_path, &dst);
+            }
+        }
         Ok(())
     }
 
     fn build_squashfs_and_iso<W: Write>(&self, writer: &mut W) -> Result<(), CaramCtlError> {
         let live_dir = self.iso_staging_dir.join("live");
-        let grub_dir = self.iso_staging_dir.join("boot/grub");
-        let grub_fonts = grub_dir.join("fonts");
         fs::create_dir_all(&live_dir).map_err(|e| CaramCtlError::Io {
             context: format!("Tạo '{}'", live_dir.display()),
             source: e,
         })?;
-        fs::create_dir_all(&grub_fonts).map_err(|e| CaramCtlError::Io {
-            context: format!("Tạo '{}'", grub_fonts.display()),
-            source: e,
-        })?;
-
-        for font_src in [
-            self.rootfs_dir.join("usr/share/grub/unicode.pf2"),
-            PathBuf::from("/usr/share/grub/unicode.pf2"),
-        ] {
-            if font_src.is_file() {
-                let _ = fs::copy(&font_src, grub_fonts.join("unicode.pf2"));
-                break;
-            }
-        }
-        for pf2 in ["dejavu-sans-18.pf2", "dejavu-sans-bold-24.pf2"] {
-            for candidate in [
-                self.rootfs_dir.join("boot/grub/themes/caramos").join(pf2),
-                PathBuf::from("assets/grub").join(pf2),
-            ] {
-                if candidate.is_file() {
-                    let _ = fs::copy(&candidate, grub_fonts.join(pf2));
-                    break;
-                }
-            }
-        }
 
         let version = self.config.effective_version();
+        let ed_label = self.config.edition.display_name();
         let output_iso = self.config.effective_output_iso();
         let squashfs_path = live_dir.join("filesystem.squashfs");
-        let grub_cfg = format!(
-            "set default=0\n\
-             set timeout=8\n\
-             insmod font\n\
-             insmod all_video\n\
-             insmod gfxterm\n\
-             insmod gfxmenu\n\
-             insmod png\n\
-             insmod jpeg\n\
-             if loadfont /boot/grub/fonts/unicode.pf2 ; then\n\
-                 loadfont /boot/grub/fonts/dejavu-sans-18.pf2\n\
-                 loadfont /boot/grub/fonts/dejavu-sans-bold-24.pf2\n\
-                 set gfxmode=auto\n\
-                 terminal_output gfxterm\n\
-             fi\n\
-             if [ -f /boot/grub/themes/caramos/theme.txt ]; then\n\
-                 set theme=/boot/grub/themes/caramos/theme.txt\n\
-                 export theme\n\
-             fi\n\n\
-             menuentry \"Bắt đầu CaramOS {v} Cinnamon 64-bit (Dùng thử & Cài đặt)\" {{\n\
-                 linux /live/vmlinuz boot=live components username=user hostname=caramos locales=vi_VN.UTF-8 timezone=Asia/Ho_Chi_Minh keyboard-layouts=us quiet splash\n\
-                 initrd /live/initrd.img\n\
-             }}\n\n\
-             menuentry \"Bắt đầu CaramOS {v} (Chế độ đồ họa tương thích — nomodeset)\" {{\n\
-                 linux /live/vmlinuz boot=live components username=user hostname=caramos locales=vi_VN.UTF-8 timezone=Asia/Ho_Chi_Minh keyboard-layouts=us nomodeset\n\
-                 initrd /live/initrd.img\n\
-             }}\n\n\
-             if [ \"${{grub_platform}}\" = \"efi\" ]; then\n\
-                 menuentry \"Cài đặt UEFI Firmware (BIOS/UEFI Settings)\" {{\n\
-                     fwsetup\n\
-                 }}\n\
-             fi\n",
-            v = version
-        );
-        atomic_write_file(&grub_dir.join("grub.cfg"), grub_cfg.as_bytes())?;
+        let base_cmdline = if self.config.edition.is_graphical() {
+            "boot=live components username=user hostname=caramos locales=vi_VN.UTF-8 timezone=Asia/Ho_Chi_Minh keyboard-layouts=us quiet splash"
+        } else {
+            "boot=live components username=user hostname=caramos-server locales=vi_VN.UTF-8 timezone=Asia/Ho_Chi_Minh keyboard-layouts=us"
+        };
+        let compat_cmdline = "boot=live components username=user hostname=caramos locales=vi_VN.UTF-8 timezone=Asia/Ho_Chi_Minh keyboard-layouts=us nomodeset";
+
+        match self.config.bootloader {
+            Bootloader::Grub => {
+                let grub_dir = self.iso_staging_dir.join("boot/grub");
+                let grub_fonts = grub_dir.join("fonts");
+                fs::create_dir_all(&grub_fonts).map_err(|e| CaramCtlError::Io {
+                    context: format!("Tạo '{}'", grub_fonts.display()),
+                    source: e,
+                })?;
+
+                for font_src in [
+                    self.rootfs_dir.join("usr/share/grub/unicode.pf2"),
+                    PathBuf::from("/usr/share/grub/unicode.pf2"),
+                ] {
+                    if font_src.is_file() {
+                        let _ = fs::copy(&font_src, grub_fonts.join("unicode.pf2"));
+                        break;
+                    }
+                }
+                for pf2 in [
+                    "dejavu-sans-18.pf2",
+                    "dejavu-sans-bold-24.pf2",
+                    "dejavu-sans-mono-20.pf2",
+                ] {
+                    for candidate in [
+                        self.rootfs_dir.join("boot/grub/themes/caramos").join(pf2),
+                        PathBuf::from("assets/grub").join(pf2),
+                    ] {
+                        if candidate.is_file() {
+                            let _ = fs::copy(&candidate, grub_fonts.join(pf2));
+                            break;
+                        }
+                    }
+                }
+
+                let grub_cfg = format!(
+                    "set default=0\n\
+                     set timeout_style=menu\n\
+                     set timeout=10\n\
+                     insmod font\n\
+                     insmod all_video\n\
+                     insmod gfxterm\n\
+                     insmod gfxmenu\n\
+                     insmod png\n\
+                     insmod jpeg\n\
+                     if loadfont /boot/grub/fonts/unicode.pf2 ; then\n\
+                         loadfont /boot/grub/fonts/dejavu-sans-18.pf2\n\
+                         loadfont /boot/grub/fonts/dejavu-sans-bold-24.pf2\n\
+                         loadfont /boot/grub/fonts/dejavu-sans-mono-20.pf2\n\
+                         set gfxmode=auto\n\
+                         terminal_output gfxterm\n\
+                     fi\n\
+                     if [ -f /boot/grub/themes/caramos/theme.txt ]; then\n\
+                         set theme=/boot/grub/themes/caramos/theme.txt\n\
+                         export theme\n\
+                     fi\n\n\
+                     menuentry \"Bắt đầu CaramOS {v} {ed} 64-bit (Dùng thử & Cài đặt)\" {{\n\
+                         echo -e '\\n  Đang nạp CaramOS {v} ({ed}), có thể mất chừng nửa phút...'\n\
+                         linux /live/vmlinuz {cmd}\n\
+                         initrd /live/initrd.img\n\
+                     }}\n\n\
+                     menuentry \"Bắt đầu CaramOS {v} {ed} (Chế độ đồ họa tương thích — nomodeset)\" {{\n\
+                         echo -e '\\n  Đang nạp CaramOS {v} (chế độ tương thích)...'\n\
+                         linux /live/vmlinuz {compat}\n\
+                         initrd /live/initrd.img\n\
+                     }}\n\n\
+                     if [ \"${{grub_platform}}\" = \"efi\" ]; then\n\
+                         menuentry \"Cài đặt UEFI Firmware (BIOS/UEFI Settings)\" {{\n\
+                             fwsetup\n\
+                         }}\n\
+                     fi\n",
+                    v = version,
+                    ed = ed_label,
+                    cmd = base_cmdline,
+                    compat = compat_cmdline,
+                );
+                atomic_write_file(&grub_dir.join("grub.cfg"), grub_cfg.as_bytes())?;
+            }
+            Bootloader::Limine => {
+                let limine_stage = self.iso_staging_dir.join("boot/limine");
+                fs::create_dir_all(&limine_stage).map_err(|e| CaramCtlError::Io {
+                    context: format!("Tạo '{}'", limine_stage.display()),
+                    source: e,
+                })?;
+                for bg_candidate in [
+                    self.rootfs_dir.join("boot/limine/background.png"),
+                    self.rootfs_dir
+                        .join("boot/grub/themes/caramos/background.png"),
+                    PathBuf::from("assets/grub/background.png"),
+                ] {
+                    if bg_candidate.is_file() {
+                        let _ = fs::copy(&bg_candidate, limine_stage.join("background.png"));
+                        break;
+                    }
+                }
+                let limine_conf = format!(
+                    "timeout: 10\n\
+                     graphics: yes\n\
+                     interface_branding: CaramOS {v} ({ed})\n\
+                     interface_branding_colour: 3\n\
+                     wallpaper: boot():/boot/limine/background.png\n\
+                     wallpaper_style: stretched\n\
+                     term_background: 0b0d12\n\
+                     term_foreground: e8e2d8\n\
+                     term_palette_bright: 5c5955;e06c75;56b6c2;f6a623;61afef;c678dd;56b6c2;ffffff\n\n\
+                     /CaramOS {v} {ed} 64-bit (Live & Install)\n\
+                         protocol: linux\n\
+                         kernel_path: boot():/live/vmlinuz\n\
+                         module_path: boot():/live/initrd.img\n\
+                         cmdline: {cmd}\n\n\
+                     /CaramOS {v} {ed} (Compatibility Mode - nomodeset)\n\
+                         protocol: linux\n\
+                         kernel_path: boot():/live/vmlinuz\n\
+                         module_path: boot():/live/initrd.img\n\
+                         cmdline: {compat}\n",
+                    v = version,
+                    ed = ed_label,
+                    cmd = base_cmdline,
+                    compat = compat_cmdline,
+                );
+                atomic_write_file(&limine_stage.join("limine.conf"), limine_conf.as_bytes())?;
+            }
+        }
 
         let _ = writeln!(
             writer,
-            "▶ [STAGE 3 & 4] Đóng gói '{}' -> '{}' (release={})",
+            "▶ [STAGE 3 & 4] Đóng gói '{}' -> '{}' (edition={}, bootloader={}, release={})",
             squashfs_path.display(),
             output_iso.display(),
+            self.config.edition.as_str(),
+            self.config.bootloader.as_str(),
             self.config.release
         );
         if self.config.dry_run {
@@ -2590,9 +2948,12 @@ After=live-config.service caramos-live-setup.service systemd-user-sessions.servi
             source: e,
         })?;
 
-        let theme_src = self.rootfs_dir.join("boot/grub/themes/caramos");
-        if theme_src.is_dir() {
-            let _ = copy_directory_tree_overlay(&theme_src, &grub_dir.join("themes/caramos"))?;
+        if self.config.bootloader == Bootloader::Grub {
+            let grub_dir = self.iso_staging_dir.join("boot/grub");
+            let theme_src = self.rootfs_dir.join("boot/grub/themes/caramos");
+            if theme_src.is_dir() {
+                let _ = copy_directory_tree_overlay(&theme_src, &grub_dir.join("themes/caramos"))?;
+            }
         }
 
         let rootfs_s = self.rootfs_dir.to_string_lossy().to_string();
@@ -2628,7 +2989,7 @@ After=live-config.service caramos-live-setup.service systemd-user-sessions.servi
             })?;
         }
 
-        let volid_raw: String = format!("CARAMOS_{}", version)
+        let volid_raw: String = format!("CARAMOS_{}_{}", self.config.edition.as_str(), version)
             .chars()
             .map(|c| {
                 if c.is_ascii_alphanumeric() {
@@ -2641,17 +3002,103 @@ After=live-config.service caramos-live-setup.service systemd-user-sessions.servi
             .collect();
         let iso_out = output_iso.to_string_lossy().to_string();
         let stage_s = self.iso_staging_dir.to_string_lossy().to_string();
-        run_cmd_checked(
-            "grub-mkrescue",
-            &[
-                "-o", &iso_out, &stage_s, "--", "-volid", &volid_raw, "-joliet", "on",
-            ],
-            "grub-mkrescue",
-        )?;
+        match self.config.bootloader {
+            Bootloader::Grub => {
+                run_cmd_checked(
+                    "grub-mkrescue",
+                    &[
+                        "-o", &iso_out, &stage_s, "--", "-volid", &volid_raw, "-joliet", "on",
+                    ],
+                    "grub-mkrescue",
+                )?;
+            }
+            Bootloader::Limine => {
+                let limine_src = self
+                    .config
+                    .limine_dir
+                    .clone()
+                    .unwrap_or_else(|| PathBuf::from("/usr/share/limine"));
+                let limine_stage = self.iso_staging_dir.join("boot/limine");
+                let efi_boot = self.iso_staging_dir.join("EFI/BOOT");
+                fs::create_dir_all(&efi_boot).map_err(|e| CaramCtlError::Io {
+                    context: format!("Tạo '{}'", efi_boot.display()),
+                    source: e,
+                })?;
+                for fname in [
+                    "limine-bios.sys",
+                    "limine-bios-cd.bin",
+                    "limine-uefi-cd.bin",
+                ] {
+                    let src = limine_src.join(fname);
+                    if !src.is_file() {
+                        return Err(CaramCtlError::InvalidConfig(format!(
+                            "Thiếu tệp Limine '{}' (truyền --limine-dir <thư-mục> chứa bản phát hành Limine).",
+                            src.display()
+                        )));
+                    }
+                    fs::copy(&src, limine_stage.join(fname)).map_err(|e| CaramCtlError::Io {
+                        context: format!("Chép '{}'", src.display()),
+                        source: e,
+                    })?;
+                }
+                let efi_src = limine_src.join("BOOTX64.EFI");
+                if !efi_src.is_file() {
+                    return Err(CaramCtlError::InvalidConfig(format!(
+                        "Thiếu tệp Limine UEFI '{}'.",
+                        efi_src.display()
+                    )));
+                }
+                fs::copy(&efi_src, efi_boot.join("BOOTX64.EFI")).map_err(|e| {
+                    CaramCtlError::Io {
+                        context: format!("Chép '{}'", efi_src.display()),
+                        source: e,
+                    }
+                })?;
+                run_cmd_checked(
+                    "xorriso",
+                    &[
+                        "-as",
+                        "mkisofs",
+                        "-R",
+                        "-r",
+                        "-J",
+                        "-V",
+                        &volid_raw,
+                        "-b",
+                        "boot/limine/limine-bios-cd.bin",
+                        "-no-emul-boot",
+                        "-boot-load-size",
+                        "4",
+                        "-boot-info-table",
+                        "--efi-boot",
+                        "boot/limine/limine-uefi-cd.bin",
+                        "-efi-boot-part",
+                        "--efi-boot-image",
+                        "--protective-msdos-label",
+                        &stage_s,
+                        "-o",
+                        &iso_out,
+                    ],
+                    "xorriso (limine hybrid)",
+                )?;
+                let limine_bin = limine_src.join("limine");
+                let limine_cmd = if limine_bin.is_file() {
+                    limine_bin.to_string_lossy().to_string()
+                } else {
+                    "limine".to_string()
+                };
+                run_cmd_checked(
+                    &limine_cmd,
+                    &["bios-install", &iso_out],
+                    "limine bios-install",
+                )?;
+            }
+        }
         write_file_sha256_sidecar(&output_iso)?;
         let _ = writeln!(
             writer,
-            "✔ Đã xuất ảnh ISO Hybrid + SHA-256 tại '{}'.",
+            "✔ Đã xuất ảnh ISO Hybrid ({}) + SHA-256 tại '{}'.",
+            self.config.bootloader.as_str(),
             output_iso.display()
         );
         Ok(())
@@ -2702,23 +3149,27 @@ mod tests {
     fn dry_run_build_writes_os_release_symlink_lotus_conf_and_grub() {
         let dir = tempdir().unwrap();
         let pkg = dir.path().join("packages.txt");
-        fs::write(&pkg, "cinnamon-core\n").unwrap();
+        fs::write(&pkg, "gnome-core\n").unwrap();
         let work = dir.path().join("work");
         let dummy_deb = dir.path().join("dummy-capt_0.1_amd64.deb");
         fs::write(&dummy_deb, b"placeholder").unwrap();
         let pipeline = IsoBuildPipeline::new(BuildConfig {
+            edition: Edition::Desktop,
+            bootloader: Bootloader::Grub,
+            limine_dir: None,
             arch: "amd64".to_string(),
             suite: "trixie".to_string(),
             mirror: "http://deb.debian.org/debian".to_string(),
-            version_str: Some("0.1.0-testing.2".to_string()),
+            version_str: Some("0.1.0-rc.2".to_string()),
             channel: None,
             keyring: None,
             work_dir: work.clone(),
             includes_dir: Some(dir.path().join("empty_inc")),
+            edition_includes_dir: Some(dir.path().join("empty_ed")),
             extra_overlays: Vec::new(),
             extra_debs: vec![dummy_deb],
             stage_bins: Vec::new(),
-            packages_file: pkg,
+            packages_file: Some(pkg),
             output_iso: Some(work.join("out.iso")),
             release: false,
             dry_run: true,
@@ -2730,7 +3181,20 @@ mod tests {
             .is_file());
 
         let os_rel = fs::read_to_string(work.join("rootfs/etc/os-release")).unwrap();
-        assert!(os_rel.contains("VERSION_ID=\"0.1.0-testing.2\""));
+        assert!(os_rel.contains("VERSION_ID=\"0.1.0-rc.2\""));
+        assert!(os_rel.contains("VARIANT_ID=desktop"));
+        assert_eq!(
+            fs::read_to_string(work.join("rootfs/etc/caramos-edition"))
+                .unwrap()
+                .trim(),
+            "desktop"
+        );
+        assert_eq!(
+            fs::read_to_string(work.join("rootfs/etc/caramos-bootloader"))
+                .unwrap()
+                .trim(),
+            "grub"
+        );
         assert_eq!(
             fs::read_to_string(work.join("rootfs/etc/caramos-channel"))
                 .unwrap()
@@ -2746,13 +3210,13 @@ mod tests {
             .join("rootfs/usr/lib/systemd/system/caramos-live-setup.service")
             .is_file());
         assert!(work
-            .join("rootfs/etc/systemd/system/lightdm.service.d/10-caramos-live-order.conf")
+            .join("rootfs/etc/systemd/system/gdm3.service.d/10-caramos-live-order.conf")
             .is_file());
         assert_eq!(
             fs::read_to_string(work.join("rootfs/etc/X11/default-display-manager"))
                 .unwrap()
                 .trim(),
-            "/usr/sbin/lightdm"
+            "/usr/sbin/gdm3"
         );
         assert!(work
             .join("rootfs/etc/skel/.config/fcitx5/conf/lotus.conf")
@@ -2789,7 +3253,96 @@ mod tests {
         assert!(kbd_default.contains("XKBLAYOUT=\"us\""));
         let grub_cfg = fs::read_to_string(work.join("iso/boot/grub/grub.cfg")).unwrap();
         assert!(grub_cfg.contains("insmod gfxmenu"));
+        assert!(grub_cfg.contains("Desktop GNOME"));
+        assert!(grub_cfg.contains("Đang nạp CaramOS"));
         assert!(grub_cfg.contains("keyboard-layouts=us"));
+    }
+
+    #[test]
+    fn dry_run_supports_education_server_and_limine() {
+        let dir = tempdir().unwrap();
+        let pkg = dir.path().join("packages.txt");
+        fs::write(&pkg, "openssh-server\n").unwrap();
+
+        let work_edu = dir.path().join("work_edu");
+        let pipe_edu = IsoBuildPipeline::new(BuildConfig {
+            edition: Edition::Education,
+            bootloader: Bootloader::Grub,
+            limine_dir: None,
+            arch: "amd64".to_string(),
+            suite: "trixie".to_string(),
+            mirror: "http://deb.debian.org/debian".to_string(),
+            version_str: Some("0.1.0-rc.2".to_string()),
+            channel: None,
+            keyring: None,
+            work_dir: work_edu.clone(),
+            includes_dir: Some(dir.path().join("empty_inc")),
+            edition_includes_dir: Some(dir.path().join("empty_ed")),
+            extra_overlays: Vec::new(),
+            extra_debs: Vec::new(),
+            stage_bins: Vec::new(),
+            packages_file: Some(pkg.clone()),
+            output_iso: None,
+            release: false,
+            dry_run: true,
+        });
+        let mut log = Vec::new();
+        pipe_edu.run(&mut log).unwrap();
+        assert_eq!(
+            fs::read_to_string(work_edu.join("rootfs/etc/X11/default-display-manager"))
+                .unwrap()
+                .trim(),
+            "/usr/sbin/lightdm"
+        );
+        assert_eq!(
+            fs::read_to_string(work_edu.join("rootfs/etc/caramos-edition"))
+                .unwrap()
+                .trim(),
+            "education"
+        );
+
+        let work_srv = dir.path().join("work_srv");
+        let pipe_srv = IsoBuildPipeline::new(BuildConfig {
+            edition: Edition::Server,
+            bootloader: Bootloader::Limine,
+            limine_dir: None,
+            arch: "amd64".to_string(),
+            suite: "trixie".to_string(),
+            mirror: "http://deb.debian.org/debian".to_string(),
+            version_str: Some("0.1.0-rc.2".to_string()),
+            channel: None,
+            keyring: None,
+            work_dir: work_srv.clone(),
+            includes_dir: Some(dir.path().join("empty_inc")),
+            edition_includes_dir: Some(dir.path().join("empty_ed")),
+            extra_overlays: Vec::new(),
+            extra_debs: Vec::new(),
+            stage_bins: Vec::new(),
+            packages_file: Some(pkg),
+            output_iso: None,
+            release: false,
+            dry_run: true,
+        });
+        pipe_srv.run(&mut log).unwrap();
+        assert!(!work_srv
+            .join("rootfs/etc/X11/default-display-manager")
+            .exists());
+        assert_eq!(
+            fs::read_to_string(work_srv.join("rootfs/etc/caramos-edition"))
+                .unwrap()
+                .trim(),
+            "server"
+        );
+        assert_eq!(
+            fs::read_to_string(work_srv.join("rootfs/etc/caramos-bootloader"))
+                .unwrap()
+                .trim(),
+            "limine"
+        );
+        let limine_conf = fs::read_to_string(work_srv.join("iso/boot/limine/limine.conf")).unwrap();
+        assert!(limine_conf.contains("protocol: linux"));
+        assert!(limine_conf.contains("CaramOS 0.1.0-rc.2 Server"));
+        assert!(!limine_conf.contains("quiet splash"));
     }
 
     #[test]

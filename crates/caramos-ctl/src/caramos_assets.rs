@@ -1,5 +1,5 @@
 use crate::{
-    atomic_write_file, atomic_write_file_mode, copy_directory_tree_overlay, CaramCtlError,
+    atomic_write_file, atomic_write_file_mode, copy_directory_tree_overlay, CaramCtlError, Edition,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -12,83 +12,6 @@ use walkdir::WalkDir;
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
-
-/// CSS chuẩn 3 đảo nổi (Island Dock) của CaramOS gốc (`border-radius: 999px`, không dùng `border:`).
-const CARAMOS_LIGHT_DOCK_CSS: &str = r##"
-/* CARAMOS_20260803120000_PANEL_DOCKS_START */
-#panel {
-  background-color: transparent;
-}
-
-.panelLeft {
-  background-color: transparent;
-  box-shadow: none;
-}
-
-.panelLeft .applet-box {
-  background-color: rgba(247, 243, 233, 0.82);
-  border-radius: 999px;
-  box-shadow: inset 0 0 0 1px rgba(31, 79, 50, 0.14);
-  margin-top: 4px;
-  margin-bottom: 4px;
-}
-
-.panelCenter {
-  background-color: rgba(247, 243, 233, 0.82);
-  border-radius: 999px;
-  box-shadow: inset 0 0 0 1px rgba(31, 79, 50, 0.14);
-  margin-top: 4px;
-  margin-bottom: 4px;
-  padding-left: 0;
-  padding-right: 0;
-}
-
-.panelCenter .grouped-window-list-box {
-  spacing: 0;
-}
-
-.panelCenter .grouped-window-list-item-box {
-  margin-left: 0;
-}
-
-.panelCenter .grouped-window-list-item-box:hover,
-.panelCenter .grouped-window-list-item-box:focus {
-  border-radius: 999px;
-}
-
-.panelRight {
-  background-color: rgba(247, 243, 233, 0.82);
-  border-radius: 999px;
-  box-shadow: inset 0 0 0 1px rgba(31, 79, 50, 0.14);
-  margin-top: 4px;
-  margin-bottom: 4px;
-}
-
-.panelRight > .applet-box:hover,
-.panelRight > .applet-box:checked,
-.panelRight > .systray .applet-box:hover,
-.panelRight > .systray .applet-box:checked {
-  background-color: rgba(239, 230, 239, 0.69);
-  border-radius: 999px;
-}
-
-.grouped-window-list-item-box.top:active,
-.grouped-window-list-item-box.bottom:active,
-.grouped-window-list-item-box.top:checked,
-.grouped-window-list-item-box.bottom:checked {
-  border-color: transparent;
-}
-
-.caramos-running-dot {
-  width: 3px;
-  height: 3px;
-  min-width: 3px;
-  min-height: 3px;
-  border-radius: 999px;
-  background-color: #1f9ede;
-}
-/* CARAMOS_20260803120000_PANEL_DOCKS_END */
-"##;
 
 fn download_archive(url: &str, dir: &Path) -> Result<PathBuf, String> {
     let agent = ureq::AgentBuilder::new()
@@ -526,48 +449,6 @@ fn sync_app_center_brand_icons<W: Write>(work_tmp: &Path, rootfs: &Path, writer:
     }
 }
 
-fn patch_cinnamenu_icons_and_schema(cinnamenu_dir: &Path, logo_path: &Path) {
-    if !cinnamenu_dir.is_dir() {
-        return;
-    }
-    if logo_path.is_file() {
-        let _ = fs::copy(logo_path, cinnamenu_dir.join("icon.png"));
-        let _ = fs::copy(logo_path, cinnamenu_dir.join("icon-symbolic.png"));
-        if let Ok(rd) = fs::read_dir(cinnamenu_dir) {
-            for sub in rd.flatten() {
-                if sub.path().is_dir()
-                    && sub
-                        .file_name()
-                        .to_str()
-                        .map(|n| n.chars().all(|c| c.is_ascii_digit() || c == '.'))
-                        .unwrap_or(false)
-                {
-                    let _ = fs::copy(logo_path, sub.path().join("icon.png"));
-                    let _ = fs::copy(logo_path, sub.path().join("icon-symbolic.png"));
-                }
-            }
-        }
-    }
-
-    for entry in WalkDir::new(cinnamenu_dir)
-        .max_depth(3)
-        .into_iter()
-        .filter_map(Result::ok)
-    {
-        if entry.file_type().is_file() && entry.file_name() == "settings-schema.json" {
-            if let Ok(raw) = fs::read_to_string(entry.path()) {
-                let updated = raw
-                    .replace(
-                        "\"icon-symbolic\"",
-                        "\"/usr/share/pixmaps/caramos-logo.png\"",
-                    )
-                    .replace("\"Menu\"", "\"\"");
-                let _ = atomic_write_file(entry.path(), updated.as_bytes());
-            }
-        }
-    }
-}
-
 pub(crate) fn patch_calamares_settings_conf(raw: &str) -> String {
     let mut branded_lines = Vec::new();
     let mut found_branding = false;
@@ -646,7 +527,11 @@ pub(crate) fn patch_calamares_settings_conf(raw: &str) -> String {
     updated
 }
 
-fn configure_calamares_and_desktop(rootfs: &Path, version: &str) -> Result<(), CaramCtlError> {
+fn configure_calamares_and_desktop(
+    rootfs: &Path,
+    edition: Edition,
+    version: &str,
+) -> Result<(), CaramCtlError> {
     for rel in [
         "etc/xdg/autostart/calamares-desktop-icon.desktop",
         "usr/bin/add-calamares-desktop-icon",
@@ -816,64 +701,26 @@ userShell: /bin/bash
         }
     }
 
-    let spices_dir = rootfs.join("etc/skel/.config/cinnamon/spices");
-    let cinnamenu_cfg = r##"{
-  "menu-icon-custom": { "type": "checkbox", "value": true },
-  "menu-icon": { "type": "iconfilechooser", "value": "/usr/share/pixmaps/caramos-logo.png" },
-  "menu-icon-size": { "type": "spinbutton", "value": 32 },
-  "menu-label": { "type": "entry", "value": "" },
-  "show-application-icons": { "type": "checkbox", "value": true },
-  "show-category-icons": { "type": "checkbox", "value": true },
-  "show-places": { "type": "checkbox", "value": false },
-  "show-recents": { "type": "checkbox", "value": false },
-  "show-bookmarks": { "type": "checkbox", "value": false },
-  "show-emoji": { "type": "checkbox", "value": false },
-  "show-home-folder": { "type": "checkbox", "value": false },
-  "show-sidebar-items": { "type": "combobox", "value": 0 },
-  "apps-grid-column-count": { "type": "spinbutton", "value": 4 },
-  "apps-grid-icon-size": { "type": "spinbutton", "value": 44 },
-  "enable-autoscroll": { "type": "checkbox", "value": true }
-}
-"##;
-    atomic_write_file(
-        &spices_dir.join("Cinnamenu@json/0.json"),
-        cinnamenu_cfg.as_bytes(),
-    )?;
-
-    // Đảo giữa chuẩn CaramOS gốc (`island-dock.webp`): 4 biểu tượng ghim gọn gàng, tắt đếm cửa sổ
-    let gwl_cfg = r##"{
-  "pinned-apps": {
-    "type": "generic",
-    "value": [
-      "firefox-esr.desktop",
-      "nemo.desktop",
-      "caramos-app-center.desktop",
-      "cinnamon-settings.desktop"
-    ]
-  },
-  "group-apps": { "type": "checkbox", "value": true },
-  "title-display": { "type": "combobox", "value": 1 },
-  "number-display": { "type": "combobox", "value": 1 }
-}
-"##;
-    atomic_write_file(
-        &spices_dir.join("grouped-window-list@cinnamon.org/1.json"),
-        gwl_cfg.as_bytes(),
-    )?;
+    let _ = edition;
     Ok(())
 }
 
 pub fn install_caramos_desktop_assets<W: Write>(
     rootfs: &Path,
+    edition: Edition,
     version: &str,
     writer: &mut W,
 ) -> Result<(), CaramCtlError> {
+    if !edition.is_graphical() {
+        return Ok(());
+    }
     let work_tmp = rootfs.join("tmp/caramos-assets-stage");
     let _ = fs::create_dir_all(&work_tmp);
 
     let _ = writeln!(
         writer,
-        "▶ [CARAMOS ASSETS] Đồng bộ Be Vietnam Pro, Cinnamon-Delight, Tela-circle, Bibata, Cinnamenu & Nemo Actions..."
+        "▶ [CARAMOS ASSETS] Đồng bộ Be Vietnam Pro, Tela-circle, Bibata & tài nguyên cho bản {}...",
+        edition.display_name()
     );
 
     sync_app_center_brand_icons(&work_tmp, rootfs, writer);
@@ -923,41 +770,38 @@ pub fn install_caramos_desktop_assets<W: Write>(
         let _ = fs::remove_file(&tar_path);
     }
 
-    let delight_zip = download_archive(
-        "https://github.com/DrMcC0y/Cinnamon-Delight/archive/refs/heads/main.zip",
-        &work_tmp,
-    )
-    .or_else(|_| {
-        download_archive(
-            "https://github.com/DrMcC0y/Cinnamon-Delight/archive/refs/heads/master.zip",
+    if edition == Edition::Education {
+        let delight_zip = download_archive(
+            "https://github.com/DrMcC0y/Cinnamon-Delight/archive/refs/heads/main.zip",
             &work_tmp,
         )
-    });
-    if let Ok(zip_path) = delight_zip {
-        let ext = work_tmp.join("cinnamon-delight");
-        let _ = fs::create_dir_all(&ext);
-        let zip_s = zip_path.to_string_lossy();
-        let ext_s = ext.to_string_lossy();
-        if run_ok("unzip", &["-qo", zip_s.as_ref(), "-d", ext_s.as_ref()]) {
-            if let Some(src) = find_dir_containing(&ext, "cinnamon/cinnamon.css") {
-                let dst = rootfs.join("usr/share/themes/Cinnamon-Delight");
-                let _ = fs::remove_dir_all(&dst);
-                let _ = copy_directory_tree_overlay(&src, &dst)?;
-                let css_path = dst.join("cinnamon/cinnamon.css");
-                if let Ok(mut css) = fs::read_to_string(&css_path) {
-                    if !css.contains("CARAMOS_20260803120000_PANEL_DOCKS_START") {
-                        css.push_str(CARAMOS_LIGHT_DOCK_CSS);
-                        let _ = atomic_write_file(&css_path, css.as_bytes());
-                    }
+        .or_else(|_| {
+            download_archive(
+                "https://github.com/DrMcC0y/Cinnamon-Delight/archive/refs/heads/master.zip",
+                &work_tmp,
+            )
+        });
+        if let Ok(zip_path) = delight_zip {
+            let ext = work_tmp.join("cinnamon-delight");
+            let _ = fs::create_dir_all(&ext);
+            let zip_s = zip_path.to_string_lossy();
+            let ext_s = ext.to_string_lossy();
+            if run_ok("unzip", &["-qo", zip_s.as_ref(), "-d", ext_s.as_ref()]) {
+                if let Some(src) = find_dir_containing(&ext, "gtk-3.0/gtk.css")
+                    .or_else(|| find_dir_containing(&ext, "cinnamon/cinnamon.css"))
+                {
+                    let dst = rootfs.join("usr/share/themes/Cinnamon-Delight");
+                    let _ = fs::remove_dir_all(&dst);
+                    let _ = copy_directory_tree_overlay(&src, &dst)?;
+                    let _ = writeln!(
+                        writer,
+                        "  ✔ Đã cài theme GTK sáng Cinnamon-Delight cho bản Education XFCE."
+                    );
                 }
-                let _ = writeln!(
-                    writer,
-                    "  ✔ Đã cài theme sáng Cinnamon-Delight + 3 đảo nổi chuẩn CaramOS gốc."
-                );
             }
+            let _ = fs::remove_file(&zip_path);
+            let _ = fs::remove_dir_all(&ext);
         }
-        let _ = fs::remove_file(&zip_path);
-        let _ = fs::remove_dir_all(&ext);
     }
 
     // Sao lưu các SVG tùy biến CaramOS trong Tela-circle trước khi chạy install.sh (tránh bị install.sh xóa mất)
@@ -1011,105 +855,55 @@ pub fn install_caramos_desktop_assets<W: Write>(
         let _ = fs::remove_dir_all(&custom_tela_backup);
     }
 
-    let applets_dst = rootfs.join("usr/share/cinnamon/applets");
-    let locale_vi_dst = rootfs.join("usr/share/locale/vi/LC_MESSAGES");
-    let _ = fs::create_dir_all(&applets_dst);
-    let _ = fs::create_dir_all(&locale_vi_dst);
-
-    if let Ok(zip_path) = download_archive(
-        "https://github.com/linuxmint/cinnamon-spices-applets/archive/refs/heads/master.zip",
-        &work_tmp,
-    ) {
-        let ext = work_tmp.join("spices-applets");
-        let _ = fs::create_dir_all(&ext);
-        let zip_s = zip_path.to_string_lossy();
-        let ext_s = ext.to_string_lossy();
-        if run_ok("unzip", &["-qo", zip_s.as_ref(), "-d", ext_s.as_ref()]) {
-            for uuid in ["Cinnamenu@json", "weather@mockturtl"] {
-                let _ =
-                    install_spice_from_extracted(&ext, uuid, &applets_dst, Some(&locale_vi_dst))?;
+    if edition == Edition::Education {
+        let nemo_actions = rootfs.join("usr/share/nemo/actions");
+        let _ = fs::create_dir_all(&nemo_actions);
+        if let Ok(zip_path) = download_archive(
+            "https://github.com/linuxmint/cinnamon-spices-actions/archive/refs/heads/master.zip",
+            &work_tmp,
+        ) {
+            let ext = work_tmp.join("spices-actions");
+            let _ = fs::create_dir_all(&ext);
+            let zip_s = zip_path.to_string_lossy();
+            let ext_s = ext.to_string_lossy();
+            if run_ok("unzip", &["-qo", zip_s.as_ref(), "-d", ext_s.as_ref()]) {
+                for uuid in [
+                    "copy-path-to-clipboard@claudiux",
+                    "create-desktop-shortcut@anaximeno",
+                    "send-with-kdeconnect@rcalixte",
+                ] {
+                    let _ = install_spice_from_extracted(&ext, uuid, &nemo_actions, None)?;
+                }
             }
-            let logo = rootfs.join("usr/share/pixmaps/caramos-logo.png");
-            patch_cinnamenu_icons_and_schema(&applets_dst.join("Cinnamenu@json"), &logo);
-            let _ = writeln!(
-                writer,
-                "  ✔ Đã cài Start Menu Cinnamenu@json & dịch tiếng Việt."
-            );
+            let _ = fs::remove_file(&zip_path);
+            let _ = fs::remove_dir_all(&ext);
         }
-        let _ = fs::remove_file(&zip_path);
-        let _ = fs::remove_dir_all(&ext);
-    }
 
-    let nemo_actions = rootfs.join("usr/share/nemo/actions");
-    let _ = fs::create_dir_all(&nemo_actions);
-    if let Ok(zip_path) = download_archive(
-        "https://github.com/linuxmint/cinnamon-spices-actions/archive/refs/heads/master.zip",
-        &work_tmp,
-    ) {
-        let ext = work_tmp.join("spices-actions");
-        let _ = fs::create_dir_all(&ext);
-        let zip_s = zip_path.to_string_lossy();
-        let ext_s = ext.to_string_lossy();
-        if run_ok("unzip", &["-qo", zip_s.as_ref(), "-d", ext_s.as_ref()]) {
-            for uuid in [
-                "copy-path-to-clipboard@claudiux",
-                "create-desktop-shortcut@anaximeno",
-                "send-with-kdeconnect@rcalixte",
-            ] {
-                let _ = install_spice_from_extracted(&ext, uuid, &nemo_actions, None)?;
-            }
-        }
-        let _ = fs::remove_file(&zip_path);
-        let _ = fs::remove_dir_all(&ext);
-    }
-
-    #[cfg(unix)]
-    for entry in WalkDir::new(&nemo_actions)
-        .into_iter()
-        .filter_map(Result::ok)
-    {
-        if entry.file_type().is_file()
-            && matches!(
-                entry.path().extension().and_then(|e| e.to_str()),
-                Some("py" | "sh")
-            )
+        #[cfg(unix)]
+        for entry in WalkDir::new(&nemo_actions)
+            .into_iter()
+            .filter_map(Result::ok)
         {
-            let _ = fs::set_permissions(entry.path(), fs::Permissions::from_mode(0o755));
+            if entry.file_type().is_file()
+                && matches!(
+                    entry.path().extension().and_then(|e| e.to_str()),
+                    Some("py" | "sh")
+                )
+            {
+                let _ = fs::set_permissions(entry.path(), fs::Permissions::from_mode(0o755));
+            }
+        }
+
+        let nemo_desktop = rootfs.join("usr/share/applications/nemo.desktop");
+        if let Ok(content) = fs::read_to_string(&nemo_desktop) {
+            if !content.contains("StartupWMClass=") {
+                let updated = format!("{}\nStartupWMClass=Nemo\n", content.trim_end());
+                let _ = atomic_write_file(&nemo_desktop, updated.as_bytes());
+            }
         }
     }
 
-    // Vá đầy đủ kích thước biểu tượng khay hệ thống (systray) cho cả Cinnamon 6.0..6.6
-    let systray_js = rootfs.join("usr/share/cinnamon/applets/systray@cinnamon.org/applet.js");
-    if let Ok(src) = fs::read_to_string(&systray_js) {
-        let patched = src
-            .replace(
-                "this.icon_size = this.getPanelIconSize(St.IconType.FULLCOLOR) * global.ui_scale;",
-                "this.icon_size = Math.min(this.getPanelIconSize(St.IconType.FULLCOLOR) * global.ui_scale, 16 * global.ui_scale);",
-            )
-            .replace(
-                "this.icon_size = this.getPanelIconSize() * global.ui_scale;",
-                "this.icon_size = Math.min(this.getPanelIconSize() * global.ui_scale, 16 * global.ui_scale);",
-            )
-            .replace(
-                "icon.set_y_align(Clutter.ActorAlign.FILL);",
-                "icon.set_y_align(Clutter.ActorAlign.CENTER);",
-            )
-            .replace(
-                "button.set_y_align(Clutter.ActorAlign.FILL);",
-                "button.set_y_align(Clutter.ActorAlign.CENTER);",
-            );
-        let _ = atomic_write_file(&systray_js, patched.as_bytes());
-    }
-
-    let nemo_desktop = rootfs.join("usr/share/applications/nemo.desktop");
-    if let Ok(content) = fs::read_to_string(&nemo_desktop) {
-        if !content.contains("StartupWMClass=") {
-            let updated = format!("{}\nStartupWMClass=Nemo\n", content.trim_end());
-            let _ = atomic_write_file(&nemo_desktop, updated.as_bytes());
-        }
-    }
-
-    configure_calamares_and_desktop(rootfs, version)?;
+    configure_calamares_and_desktop(rootfs, edition, version)?;
 
     let _ = fs::remove_dir_all(&work_tmp);
     Ok(())
@@ -1196,7 +990,7 @@ msgstr[0] "%d mục"
     #[test]
     fn configure_calamares_disables_keyboard_guess_layout_and_keeps_sudo() {
         let dir = tempfile::tempdir().unwrap();
-        configure_calamares_and_desktop(dir.path(), "0.1.0-testing.9").unwrap();
+        configure_calamares_and_desktop(dir.path(), Edition::Desktop, "0.1.0-rc.2").unwrap();
         let kbd =
             fs::read_to_string(dir.path().join("etc/calamares/modules/keyboard.conf")).unwrap();
         assert!(kbd.contains("guessLayout: false"));

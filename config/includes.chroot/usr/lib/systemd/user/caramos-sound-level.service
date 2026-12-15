@@ -1,0 +1,14 @@
+[Unit]
+Description=CaramOS PipeWire HDMI/USB Sound Level Guard
+ConditionUser=!@system
+PartOf=pipewire-pulse.service
+After=pipewire-pulse.service wireplumber.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/caramos-ui sound-level-guard
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=pipewire-pulse.service

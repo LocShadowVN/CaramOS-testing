@@ -4,12 +4,21 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "CaramOS Rust System Orchestrator: Debian 13 ISO Pipeline, Chroot RAII & Legacy Pruner"
+description = "CaramOS Rust System Orchestrator: Debian 13 ISO Pipeline, Chroot RAII, Server TUI Installer & Legacy Pruner"
+
+[[bin]]
+name = "caramos-ctl"
+path = "src/main.rs"
+
+[[bin]]
+name = "caramos-server-install"
+path = "src/bin/caramos_server_install.rs"
 
 [dependencies]
 clap.workspace = true
 hex.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true

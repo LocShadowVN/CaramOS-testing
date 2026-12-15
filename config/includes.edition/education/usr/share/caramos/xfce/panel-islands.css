@@ -1,0 +1,103 @@
+/* CaramOS Education (XFCE) — 3 cụm đảo nổi sáng (40px cao, nổi 4px cách mép dưới) */
+@define-color caramos_island rgba(247, 243, 233, 0.88);
+@define-color caramos_island_ring rgba(31, 79, 50, 0.16);
+@define-color caramos_island_hover rgba(31, 79, 50, 0.10);
+@define-color caramos_island_fg #3d3833;
+@define-color caramos_menu rgb(245, 243, 240);
+@define-color caramos_menu_ring rgba(0, 0, 0, 0.10);
+@define-color caramos_menu_hover rgba(0, 0, 0, 0.07);
+@define-color caramos_menu_fg rgba(42, 42, 42, 0.94);
+
+#XfcePanelWindow,
+#XfcePanelWindowWrapper,
+#systray-3,
+#systray-3 * {
+  color: @caramos_island_fg;
+}
+
+#whiskermenu-1 button {
+  margin: 4px;
+  padding: 0;
+  min-width: 0;
+  min-height: 0;
+  border-style: none;
+  border-radius: 999px;
+  background-color: @caramos_island;
+  background-image: none;
+  box-shadow: inset 0 0 0 1px @caramos_island_ring;
+}
+
+#whiskermenu-1 button:hover,
+#whiskermenu-1 button:active,
+#whiskermenu-1 button:checked {
+  background-image: linear-gradient(@caramos_island_hover, @caramos_island_hover);
+}
+
+#docklike-plugin {
+  margin: 4px 0;
+  padding: 0 6px;
+  border-style: none;
+  border-radius: 999px;
+  background-color: @caramos_island;
+  background-image: none;
+  box-shadow: inset 0 0 0 1px @caramos_island_ring;
+}
+
+#docklike-plugin button {
+  margin: 0;
+  padding: 0 6px;
+  min-height: 0;
+  border-style: none;
+  border-radius: 999px;
+  background: transparent;
+  box-shadow: none;
+}
+
+#docklike-plugin button:hover,
+#docklike-plugin button:active,
+#docklike-plugin button:checked,
+#docklike-plugin button.active_group {
+  background-color: @caramos_island_hover;
+}
+
+#systray-3 > box,
+#pulseaudio-button,
+#clock-button,
+#launcher-6 button,
+#showdesktop-button {
+  margin: 4px 0;
+  border-style: none;
+  background-color: @caramos_island;
+  background-image: none;
+  box-shadow: inset 0 1px @caramos_island_ring, inset 0 -1px @caramos_island_ring;
+  color: @caramos_island_fg;
+}
+
+#systray-3 > box {
+  border-radius: 20px 0 0 20px;
+  padding-left: 8px;
+  box-shadow: inset 1px 1px @caramos_island_ring, inset 0 -1px @caramos_island_ring;
+}
+
+#showdesktop-button {
+  border-radius: 0 20px 20px 0;
+  padding-right: 8px;
+  margin-right: 4px;
+  box-shadow: inset -1px 1px @caramos_island_ring, inset 0 -1px @caramos_island_ring;
+}
+
+#whiskermenu-window {
+  border-radius: 20px;
+  background-color: @caramos_menu;
+  color: @caramos_menu_fg;
+}
+
+#whiskermenu-window > frame > border {
+  border: 1px solid @caramos_menu_ring;
+  border-radius: 20px;
+}
+
+XfdesktopIconView.view.label {
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85), 1px 0 2px rgba(0, 0, 0, 0.85), -1px 0 2px rgba(0, 0, 0, 0.85),
+               0 -1px 2px rgba(0, 0, 0, 0.85), 0 2px 5px black;
+}

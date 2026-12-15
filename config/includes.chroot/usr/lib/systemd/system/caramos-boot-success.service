@@ -1,0 +1,8 @@
+[Unit]
+Description=CaramOS Boot Success Guard (clears GRUB recordfail after 60s healthy session)
+ConditionKernelCommandLine=!boot=live
+After=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/caramos-ui boot-success

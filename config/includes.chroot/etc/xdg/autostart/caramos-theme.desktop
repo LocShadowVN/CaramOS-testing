@@ -5,4 +5,4 @@ Comment=Đồng bộ giao diện, biểu tượng Màn hình nền và thư mụ
 Exec=/usr/local/bin/caramos-ui apply-theme
 X-GNOME-Autostart-enabled=true
 NoDisplay=true
-OnlyShowIn=X-Cinnamon;
+OnlyShowIn=GNOME;XFCE;X-Cinnamon;
