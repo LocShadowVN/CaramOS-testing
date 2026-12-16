@@ -1,0 +1,7 @@
+[Unit]
+Description=CaramOS Help & Support Ticket Reply Poller
+After=graphical-session.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/caramos-help --refresh

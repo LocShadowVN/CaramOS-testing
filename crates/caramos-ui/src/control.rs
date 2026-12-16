@@ -711,9 +711,21 @@ fn run_whitelisted_action(name: &str) -> Result<(), CaramUiError> {
     let de = detect_desktop_env();
     match name {
         "screenshot" => match de {
-            DesktopEnv::Gnome => spawn_detached("gnome-shell", &["--screenshot"]),
+            DesktopEnv::Gnome => spawn_detached(
+                "gdbus",
+                &[
+                    "call",
+                    "--session",
+                    "--dest",
+                    "org.gnome.Shell.Screenshot",
+                    "--object-path",
+                    "/org/gnome/Shell/Screenshot",
+                    "--method",
+                    "org.gnome.Shell.Screenshot.InteractiveScreenshot",
+                ],
+            ),
             DesktopEnv::Xfce => spawn_detached("xfce4-screenshooter", &["-r"]),
-            _ => spawn_detached("flameshot", &["gui"]),
+            _ => spawn_detached("xfce4-screenshooter", &["-r"]),
         },
         "apps" => spawn_detached("/usr/local/bin/caramos-app-center", &[]),
         "drivers" => spawn_detached("/usr/local/bin/caramos-driver-check", &[]),
@@ -1205,9 +1217,15 @@ pub fn run_ensure_lotus_users() -> Result<(), CaramUiError> {
     Ok(())
 }
 
-/// Suy ra thiết bị đĩa cha từ phân vùng gốc (ví dụ `/dev/nvme0n1p2` -> `/dev/nvme0n1`, `/dev/vda2` -> `/dev/vda`).
+/// Suy ra thiết bị đĩa cha từ phân vùng gốc (hỗ trợ cả hậu tố Btrfs subvolume `[/@]`,
+/// ví dụ `/dev/nvme0n1p2[/@]` -> `/dev/nvme0n1`, `/dev/vda2` -> `/dev/vda`).
 pub(crate) fn derive_parent_disk(partition: &str) -> Option<String> {
-    let trimmed = partition.trim();
+    let trimmed = partition
+        .trim()
+        .split_once('[')
+        .map(|(head, _)| head)
+        .unwrap_or_else(|| partition.trim())
+        .trim();
     if !trimmed.starts_with("/dev/") {
         return None;
     }
@@ -1257,7 +1275,7 @@ pub fn run_install_bootloader() -> Result<(), CaramUiError> {
     }
 
     if Path::new("/sys/firmware/efi").is_dir() && Path::new("/boot/efi").is_dir() {
-        let _ = run_quiet(
+        let primary_ok = run_quiet(
             "grub-install",
             &[
                 "--target=x86_64-efi",
@@ -1266,7 +1284,7 @@ pub fn run_install_bootloader() -> Result<(), CaramUiError> {
                 "--recheck",
             ],
         );
-        let _ = run_quiet(
+        let removable_ok = run_quiet(
             "grub-install",
             &[
                 "--target=x86_64-efi",
@@ -1275,16 +1293,35 @@ pub fn run_install_bootloader() -> Result<(), CaramUiError> {
                 "--removable",
             ],
         );
+        if !primary_ok && !removable_ok {
+            return Err(CaramUiError::SystemCommand(
+                "grub-install UEFI thất bại cho cả bootloader-id=debian và --removable".to_string(),
+            ));
+        }
     } else if let Some(ref disk) = target_disk {
-        let _ = run_quiet(
+        if !run_quiet(
             "grub-install",
             &["--target=i386-pc", "--recheck", disk.as_str()],
-        );
-    }
-    if Path::new("/usr/sbin/update-grub").is_file() {
-        let _ = run_quiet("/usr/sbin/update-grub", &[]);
+        ) {
+            return Err(CaramUiError::SystemCommand(format!(
+                "grub-install BIOS thất bại trên thiết bị '{}'",
+                disk
+            )));
+        }
     } else {
-        let _ = run_quiet("grub-mkconfig", &["-o", "/boot/grub/grub.cfg"]);
+        return Err(CaramUiError::SystemCommand(
+            "Không xác định được phân vùng EFI hoặc đĩa đích để cài đặt GRUB".to_string(),
+        ));
+    }
+    let cfg_ok = if Path::new("/usr/sbin/update-grub").is_file() {
+        run_quiet("/usr/sbin/update-grub", &[])
+    } else {
+        run_quiet("grub-mkconfig", &["-o", "/boot/grub/grub.cfg"])
+    };
+    if !cfg_ok {
+        return Err(CaramUiError::SystemCommand(
+            "Không thể tạo tệp cấu hình /boot/grub/grub.cfg".to_string(),
+        ));
     }
     Ok(())
 }
@@ -2058,6 +2095,42 @@ fn has_hardware_opengl_43() -> bool {
             return false;
         }
     }
+    // Trên phiên Wayland thuần (không đặt DISPLAY/XWayland), dùng eglinfo trước để tránh lỗi giả từ glxinfo.
+    let has_wayland = env::var_os("WAYLAND_DISPLAY").is_some();
+    let has_x11 = env::var_os("DISPLAY").is_some();
+
+    if has_wayland {
+        if let Some(eglinfo_bin) = ["/usr/bin/eglinfo", "/usr/local/bin/eglinfo"]
+            .into_iter()
+            .find(|p| Path::new(p).is_file())
+        {
+            if let Ok(out) = Command::new(eglinfo_bin)
+                .arg("-B")
+                .env("LC_ALL", "C")
+                .stdin(Stdio::null())
+                .output()
+            {
+                if out.status.success() {
+                    let stdout = String::from_utf8_lossy(&out.stdout);
+                    if parse_glxinfo_supports_ghostty(&stdout) {
+                        return true;
+                    }
+                    let lower = stdout.to_ascii_lowercase();
+                    if lower.contains("llvmpipe")
+                        || lower.contains("softpipe")
+                        || lower.contains("swrast")
+                    {
+                        return false;
+                    }
+                }
+            }
+        }
+        if !has_x11 {
+            // Không có X11 DISPLAY nhưng có node DRI tăng tốc phần cứng -> cho phép Ghostty chạy Wayland gốc
+            return Path::new("/dev/dri/renderD128").exists();
+        }
+    }
+
     let Some(glxinfo_bin) = ["/usr/bin/glxinfo", "/usr/local/bin/glxinfo"]
         .into_iter()
         .find(|p| Path::new(p).is_file())
@@ -2073,34 +2146,60 @@ fn has_hardware_opengl_43() -> bool {
         return false;
     };
     if !out.status.success() {
-        return false;
+        return has_wayland && Path::new("/dev/dri/renderD128").exists();
     }
     parse_glxinfo_supports_ghostty(&String::from_utf8_lossy(&out.stdout))
 }
 
-/// Chuyển đổi tham số dòng lệnh kiểu Ghostty / `x-terminal-emulator` sang `xfce4-terminal`:
-/// dùng `-x` cho danh sách đối số lệnh nhiều thành phần (`-e cmd arg1 arg2`), lọc bỏ cờ riêng của Ghostty.
-pub(crate) fn translate_args_for_xfce4_terminal(args: &[String]) -> Vec<String> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FallbackTerminalKind {
+    Xfce4Terminal,
+    GnomeConsole,
+    GenericXterm,
+}
+
+/// Chuyển đổi tham số dòng lệnh kiểu Ghostty / `x-terminal-emulator` sang terminal dự phòng:
+/// luôn lọc bỏ cờ riêng của Ghostty (`--gtk-single-instance`, `--class`, `--quit-after-last-window-closed`),
+/// dùng `-x` cho `xfce4-terminal` và `--` cho `kgx`/`ptyxis`/`gnome-terminal`.
+pub(crate) fn translate_args_for_fallback_terminal(
+    kind: FallbackTerminalKind,
+    args: &[String],
+) -> Vec<String> {
     let mut out = Vec::with_capacity(args.len());
     let mut i = 0usize;
     while let Some(arg) = args.get(i) {
         if arg == "-e" || arg == "--command" {
             let rest = args.get(i.saturating_add(1)..).unwrap_or(&[]);
             if !rest.is_empty() {
-                out.push("-x".to_string());
+                match kind {
+                    FallbackTerminalKind::Xfce4Terminal => out.push("-x".to_string()),
+                    FallbackTerminalKind::GnomeConsole => out.push("--".to_string()),
+                    FallbackTerminalKind::GenericXterm => out.push("-e".to_string()),
+                }
                 out.extend(rest.iter().cloned());
             }
             break;
         }
         if let Some(cmd_str) = arg.strip_prefix("--command=") {
-            out.push("-e".to_string());
-            out.push(cmd_str.to_string());
+            match kind {
+                FallbackTerminalKind::Xfce4Terminal | FallbackTerminalKind::GenericXterm => {
+                    out.push("-e".to_string());
+                    out.push(cmd_str.to_string());
+                }
+                FallbackTerminalKind::GnomeConsole => {
+                    out.push("--".to_string());
+                    out.push("/bin/sh".to_string());
+                    out.push("-c".to_string());
+                    out.push(cmd_str.to_string());
+                }
+            }
             i = i.saturating_add(1);
             continue;
         }
         if arg.starts_with("--gtk-single-instance")
             || arg.starts_with("--class=")
             || arg == "--quit-after-last-window-closed"
+            || arg.starts_with("--quit-after-last-window-closed=")
         {
             i = i.saturating_add(1);
             continue;
@@ -2111,38 +2210,56 @@ pub(crate) fn translate_args_for_xfce4_terminal(args: &[String]) -> Vec<String> 
     out
 }
 
-fn find_fallback_terminal() -> Option<(&'static str, bool)> {
-    let candidates: &[(&str, bool)] = match detect_desktop_env() {
+/// Giữ hàm tương thích cho unit tests hiện có.
+#[cfg(test)]
+pub(crate) fn translate_args_for_xfce4_terminal(args: &[String]) -> Vec<String> {
+    translate_args_for_fallback_terminal(FallbackTerminalKind::Xfce4Terminal, args)
+}
+
+fn find_fallback_terminal() -> Option<(&'static str, FallbackTerminalKind)> {
+    let candidates: &[(&str, FallbackTerminalKind)] = match detect_desktop_env() {
         DesktopEnv::Gnome => &[
-            ("/usr/bin/kgx", false),
-            ("/usr/bin/ptyxis", false),
-            ("/usr/bin/gnome-terminal", false),
-            ("/usr/bin/xfce4-terminal", true),
-            ("/usr/bin/xterm", false),
+            ("/usr/bin/kgx", FallbackTerminalKind::GnomeConsole),
+            ("/usr/bin/ptyxis", FallbackTerminalKind::GnomeConsole),
+            (
+                "/usr/bin/gnome-terminal",
+                FallbackTerminalKind::GnomeConsole,
+            ),
+            (
+                "/usr/bin/xfce4-terminal",
+                FallbackTerminalKind::Xfce4Terminal,
+            ),
+            ("/usr/bin/xterm", FallbackTerminalKind::GenericXterm),
         ],
         _ => &[
-            ("/usr/bin/xfce4-terminal", true),
-            ("/usr/bin/kgx", false),
-            ("/usr/bin/gnome-terminal", false),
-            ("/usr/bin/mate-terminal", false),
-            ("/usr/bin/lxterminal", false),
-            ("/usr/bin/xterm", false),
+            (
+                "/usr/bin/xfce4-terminal",
+                FallbackTerminalKind::Xfce4Terminal,
+            ),
+            ("/usr/bin/kgx", FallbackTerminalKind::GnomeConsole),
+            (
+                "/usr/bin/gnome-terminal",
+                FallbackTerminalKind::GnomeConsole,
+            ),
+            ("/usr/bin/mate-terminal", FallbackTerminalKind::GenericXterm),
+            ("/usr/bin/lxterminal", FallbackTerminalKind::GenericXterm),
+            ("/usr/bin/xterm", FallbackTerminalKind::GenericXterm),
         ],
     };
-    for &(bin, is_xfce) in candidates {
+    for &(bin, kind) in candidates {
         if Path::new(bin).is_file() {
-            return Some((bin, is_xfce));
+            return Some((bin, kind));
         }
     }
     None
 }
 
-fn spawn_fallback_terminal(bin: &str, is_xfce: bool, args: &[String]) -> Result<(), CaramUiError> {
-    let mapped = if is_xfce {
-        translate_args_for_xfce4_terminal(args)
-    } else {
-        args.to_vec()
-    };
+fn spawn_fallback_terminal(
+    bin: &str,
+    kind: FallbackTerminalKind,
+    args: &[String],
+) -> Result<(), CaramUiError> {
+    let mapped = translate_args_for_fallback_terminal(kind, args);
     let status = Command::new(bin)
         .args(&mapped)
         .status()
@@ -2401,6 +2518,26 @@ mod tests {
             "10".to_string(),
         ]);
         assert_eq!(mapped, vec!["-x", "htop", "-d", "10"]);
+
+        let mapped_kgx = translate_args_for_fallback_terminal(
+            FallbackTerminalKind::GnomeConsole,
+            &[
+                "--gtk-single-instance=true".to_string(),
+                "--class=com.mitchellh.ghostty".to_string(),
+                "-e".to_string(),
+                "htop".to_string(),
+            ],
+        );
+        assert_eq!(mapped_kgx, vec!["--", "htop"]);
+
+        assert_eq!(
+            derive_parent_disk("/dev/nvme0n1p2[/@]"),
+            Some("/dev/nvme0n1".to_string())
+        );
+        assert_eq!(
+            derive_parent_disk("/dev/vda2[/@root]"),
+            Some("/dev/vda".to_string())
+        );
 
         assert_eq!(
             derive_parent_disk("/dev/nvme0n1p2"),

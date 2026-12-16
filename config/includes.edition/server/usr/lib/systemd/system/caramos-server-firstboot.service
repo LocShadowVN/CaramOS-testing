@@ -15,7 +15,7 @@ ExecStart=/bin/sh -eu -c '\
         ufw allow 9090/tcp comment "Cockpit Web UI"; \
         ufw --force enable; \
     fi; \
-    systemctl enable --now ssh.service fail2ban.service cockpit.socket 2>/dev/null || true; \
+    systemctl enable --now ssh.service fail2ban.service cockpit.socket podman.socket 2>/dev/null || true; \
     touch /var/lib/caramos-server-firstboot.done'
 RemainAfterExit=yes
 

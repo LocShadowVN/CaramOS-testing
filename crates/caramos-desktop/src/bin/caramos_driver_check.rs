@@ -375,13 +375,7 @@ fn build_finding_block(
         btn.connect_clicked(move |_| confirm_canon_capt(&window, &launcher));
         Some(btn)
     } else {
-        let pkgs = if !finding.recommended_packages.is_empty() {
-            finding.recommended_packages.clone()
-        } else if finding.canon_capt_action == CanonCaptAction::OpenSourceCaptdriver {
-            vec!["printer-driver-captdriver".to_string()]
-        } else {
-            Vec::new()
-        };
+        let pkgs = finding.recommended_packages.clone();
         if pkgs.is_empty() {
             None
         } else {
@@ -784,11 +778,17 @@ fn build_window(app: &adw::Application, initial_report: Option<DriverScanReport>
                 ));
             }
             if !disk_ok && !all_pkgs.is_empty() {
+                let need_label = if report.requires_large_disk_space() {
+                    "2,5 GB trước khi cài driver đồ họa"
+                } else {
+                    "300 MB trước khi cài driver thiết bị"
+                };
                 report_box.append(&build_alert_card(
                     "Ổ đĩa hệ thống sắp đầy",
                     &format!(
-                        "Phân vùng / chỉ còn {} MB trống. Hãy giải phóng ít nhất 2,5 GB trước khi cài driver đồ họa.",
-                        report.root_free_mb.unwrap_or(0)
+                        "Phân vùng / chỉ còn {} MB trống. Hãy giải phóng ít nhất {}.",
+                        report.root_free_mb.unwrap_or(0),
+                        need_label
                     ),
                 ));
             }

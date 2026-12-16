@@ -83,7 +83,7 @@
     </property>
     <property name="plugin-6" type="string" value="launcher">
       <property name="items" type="array">
-        <value type="string" value="/usr/share/applications/caramos-help-panel.desktop"/>
+        <value type="string" value="caramos-help-panel.desktop"/>
       </property>
     </property>
     <property name="plugin-7" type="string" value="showdesktop"/>

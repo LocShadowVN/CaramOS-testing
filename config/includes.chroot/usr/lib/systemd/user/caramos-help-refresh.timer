@@ -1,0 +1,10 @@
+[Unit]
+Description=Check CaramOS Help Ticket Replies Every 30 Minutes
+
+[Timer]
+OnStartupSec=5m
+OnUnitActiveSec=30m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

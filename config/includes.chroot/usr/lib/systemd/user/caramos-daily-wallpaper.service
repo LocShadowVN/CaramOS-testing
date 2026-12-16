@@ -1,6 +1,6 @@
 [Unit]
 Description=CaramOS Daily Vietnam Wallpaper (Việt Nam mỗi ngày)
-After=network-online.target
+After=graphical-session.target
 
 [Service]
 Type=oneshot

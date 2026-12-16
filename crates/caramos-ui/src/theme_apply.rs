@@ -209,34 +209,18 @@ fn sync_user_fcitx5_and_terminal_config(home: &Path) {
         let _ = atomic_write_bytes(&bashrc, next.as_bytes());
     }
 
-    // Nâng cấp Terminal mặc định của người dùng cũ từ gnome-terminal sang Ghostty (caramos-terminal)
+    // Nâng cấp Terminal mặc định trên GNOME sang wrapper Ghostty (caramos-terminal)
     if Path::new("/usr/local/bin/caramos-terminal").is_file() {
-        let cur_term = Command::new("gsettings")
-            .args([
-                "get",
-                "org.cinnamon.desktop.default-applications.terminal",
-                "exec",
-            ])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .output()
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .unwrap_or_default();
-        if cur_term.contains("gnome-terminal")
-            || cur_term.contains("xfce4-terminal")
-            || cur_term.is_empty()
-        {
-            gsettings_set(
-                "org.cinnamon.desktop.default-applications.terminal",
-                "exec",
-                "caramos-terminal",
-            );
-            gsettings_set(
-                "org.cinnamon.desktop.default-applications.terminal",
-                "exec-arg",
-                "-e",
-            );
-        }
+        gsettings_set(
+            "org.gnome.desktop.default-applications.terminal",
+            "exec",
+            "caramos-terminal",
+        );
+        gsettings_set(
+            "org.gnome.desktop.default-applications.terminal",
+            "exec-arg",
+            "-e",
+        );
     }
 }
 

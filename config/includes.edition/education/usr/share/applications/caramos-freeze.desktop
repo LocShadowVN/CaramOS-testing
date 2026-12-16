@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Đóng băng ổ đĩa CaramOS
+Name[en]=CaramOS Disk Freeze
+GenericName=Bảo vệ phòng máy trường học
+Comment=Đóng băng hệ thống (overlayfs) để khôi phục sạch sau mỗi lần khởi động lại; hỗ trợ mở băng 1 lần để cập nhật
+Exec=/usr/local/bin/caramos-freeze
+Icon=caramos-logo
+Terminal=false
+Categories=System;Settings;Education;
+StartupNotify=true
+StartupWMClass=org.caramos.Freeze

@@ -14,6 +14,7 @@ use clap::{Parser, ValueEnum};
 use serde::Deserialize;
 use std::fs;
 use std::io::{self, BufRead, Read, Write};
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
@@ -193,14 +194,29 @@ impl TargetMountGuard {
     }
 
     fn unmount_all(&mut self) {
+        let _ = Command::new("sync")
+            .env("PATH", SYS_PATH)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
         while let Some(mp) = self.mounts.pop() {
             let s = mp.to_string_lossy().to_string();
-            let _ = Command::new("umount")
-                .args(["-lf", &s])
+            let clean_ok = Command::new("umount")
+                .arg(&s)
                 .env("PATH", SYS_PATH)
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
-                .status();
+                .status()
+                .map(|st| st.success())
+                .unwrap_or(false);
+            if !clean_ok {
+                let _ = Command::new("umount")
+                    .args(["-lf", &s])
+                    .env("PATH", SYS_PATH)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
         }
     }
 }
@@ -441,28 +457,72 @@ fn render_fstab(root_uuid: &str, efi_uuid: Option<&str>, rootfs: RootFsKind) -> 
     out
 }
 
+fn is_running_as_root() -> bool {
+    if std::env::var("EUID").ok().as_deref() == Some("0") {
+        return true;
+    }
+    Command::new("id")
+        .arg("-u")
+        .env("PATH", SYS_PATH)
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim() == "0")
+        .unwrap_or(false)
+}
+
+fn generate_nm_uuid(seed: &str) -> String {
+    if let Ok(raw) = fs::read_to_string("/proc/sys/kernel/random/uuid") {
+        let trimmed = raw.trim();
+        if trimmed.len() == 36 {
+            return trimmed.to_string();
+        }
+    }
+    // Dự phòng tất định chuẩn UUID v4 cho môi trường kiểm thử / không có procfs
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(seed.as_bytes());
+    let mut b = [0u8; 16];
+    for (slot, byte) in b.iter_mut().zip(digest.iter().copied()) {
+        *slot = byte;
+    }
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+        b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]
+    )
+}
+
 fn render_nm_static_profile(net: &StaticNetConfig) -> String {
-    let dns_semi = net
+    let valid_dns: Vec<&str> = net
         .dns
         .split([',', ';', ' '])
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(";");
+        .filter(|s| !s.is_empty() && s.parse::<Ipv4Addr>().is_ok())
+        .collect();
+    let uuid = generate_nm_uuid(&format!("{}:{}", net.cidr, net.gateway));
+    let mut ipv4_block = format!(
+        "[ipv4]\n\
+         method=manual\n\
+         address1={cidr},{gw}\n",
+        cidr = net.cidr,
+        gw = net.gateway,
+    );
+    if !valid_dns.is_empty() {
+        ipv4_block.push_str(&format!("dns={};\n", valid_dns.join(";")));
+    }
     format!(
         "[connection]\n\
          id=caramos-static\n\
+         uuid={uuid}\n\
          type=ethernet\n\
          autoconnect=true\n\n\
-         [ipv4]\n\
-         method=manual\n\
-         address1={cidr},{gw}\n\
-         dns={dns};\n\n\
+         {ipv4}\n\
          [ipv6]\n\
          method=auto\n",
-        cidr = net.cidr,
-        gw = net.gateway,
-        dns = dns_semi
+        uuid = uuid,
+        ipv4 = ipv4_block,
     )
 }
 
@@ -866,20 +926,25 @@ fn execute_install(plan: &InstallPlan, dry_run: bool, auto_yes: bool) -> Result<
         }
     }
 
-    for (src, rel) in [
-        ("/dev", "dev"),
-        ("/dev/pts", "dev/pts"),
-        ("/proc", "proc"),
-        ("/sys", "sys"),
-        ("/run", "run"),
+    for (src, rel, rbind) in [
+        ("/dev", "dev", false),
+        ("/dev/pts", "dev/pts", false),
+        ("/proc", "proc", false),
+        ("/sys", "sys", true),
+        ("/run", "run", false),
     ] {
         let mp = target.join(rel);
         let _ = fs::create_dir_all(&mp);
         let mp_s = mp.to_string_lossy().to_string();
-        guard.mount_and_track(&["--bind", src, &mp_s], mp)?;
+        if rbind {
+            guard.mount_and_track(&["--rbind", src, &mp_s], mp)?;
+            let _ = run_checked("mount", &["--make-rslave", &mp_s]);
+        } else {
+            guard.mount_and_track(&["--bind", src, &mp_s], mp)?;
+        }
     }
 
-    let _ = run_checked(
+    run_checked(
         "chroot",
         &[
             "/target",
@@ -891,21 +956,55 @@ fn execute_install(plan: &InstallPlan, dry_run: bool, auto_yes: bool) -> Result<
             "sudo,adm,netdev",
             &plan.username,
         ],
-    );
-    if let Ok(mut child) = Command::new("chroot")
+    )?;
+    let mut chpasswd_child = Command::new("chroot")
         .args(["/target", "/usr/sbin/chpasswd"])
         .env("PATH", SYS_PATH)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
-    {
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = writeln!(stdin, "{}:{}", plan.username, plan.password);
-            drop(stdin);
-        }
-        let _ = child.wait();
+        .map_err(|e| InstallError::Io {
+            context: "Khởi chạy chpasswd trong chroot".to_string(),
+            source: e,
+        })?;
+    if let Some(mut stdin) = chpasswd_child.stdin.take() {
+        writeln!(stdin, "{}:{}", plan.username, plan.password).map_err(|e| InstallError::Io {
+            context: "Ghi mật khẩu tới chpasswd".to_string(),
+            source: e,
+        })?;
+        drop(stdin);
     }
+    let chpasswd_out = chpasswd_child
+        .wait_with_output()
+        .map_err(|e| InstallError::Io {
+            context: "Chờ chpasswd hoàn tất".to_string(),
+            source: e,
+        })?;
+    if !chpasswd_out.status.success() {
+        return Err(InstallError::CommandFailed {
+            cmd: "chroot /target /usr/sbin/chpasswd".to_string(),
+            code: chpasswd_out.status.code(),
+            detail: String::from_utf8_lossy(&chpasswd_out.stderr)
+                .trim()
+                .to_string(),
+        });
+    }
+
+    // Tạo lại machine-id và bộ khóa SSH host key độc nhất cho máy chủ mới
+    let _ = fs::write(target.join("etc/machine-id"), b"");
+    let _ = fs::remove_file(target.join("var/lib/dbus/machine-id"));
+    let _ = run_checked("chroot", &["/target", "/usr/bin/systemd-machine-id-setup"]);
+    let target_ssh_dir = target.join("etc/ssh");
+    if let Ok(rd) = fs::read_dir(&target_ssh_dir) {
+        for entry in rd.flatten() {
+            let fname = entry.file_name().to_string_lossy().to_string();
+            if fname.starts_with("ssh_host_") {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+    let _ = run_checked("chroot", &["/target", "/usr/bin/ssh-keygen", "-A"]);
 
     if let Some(ref key) = plan.ssh_public_key {
         let ssh_dir = target.join("home").join(&plan.username).join(".ssh");
@@ -961,6 +1060,13 @@ fn main() -> ExitCode {
     println!("\n========================================================");
     println!("  CaramOS Server — Trình cài đặt Debian 13 (100% Rust)");
     println!("========================================================");
+
+    if !cli.dry_run && !is_running_as_root() {
+        eprintln!(
+            "[caramos-server-install] Lỗi: Cần quyền quản trị (chạy `sudo caramos-server-install` hoặc truyền `--dry-run`)."
+        );
+        return ExitCode::FAILURE;
+    }
 
     match build_install_plan(&cli).and_then(|plan| execute_install(&plan, cli.dry_run, cli.yes)) {
         Ok(()) => ExitCode::SUCCESS,
@@ -1028,9 +1134,18 @@ mod tests {
             gateway: "10.0.0.1".to_string(),
             dns: "1.1.1.1,8.8.8.8".to_string(),
         });
+        assert!(nm.contains("uuid="));
         assert!(nm.contains("method=manual"));
         assert!(nm.contains("address1=10.0.0.10/24,10.0.0.1"));
         assert!(nm.contains("dns=1.1.1.1;8.8.8.8;"));
+
+        let nm_no_dns = render_nm_static_profile(&StaticNetConfig {
+            cidr: "10.0.0.11/24".to_string(),
+            gateway: "10.0.0.1".to_string(),
+            dns: "  ".to_string(),
+        });
+        assert!(nm_no_dns.contains("uuid="));
+        assert!(!nm_no_dns.contains("dns="));
     }
 
     #[test]

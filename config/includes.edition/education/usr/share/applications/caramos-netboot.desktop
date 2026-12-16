@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Cài đặt qua mạng LAN (PXE)
+Name[en]=CaramOS LAN PXE Deploy
+GenericName=Triển khai phòng máy không cần USB
+Comment=Biến máy giáo viên thành máy chủ PXE/iPXE Proxy-DHCP để cài đồng loạt nhiều máy học sinh qua dây mạng LAN
+Exec=/usr/local/bin/caramos-netboot-gui
+Icon=caramos-logo
+Terminal=false
+Categories=System;Network;Education;
+StartupNotify=true
+StartupWMClass=org.caramos.Netboot

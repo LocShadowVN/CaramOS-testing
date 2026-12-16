@@ -33,3 +33,11 @@ path = "src/bin/caramos_update_center.rs"
 [[bin]]
 name = "caramos-help"
 path = "src/bin/caramos_help.rs"
+
+[[bin]]
+name = "caramos-freeze"
+path = "src/bin/caramos_freeze.rs"
+
+[[bin]]
+name = "caramos-netboot-gui"
+path = "src/bin/caramos_netboot_gui.rs"

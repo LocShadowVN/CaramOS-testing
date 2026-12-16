@@ -63,6 +63,13 @@ enum FlatpakStatus {
     MissingBinary,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WorkerActionKind {
+    Install,
+    Remove,
+    OpenWebsite,
+}
+
 #[derive(Debug)]
 enum WorkerEvent {
     Progress {
@@ -71,6 +78,7 @@ enum WorkerEvent {
         log_line: String,
     },
     Finished {
+        action: WorkerActionKind,
         succeeded: Vec<String>,
         failed: Vec<(String, String)>,
         installed_after: HashSet<String>,
@@ -979,6 +987,7 @@ fn build_main_window(
                             state_done.borrow_mut().last_worker_log.push_str(&line);
                         }
                         WorkerEvent::Finished {
+                            action,
                             succeeded,
                             failed,
                             installed_after,
@@ -986,18 +995,40 @@ fn build_main_window(
                         } => {
                             let has_failures = !failed.is_empty();
                             let (icon, title, desc) = if !has_failures {
-                                (
-                                    "emblem-ok-symbolic",
-                                    "Đã cài đặt xong".to_string(),
-                                    if succeeded.is_empty() {
-                                        "Hoàn tất thao tác.".to_string()
-                                    } else {
+                                match action {
+                                    WorkerActionKind::Remove => (
+                                        "emblem-ok-symbolic",
+                                        "Đã gỡ cài đặt xong".to_string(),
+                                        if succeeded.is_empty() {
+                                            "Đã gỡ ứng dụng khỏi máy.".to_string()
+                                        } else {
+                                            format!(
+                                                "Đã gỡ khỏi hệ thống: {} (dữ liệu cá nhân được giữ nguyên).",
+                                                succeeded.join(", ")
+                                            )
+                                        },
+                                    ),
+                                    WorkerActionKind::OpenWebsite => (
+                                        "web-browser-symbolic",
+                                        "Đã mở trang tải chính thức".to_string(),
                                         format!(
-                                            "Sẵn sàng mở trong Trình đơn CaramOS: {}",
+                                            "Đã mở trình duyệt tới trang phát hành chính thức của: {}",
                                             succeeded.join(", ")
-                                        )
-                                    },
-                                )
+                                        ),
+                                    ),
+                                    WorkerActionKind::Install => (
+                                        "emblem-ok-symbolic",
+                                        "Đã cài đặt xong".to_string(),
+                                        if succeeded.is_empty() {
+                                            "Hoàn tất thao tác.".to_string()
+                                        } else {
+                                            format!(
+                                                "Sẵn sàng mở trong Trình đơn CaramOS: {}",
+                                                succeeded.join(", ")
+                                            )
+                                        },
+                                    ),
+                                }
                             } else {
                                 let err_lines: Vec<String> = failed
                                     .iter()
@@ -1380,6 +1411,7 @@ fn build_main_window(
                             Err(e) => {
                                 err.push(("Flatpak".to_string(), e.to_string()));
                                 let _ = tx.send_blocking(WorkerEvent::Finished {
+                                    action: WorkerActionKind::Install,
                                     succeeded: ok,
                                     failed: err,
                                     installed_after: detect_installed_catalog_ids(),
@@ -1403,6 +1435,7 @@ fn build_main_window(
                         Err(e) => err.push(("Kho Flathub".to_string(), e)),
                     }
                     let _ = tx.send_blocking(WorkerEvent::Finished {
+                        action: WorkerActionKind::Install,
                         succeeded: ok,
                         failed: err,
                         installed_after: detect_installed_catalog_ids(),
@@ -1503,6 +1536,7 @@ fn build_main_window(
                         {
                             err.push(("Flatpak".to_string(), e.to_string()));
                             let _ = tx.send_blocking(WorkerEvent::Finished {
+                                action: WorkerActionKind::Install,
                                 succeeded: ok,
                                 failed: err,
                                 installed_after: detect_installed_catalog_ids(),
@@ -1521,6 +1555,7 @@ fn build_main_window(
                         Err(e) => err.push((app_id, e.to_string())),
                     }
                     let _ = tx.send_blocking(WorkerEvent::Finished {
+                        action: WorkerActionKind::Install,
                         succeeded: ok,
                         failed: err,
                         installed_after: detect_installed_catalog_ids(),
@@ -1933,7 +1968,16 @@ fn execute_batch_install(entries: Vec<&'static AppEntry>, tx: async_channel::Sen
         }
     }
 
+    let only_external = !entries.is_empty()
+        && entries
+            .iter()
+            .all(|e| matches!(e.source, InstallSource::ExternalWebsite { .. }));
     let _ = tx.send_blocking(WorkerEvent::Finished {
+        action: if only_external {
+            WorkerActionKind::OpenWebsite
+        } else {
+            WorkerActionKind::Install
+        },
         succeeded,
         failed,
         installed_after: detect_installed_catalog_ids(),
@@ -2056,6 +2100,7 @@ fn show_confirm_uninstall_dialog(
                     Err(e) => (Vec::new(), vec![(entry.name.to_string(), e.to_string())]),
                 };
                 let _ = tx.send_blocking(WorkerEvent::Finished {
+                    action: WorkerActionKind::Remove,
                     succeeded: ok,
                     failed: err,
                     installed_after: detect_installed_catalog_ids(),

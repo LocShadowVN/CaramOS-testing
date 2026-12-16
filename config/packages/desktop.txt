@@ -65,6 +65,8 @@ gnome-disk-utility
 gnome-calculator
 gnome-system-monitor
 gnome-text-editor
+baobab
+simple-scan
 celluloid
 evince
 file-roller

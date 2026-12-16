@@ -7,4 +7,3 @@ After=cups.service
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/caramos-driver-check --setup-canon-capt
-ExecStartPost=-/usr/sbin/service ccpd restart

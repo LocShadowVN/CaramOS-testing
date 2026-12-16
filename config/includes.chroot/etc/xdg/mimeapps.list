@@ -7,11 +7,11 @@ x-scheme-handler/unknown=google-chrome.desktop;firefox-esr.desktop;
 x-scheme-handler/caramos-app=caramos-app-center-link.desktop;
 
 application/pdf=org.gnome.Evince.desktop;
-image/jpeg=org.gnome.eog.desktop;
-image/png=org.gnome.eog.desktop;
-image/gif=org.gnome.eog.desktop;
-image/webp=org.gnome.eog.desktop;
-image/svg+xml=org.gnome.eog.desktop;
+image/jpeg=org.gnome.Loupe.desktop;org.gnome.eog.desktop;
+image/png=org.gnome.Loupe.desktop;org.gnome.eog.desktop;
+image/gif=org.gnome.Loupe.desktop;org.gnome.eog.desktop;
+image/webp=org.gnome.Loupe.desktop;org.gnome.eog.desktop;
+image/svg+xml=org.gnome.Loupe.desktop;org.gnome.eog.desktop;
 
 video/mp4=vlc.desktop;io.github.celluloid_player.Celluloid.desktop;
 video/x-matroska=vlc.desktop;io.github.celluloid_player.Celluloid.desktop;
@@ -20,7 +20,7 @@ audio/mpeg=vlc.desktop;io.github.celluloid_player.Celluloid.desktop;
 audio/flac=vlc.desktop;io.github.celluloid_player.Celluloid.desktop;
 audio/ogg=vlc.desktop;io.github.celluloid_player.Celluloid.desktop;
 
-text/plain=org.gnome.TextEditor.desktop;
+text/plain=org.gnome.TextEditor.desktop;org.xfce.mousepad.desktop;
 application/zip=org.gnome.FileRoller.desktop;
 application/x-tar=org.gnome.FileRoller.desktop;
 application/gzip=org.gnome.FileRoller.desktop;

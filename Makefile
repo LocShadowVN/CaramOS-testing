@@ -1,22 +1,39 @@
 # CaramOS — Unified Pure-Rust Workspace Makefile (Debian 13 Trixie — Desktop GNOME / Education XFCE / Server)
 CARGO ?= cargo
-VERSION ?= 0.1.0-rc.2
+VERSION ?= 0.1.0
 EDITION ?= desktop
 BOOTLOADER ?= grub
 
 CTL_BIN := target/release/caramos-ctl
 UI_BIN := target/release/caramos-ui
 SERVER_INSTALL_BIN := target/release/caramos-server-install
+SERVER_BIN := target/release/caramos-server
+NETBOOT_BIN := target/release/caramos-netboot
 APP_CENTER_BIN := target/release/caramos-app-center
 DRIVER_CHECK_BIN := target/release/caramos-driver-check
 UPDATE_CENTER_BIN := target/release/caramos-update-center
 HELP_BIN := target/release/caramos-help
+FREEZE_BIN := target/release/caramos-freeze
+NETBOOT_GUI_BIN := target/release/caramos-netboot-gui
 
 ifeq ($(EDITION),server)
 STAGE_BINS := \
 	--stage-bin $(CTL_BIN) \
 	--stage-bin $(UI_BIN) \
-	--stage-bin $(SERVER_INSTALL_BIN)
+	--stage-bin $(SERVER_INSTALL_BIN) \
+	--stage-bin $(SERVER_BIN) \
+	--stage-bin $(NETBOOT_BIN)
+else ifeq ($(EDITION),education)
+STAGE_BINS := \
+	--stage-bin $(CTL_BIN) \
+	--stage-bin $(UI_BIN) \
+	--stage-bin $(APP_CENTER_BIN) \
+	--stage-bin $(DRIVER_CHECK_BIN) \
+	--stage-bin $(UPDATE_CENTER_BIN) \
+	--stage-bin $(HELP_BIN) \
+	--stage-bin $(FREEZE_BIN) \
+	--stage-bin $(NETBOOT_BIN) \
+	--stage-bin $(NETBOOT_GUI_BIN)
 else
 STAGE_BINS := \
 	--stage-bin $(CTL_BIN) \

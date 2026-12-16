@@ -79,4 +79,32 @@
     <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/hw-probe</annotate>
     <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
   </action>
+
+  <action id="org.caramos.freeze.manage">
+    <description>Manage CaramOS Disk Freeze (overlayfs root protection)</description>
+    <description xml:lang="vi">Bật/tắt chế độ Đóng băng ổ đĩa phòng máy CaramOS</description>
+    <message>Administrator password is required to change Disk Freeze settings</message>
+    <message xml:lang="vi">Cần mật khẩu quản trị viên (giáo viên) để thay đổi chế độ Đóng băng ổ đĩa</message>
+    <icon_name>caramos-logo</icon_name>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/bin/caramos-freeze</annotate>
+  </action>
+
+  <action id="org.caramos.netboot.serve">
+    <description>Run CaramOS LAN PXE/iPXE Network Deployment Server</description>
+    <description xml:lang="vi">Phát cài đặt CaramOS đồng loạt qua mạng LAN (PXE/iPXE)</description>
+    <message>Administrator password is required to start the LAN PXE install server</message>
+    <message xml:lang="vi">Cần mật khẩu quản trị để chạy máy chủ cài đặt qua mạng LAN (PXE/iPXE)</message>
+    <icon_name>caramos-logo</icon_name>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/bin/caramos-netboot</annotate>
+  </action>
 </policyconfig>

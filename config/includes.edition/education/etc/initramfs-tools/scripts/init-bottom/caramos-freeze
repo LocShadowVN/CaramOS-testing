@@ -1,0 +1,72 @@
+#!/bin/sh
+# CaramOS Disk Freeze — Initramfs init-bottom Script (overlayfs read-only root protection)
+# Tắt mặc định (MODE=thawed) cho đến khi giáo viên bật bằng `caramos-freeze`.
+# Khẩn cấp: truyền `caramos.freeze=off` trong dòng lệnh GRUB/Limine để khởi động không đóng băng.
+PREREQ=""
+prereqs() {
+    echo "$PREREQ"
+}
+case "$1" in
+    prereqs)
+        prereqs
+        exit 0
+        ;;
+esac
+
+# Không chạy trên USB Live hoặc khi truyền caramos.freeze=off
+for x in $(cat /proc/cmdline); do
+    case "$x" in
+        boot=live|caramos.freeze=off)
+            exit 0
+            ;;
+    esac
+done
+
+CFG="${rootmnt}/etc/caramos-freeze.conf"
+if [ ! -f "$CFG" ]; then
+    exit 0
+fi
+
+MODE="thawed"
+TMPFS_SIZE="50%"
+while IFS='=' read -r k v; do
+    case "$k" in
+        MODE) MODE="$v" ;;
+        TMPFS_SIZE) TMPFS_SIZE="$v" ;;
+    esac
+done < "$CFG"
+
+if [ "$MODE" = "thaw-once" ]; then
+    # Mở băng 1 lần để bảo trì/cập nhật, sau đó tự chuyển cấu hình về frozen cho lần boot kế tiếp
+    mount -o remount,rw "${rootmnt}" 2>/dev/null || true
+    TMP_CFG="${CFG}.next"
+    printf 'MODE=frozen\nTMPFS_SIZE=%s\n' "$TMPFS_SIZE" > "$TMP_CFG" && mv "$TMP_CFG" "$CFG"
+    sync
+    mount -o remount,ro "${rootmnt}" 2>/dev/null || true
+    exit 0
+fi
+
+if [ "$MODE" != "frozen" ]; then
+    exit 0
+fi
+
+modprobe overlay 2>/dev/null || exit 0
+
+mkdir -p /run/caramos-freeze/lower /run/caramos-freeze/upper_fs
+mount -t tmpfs -o "mode=0755,size=${TMPFS_SIZE}" caramos-freeze-tmpfs /run/caramos-freeze/upper_fs || exit 0
+mkdir -p /run/caramos-freeze/upper_fs/upper /run/caramos-freeze/upper_fs/work
+
+mount -o remount,ro "${rootmnt}" 2>/dev/null || true
+mount --move "${rootmnt}" /run/caramos-freeze/lower || exit 0
+
+if ! mount -t overlay overlay \
+    -o "lowerdir=/run/caramos-freeze/lower,upperdir=/run/caramos-freeze/upper_fs/upper,workdir=/run/caramos-freeze/upper_fs/work" \
+    "${rootmnt}"; then
+    mount --move /run/caramos-freeze/lower "${rootmnt}"
+    exit 0
+fi
+
+mkdir -p "${rootmnt}/run/caramos-freeze-lower" "${rootmnt}/run/caramos-freeze-upper"
+mount --move /run/caramos-freeze/lower "${rootmnt}/run/caramos-freeze-lower" 2>/dev/null || true
+mount --move /run/caramos-freeze/upper_fs "${rootmnt}/run/caramos-freeze-upper" 2>/dev/null || true
+exit 0

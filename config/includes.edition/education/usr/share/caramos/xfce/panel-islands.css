@@ -1,12 +1,12 @@
-/* CaramOS Education (XFCE) — 3 cụm đảo nổi sáng (40px cao, nổi 4px cách mép dưới) */
-@define-color caramos_island rgba(247, 243, 233, 0.88);
+/* CaramOS Education (XFCE) — 3 cụm đảo nổi sáng chuẩn CaramOS gốc (#dfdfd1) */
+@define-color caramos_island rgba(223, 223, 209, 0.90);
 @define-color caramos_island_ring rgba(31, 79, 50, 0.16);
-@define-color caramos_island_hover rgba(31, 79, 50, 0.10);
-@define-color caramos_island_fg #3d3833;
-@define-color caramos_menu rgb(245, 243, 240);
-@define-color caramos_menu_ring rgba(0, 0, 0, 0.10);
-@define-color caramos_menu_hover rgba(0, 0, 0, 0.07);
-@define-color caramos_menu_fg rgba(42, 42, 42, 0.94);
+@define-color caramos_island_hover rgba(245, 158, 33, 0.22);
+@define-color caramos_island_fg #23261e;
+@define-color caramos_menu rgba(239, 237, 236, 0.96);
+@define-color caramos_menu_ring rgba(31, 79, 50, 0.14);
+@define-color caramos_menu_hover rgba(245, 158, 33, 0.18);
+@define-color caramos_menu_fg #23261e;
 
 #XfcePanelWindow,
 #XfcePanelWindowWrapper,

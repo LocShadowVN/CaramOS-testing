@@ -15,22 +15,53 @@ const MAX_CONTACT = 200;
 const MAX_DIAGNOSTICS = 25000;
 const REPORT_MARKER = "<!-- caramos-report -->";
 
-function corsHeaders(request) {
-  const origin = request.headers.get("Origin") || "*";
-  return {
-    "Access-Control-Allow-Origin": origin,
+function resolveAllowedOrigin(request, env) {
+  const origin = (request.headers.get("Origin") || "").trim();
+  if (!origin) return "";
+  try {
+    const reqUrl = new URL(request.url);
+    if (origin === reqUrl.origin) return origin;
+    const parsed = new URL(origin);
+    const host = parsed.hostname.toLowerCase();
+    const extraAllowed = (env?.ALLOWED_ORIGINS || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (extraAllowed.includes(origin)) return origin;
+    if (
+      host === "localhost" ||
+      host === "127.0.0.1" ||
+      host.endsWith(".pages.dev") ||
+      host.endsWith(".vietnamlinuxfamily.net")
+    ) {
+      return origin;
+    }
+  } catch {
+    return "";
+  }
+  return "";
+}
+
+function corsHeaders(request, env) {
+  const allowed = resolveAllowedOrigin(request, env);
+  const headers = {
     "Access-Control-Allow-Methods": "POST, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type, X-CaramOS-Client, X-CaramOS-Token",
     "Cache-Control": "no-store",
+    Vary: "Origin",
   };
+  if (allowed) {
+    headers["Access-Control-Allow-Origin"] = allowed;
+  }
+  return headers;
 }
 
-function jsonResponse(request, status, payload) {
+function jsonResponse(request, env, status, payload) {
   return new Response(JSON.stringify(payload), {
     status,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
-      ...corsHeaders(request),
+      ...corsHeaders(request, env),
     },
   });
 }
@@ -70,23 +101,50 @@ async function verifyTurnstile(secret, token, remoteIp) {
   return Boolean(data && data.success);
 }
 
-export async function onRequestOptions({ request }) {
-  return new Response(null, { status: 204, headers: corsHeaders(request) });
+export async function onRequestOptions({ request, env }) {
+  return new Response(null, { status: 204, headers: corsHeaders(request, env) });
+}
+
+async function checkRateLimit(request) {
+  const ip = (request.headers.get("CF-Connecting-IP") || "").trim();
+  if (!ip || typeof caches === "undefined" || !caches.default) return true;
+  const cacheKey = new Request(`https://rate.caramos.invalid/report/${encodeURIComponent(ip)}`);
+  const existing = await caches.default.match(cacheKey);
+  if (existing) {
+    const count = Number(await existing.text()) || 0;
+    if (count >= 5) return false;
+    await caches.default.put(
+      cacheKey,
+      new Response(String(count + 1), { headers: { "Cache-Control": "max-age=600" } })
+    );
+    return true;
+  }
+  await caches.default.put(
+    cacheKey,
+    new Response("1", { headers: { "Cache-Control": "max-age=600" } })
+  );
+  return true;
 }
 
 export async function onRequestPost({ request, env }) {
   const token = (env.GITHUB_TOKEN || "").trim();
   const repo = (env.GITHUB_REPO || "LocShadowVN/CaramOS-testing").trim();
   if (!token) {
-    return jsonResponse(request, 503, {
+    return jsonResponse(request, env, 503, {
       ok: false,
       error: "Cổng báo lỗi chưa được cấu hình GITHUB_TOKEN trên Cloudflare Pages.",
     });
   }
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) {
-    return jsonResponse(request, 500, {
+    return jsonResponse(request, env, 500, {
       ok: false,
       error: "Cấu hình GITHUB_REPO không hợp lệ.",
+    });
+  }
+  if (!(await checkRateLimit(request))) {
+    return jsonResponse(request, env, 429, {
+      ok: false,
+      error: "Bạn đã gửi quá nhiều báo cáo trong thời gian ngắn. Vui lòng thử lại sau 10 phút.",
     });
   }
 
@@ -94,7 +152,7 @@ export async function onRequestPost({ request, env }) {
   try {
     body = await request.json();
   } catch {
-    return jsonResponse(request, 400, {
+    return jsonResponse(request, env, 400, {
       ok: false,
       error: "Dữ liệu JSON không hợp lệ.",
     });
@@ -102,14 +160,19 @@ export async function onRequestPost({ request, env }) {
 
   // Trường bẫy chống bot (honeypot)
   if (typeof body.website === "string" && body.website.trim().length > 0) {
-    return jsonResponse(request, 400, { ok: false, error: "Yêu cầu bị từ chối." });
+    return jsonResponse(request, env, 400, { ok: false, error: "Yêu cầu bị từ chối." });
   }
 
   const clientHeader = (request.headers.get("X-CaramOS-Client") || "").trim().toLowerCase();
   const isDesktopClient = clientHeader === "caramos-help" || body.source === "caramos-help";
+  const desktopSecret = (env.DESKTOP_CLIENT_TOKEN || "").trim();
+  const providedSecret = (request.headers.get("X-CaramOS-Token") || "").trim();
+  const trustedDesktop = Boolean(
+    isDesktopClient && desktopSecret && providedSecret && providedSecret === desktopSecret
+  );
 
-  // Nếu cấu hình Turnstile trên Cloudflare, yêu cầu xác thực cho biểu mẫu web công khai
-  if (!isDesktopClient && env.TURNSTILE_SECRET_KEY) {
+  // Yêu cầu Turnstile cho mọi yêu cầu chưa xác thực bằng DESKTOP_CLIENT_TOKEN hợp lệ
+  if (!trustedDesktop && env.TURNSTILE_SECRET_KEY) {
     const ip = request.headers.get("CF-Connecting-IP") || "";
     const okCaptcha = await verifyTurnstile(
       env.TURNSTILE_SECRET_KEY,
@@ -117,7 +180,7 @@ export async function onRequestPost({ request, env }) {
       ip
     );
     if (!okCaptcha) {
-      return jsonResponse(request, 403, {
+      return jsonResponse(request, env, 403, {
         ok: false,
         error: "Vui lòng hoàn tất bước xác minh chống spam (Turnstile).",
       });
@@ -139,7 +202,7 @@ export async function onRequestPost({ request, env }) {
   const diagnostics = cleanText(body.diagnostics, MAX_DIAGNOSTICS);
 
   if (message.length < 10) {
-    return jsonResponse(request, 400, {
+    return jsonResponse(request, env, 400, {
       ok: false,
       error: "Mô tả chi tiết cần ít nhất 10 ký tự.",
     });
@@ -209,7 +272,7 @@ export async function onRequestPost({ request, env }) {
 
   if (!ghResp.ok) {
     const detail = await ghResp.text().catch(() => "");
-    return jsonResponse(request, 502, {
+    return jsonResponse(request, env, 502, {
       ok: false,
       error: `Không tạo được báo cáo trên GitHub (HTTP ${ghResp.status}).`,
       detail: detail.slice(0, 300),
@@ -221,7 +284,7 @@ export async function onRequestPost({ request, env }) {
   const reqUrl = new URL(request.url);
   const trackingUrl = `${reqUrl.origin}/?ticket=${number}`;
 
-  return jsonResponse(request, 201, {
+  return jsonResponse(request, env, 201, {
     ok: true,
     id: `#${number}`,
     number,

@@ -1,6 +1,6 @@
 # CaramOS Desktop (GNOME Wayland) — Thanh tác vụ 3 cụm đảo nổi + Fcitx5 Kimpanel + AppIndicator + CaramOS Shell
 [org/gnome/shell]
-enabled-extensions=['dash-to-panel@jderose9.github.com', 'appindicatorsupport@rgcjonas.gmail.com', 'ubuntu-appindicators@ubuntu.com', 'kimpanel@kde.org', 'caramos-shell@caramos']
+enabled-extensions=['dash-to-panel@jderose9.github.com', 'ubuntu-appindicators@ubuntu.com', 'kimpanel@kde.org', 'caramos-shell@caramos']
 favorite-apps=['firefox-esr.desktop', 'org.gnome.Nautilus.desktop', 'caramos-app-center.desktop', 'caramos-driver-check.desktop', 'com.mitchellh.ghostty.desktop', 'org.gnome.Settings.desktop']
 
 [org/gnome/shell/extensions/dash-to-panel]

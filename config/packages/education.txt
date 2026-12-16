@@ -32,6 +32,7 @@ xfce4-whiskermenu-plugin
 xfce4-docklike-plugin
 xfce4-notifyd
 xfce4-power-manager
+xfce4-screensaver
 xfce4-screenshooter
 xfce4-terminal
 xfce4-pulseaudio-plugin
@@ -45,6 +46,9 @@ xorg
 dbus-x11
 veyon-service
 veyon-master
+dnsmasq-base
+ipxe
+libarchive-tools
 xdg-utils
 xdg-user-dirs
 xdg-desktop-portal
@@ -61,6 +65,7 @@ upower
 power-profiles-daemon
 polkitd
 pkexec
+mate-polkit
 gnome-keyring
 libpam-gnome-keyring
 dconf-cli

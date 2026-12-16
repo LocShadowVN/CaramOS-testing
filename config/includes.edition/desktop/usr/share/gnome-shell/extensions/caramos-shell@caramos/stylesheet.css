@@ -1,4 +1,7 @@
-/* CaramOS GNOME Wayland — Thanh tác vụ 3 cụm đảo nổi bo tròn (Dash-to-Panel + CaramOS Shell) */
+/* CaramOS GNOME Wayland — Thanh tác vụ 3 cụm đảo nổi bo tròn chuẩn CaramOS gốc
+ * Tối: warm plum-charcoal rgba(39, 30, 40, 0.86); Sáng: warm sage-cream rgba(223, 223, 209, 0.90)
+ * Nhấn: Starfruit Amber #f59e21 & chấm ứng dụng đang chạy #269cd6
+ */
 #panel.dashtopanelMainPanel,
 #panel.caramos-island-shell {
   background-color: transparent;
@@ -9,15 +12,32 @@
 #panel.dashtopanelMainPanel .show-apps,
 #panel.dashtopanelMainPanel #dashtopanelScrollview,
 #panel.dashtopanelMainPanel #panelRight {
-  background-color: rgba(24, 28, 34, 0.84);
+  background-color: rgba(39, 30, 40, 0.86);
+  color: #ffffff;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.14);
   margin: 4px 6px;
-  padding: 0 6px;
+  padding: 0 7px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.24);
+}
+
+#panel.caramos-island-light.dashtopanelMainPanel .show-apps,
+#panel.caramos-island-light.dashtopanelMainPanel #dashtopanelScrollview,
+#panel.caramos-island-light.dashtopanelMainPanel #panelRight {
+  background-color: rgba(223, 223, 209, 0.90);
+  color: #23261e;
+  border: 1px solid rgba(31, 79, 50, 0.16);
+  box-shadow: 0 4px 14px rgba(31, 79, 50, 0.10);
+}
+
+#panel.caramos-island-light.dashtopanelMainPanel .panel-button,
+#panel.caramos-island-light.dashtopanelMainPanel StLabel,
+#panel.caramos-island-light.dashtopanelMainPanel .system-status-icon {
+  color: #23261e;
 }
 
 #panel.dashtopanelMainPanel .show-apps {
-  padding: 0 4px;
+  padding: 0 5px;
 }
 
 #panel.dashtopanelMainPanel .panel-button {
@@ -28,9 +48,19 @@
 #panel.dashtopanelMainPanel .panel-button:hover,
 #panel.dashtopanelMainPanel .panel-button:active,
 #panel.dashtopanelMainPanel .panel-button:checked {
-  background-color: rgba(246, 166, 35, 0.22);
+  background-color: rgba(245, 158, 33, 0.24);
 }
 
 .caramos-help-icon {
   icon-size: 16px;
+}
+
+.caramos-help-header {
+  font-weight: 700;
+  color: #1f4a30;
+}
+
+.caramos-help-sub {
+  font-size: 11px;
+  color: #676c63;
 }

@@ -542,12 +542,7 @@ fn run_background_refresh() -> ExitCode {
 
     for (title, body) in notifications {
         let _ = Command::new("notify-send")
-            .args([
-                "--app-name=CaramOS",
-                "--icon=dialog-question",
-                &title,
-                &body,
-            ])
+            .args(["--app-name=CaramOS", "--icon=caramos-logo", &title, &body])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -868,7 +863,7 @@ fn run_accent_picker_app() -> ExitCode {
             .default_width(440)
             .default_height(340)
             .resizable(false)
-            .icon_name("preferences-desktop-theme")
+            .icon_name("caramos-logo")
             .build();
 
         let toast_overlay = adw::ToastOverlay::new();
@@ -879,6 +874,7 @@ fn run_accent_picker_app() -> ExitCode {
             "Chọn màu nhấn",
             "CaramOS Control Center",
         )));
+        header.pack_start(&build_caramos_logo_image(22));
         root.append(&header);
 
         let body = gtk4::Box::new(gtk4::Orientation::Vertical, 14);
@@ -1220,17 +1216,17 @@ fn build_guide_window(app: &adw::Application) {
     p2.append(&shortcut_row(
         "Ctrl + Alt + T",
         "Mở Terminal CaramOS",
-        "Chạy Ghostty trên GPU đời mới hoặc tự chuyển xfce4-terminal trên máy đời cũ; tự tắt Telex tạm thời khi chạy sudo, su, passwd.",
+        "Chạy Ghostty trên GPU đời mới hoặc tự chuyển sang GNOME Console / xfce4-terminal trên máy đời cũ; tự tắt Telex tạm thời khi chạy sudo, su, passwd.",
     ));
     p2.append(&shortcut_row(
         "Print / Super+Shift+S",
-        "Chụp ảnh màn hình với Flameshot",
-        "Khoanh vùng, ghi chú mũi tên, làm mờ thông tin nhạy cảm rồi sao chép hoặc lưu tức thì.",
+        "Chụp ảnh màn hình nhanh",
+        "Khoanh vùng hoặc chụp cửa sổ tức thì trên cả GNOME Wayland lẫn XFCE Education và sao chép vào bộ nhớ tạm.",
     ));
     p2.append(&shortcut_row(
         "Chuột phải → Tạo mới",
         "Tạo nhanh tài liệu Word, Excel, PowerPoint",
-        "Bộ mẫu sẵn trong thư mục ~/Mẫu hoạt động trực tiếp trên Màn hình nền và trình quản lý tệp Nemo.",
+        "Bộ mẫu sẵn trong thư mục ~/Mẫu hoạt động trực tiếp trong trình quản lý tệp (Files / Nemo).",
     ));
     stack.add_named(&wrap_page(&p2), Some("step2"));
 
@@ -1301,7 +1297,7 @@ fn build_guide_window(app: &adw::Application) {
 
     let (ac_card, ac_btn) = make_action_card(
         "App Center CaramOS",
-        "Chọn cài nhanh LibreOffice, OnlyOffice, Google Chrome, Zalo, Phông chữ Microsoft gốc, VS Code và kho Flathub.",
+        "Chọn cài nhanh ONLYOFFICE, CHITUP Office, LibreOffice, Google Chrome, Zalo, Phông chữ Microsoft, Veyon và kho Flathub chỉ với 1 chạm.",
         "Mở App Center",
         true,
     );
@@ -1319,7 +1315,7 @@ fn build_guide_window(app: &adw::Application) {
 
     let (iss_card, iss_btn) = make_action_card(
         "Báo lỗi & Góp ý trực tiếp tới nhà phát triển",
-        "Gặp lỗi hoặc muốn đề xuất tính năng? Công cụ sẽ soạn sẵn báo cáo ẩn danh và mở thẳng mục GitHub Issues (LocShadowVN/CaramOS-testing).",
+        "Gặp lỗi hoặc muốn đề xuất tính năng? Gửi thẳng qua Cổng báo lỗi CaramOS kèm chẩn đoán ẩn danh — không cần tài khoản GitHub.",
         "Báo lỗi / Góp ý",
         false,
     );
@@ -1485,7 +1481,7 @@ fn build_help_window(app: &adw::Application, opts: CliOptions) {
         .title("Báo lỗi & Góp ý CaramOS")
         .default_width(750)
         .default_height(700)
-        .icon_name("dialog-question")
+        .icon_name("caramos-logo")
         .build();
 
     let toast_overlay = adw::ToastOverlay::new();
@@ -1965,6 +1961,7 @@ fn build_help_window(app: &adw::Application, opts: CliOptions) {
         let target_u = Rc::clone(&result_target_url);
         let render_after = Rc::clone(&render_requests_list);
         let toast_s = toast_overlay.clone();
+        let toggle_s = view_toggle_btn.clone();
 
         send_btn.connect_clicked(move |_| {
             let kind = sk.get();
@@ -1976,6 +1973,7 @@ fn build_help_window(app: &adw::Application, opts: CliOptions) {
             let attach_diag = diag_c.is_active();
             let log_clone = extra_log.clone();
 
+            toggle_s.set_sensitive(false);
             stack_s.set_visible_child_name("sending");
             let (tx, rx) = async_channel::bounded::<SubmittedReportOutcome>(1);
             thread::spawn(move || {
@@ -1998,11 +1996,14 @@ fn build_help_window(app: &adw::Application, opts: CliOptions) {
             let url_d = Rc::clone(&target_u);
             let render_d = Rc::clone(&render_after);
             let toast_d = toast_s.clone();
+            let toggle_d = toggle_s.clone();
 
             glib::spawn_future_local(async move {
                 let Ok(rep) = rx.recv().await else {
+                    toggle_d.set_sensitive(true);
                     return;
                 };
+                toggle_d.set_sensitive(true);
                 if let Some(display) = gdk::Display::default() {
                     display.clipboard().set_text(&rep.markdown_body);
                 }

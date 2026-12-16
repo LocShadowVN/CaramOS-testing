@@ -1,0 +1,11 @@
+[user]
+pinned=firefox-esr.desktop;nemo.desktop;caramos-app-center.desktop;caramos-driver-check.desktop;caramos-freeze.desktop;xfce4-terminal.desktop;veyon-master.desktop
+indicatorStyle=0
+inactiveIndicatorStyle=0
+indicatorOrientation=0
+showPreviews=true
+groupApps=true
+onlyDisplayScreen=false
+onlyDisplayVisible=false
+forceIconSize=true
+iconSize=30

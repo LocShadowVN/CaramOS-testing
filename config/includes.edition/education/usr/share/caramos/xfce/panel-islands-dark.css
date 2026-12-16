@@ -1,12 +1,12 @@
-/* CaramOS Education (XFCE) — 3 cụm đảo nổi tối */
-@define-color caramos_island rgba(28, 32, 38, 0.88);
+/* CaramOS Education (XFCE) — 3 cụm đảo nổi tối chuẩn CaramOS gốc (#271e28 plum-charcoal) */
+@define-color caramos_island rgba(39, 30, 40, 0.88);
 @define-color caramos_island_ring rgba(255, 255, 255, 0.14);
-@define-color caramos_island_hover rgba(255, 255, 255, 0.12);
-@define-color caramos_island_fg #f2efe9;
-@define-color caramos_menu rgb(32, 36, 42);
-@define-color caramos_menu_ring rgba(255, 255, 255, 0.12);
-@define-color caramos_menu_hover rgba(255, 255, 255, 0.10);
-@define-color caramos_menu_fg rgba(242, 239, 233, 0.96);
+@define-color caramos_island_hover rgba(245, 158, 33, 0.24);
+@define-color caramos_island_fg #ffffff;
+@define-color caramos_menu rgba(41, 31, 37, 0.96);
+@define-color caramos_menu_ring rgba(255, 255, 255, 0.14);
+@define-color caramos_menu_hover rgba(245, 158, 33, 0.22);
+@define-color caramos_menu_fg #ffffff;
 
 #XfcePanelWindow,
 #XfcePanelWindowWrapper,
@@ -25,6 +25,12 @@
   background-color: @caramos_island;
   background-image: none;
   box-shadow: inset 0 0 0 1px @caramos_island_ring;
+}
+
+#whiskermenu-1 button:hover,
+#whiskermenu-1 button:active,
+#whiskermenu-1 button:checked {
+  background-image: linear-gradient(@caramos_island_hover, @caramos_island_hover);
 }
 
 #docklike-plugin {

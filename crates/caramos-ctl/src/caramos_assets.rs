@@ -870,7 +870,6 @@ pub fn install_caramos_desktop_assets<W: Write>(
                 for uuid in [
                     "copy-path-to-clipboard@claudiux",
                     "create-desktop-shortcut@anaximeno",
-                    "send-with-kdeconnect@rcalixte",
                 ] {
                     let _ = install_spice_from_extracted(&ext, uuid, &nemo_actions, None)?;
                 }
@@ -990,7 +989,7 @@ msgstr[0] "%d mục"
     #[test]
     fn configure_calamares_disables_keyboard_guess_layout_and_keeps_sudo() {
         let dir = tempfile::tempdir().unwrap();
-        configure_calamares_and_desktop(dir.path(), Edition::Desktop, "0.1.0-rc.2").unwrap();
+        configure_calamares_and_desktop(dir.path(), Edition::Desktop, "0.1.0").unwrap();
         let kbd =
             fs::read_to_string(dir.path().join("etc/calamares/modules/keyboard.conf")).unwrap();
         assert!(kbd.contains("guessLayout: false"));

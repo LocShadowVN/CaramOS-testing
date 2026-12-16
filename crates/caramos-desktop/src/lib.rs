@@ -73,149 +73,268 @@ pub enum CaramDesktopError {
 }
 
 // ============================================================================
-// 2. GIAO DIỆN LIBADWAITA CHUẨN CARAMOS (`DESIGN.md` — 11/12/2026)
-// Bỏ nền kem #f7f3e9 & xanh rừng cứng; theo màu nhấn hệ thống @accent_bg_color
+// 2. GIAO DIỆN LIBADWAITA CHUẨN 100% CARAMOS GỐC (VNLF BOTANICAL DESIGN SYSTEM)
+// Headerbar xanh rừng #1f4f32, nền giấy kem #f3e6ca→#f8f3e9→#e2e4d6, thẻ trắng
+// ngà #fefdf7, nút xanh rừng #2f7148, thẻ Update Center chuyển sắc #1f5133→#2e6e46
 // ============================================================================
 
 pub const CARAMOS_STYLE_CSS: &str = r#"
-@define-color caramos_line_color rgba(0, 0, 0, 0.09);
+@define-color caramos_forest_header #1f4f32;
+@define-color caramos_forest_cta #2f7148;
+@define-color caramos_forest_cta_hover #245b39;
+@define-color caramos_forest_heading #1f4a30;
+@define-color caramos_selected_ring #38684a;
+@define-color caramos_selected_bg #f3f5eb;
+@define-color caramos_card_bg #fefdf7;
+@define-color caramos_line_color #dfddd0;
+@define-color caramos_body_fg #23261e;
+@define-color caramos_muted_fg #676c63;
+@define-color caramos_amber #f59e21;
 
 window, .background {
     font-family: "Be Vietnam Pro", "Noto Sans", sans-serif;
+    background-image: linear-gradient(135deg, #f3e6ca 0%, #f8f3e9 52%, #e2e4d6 100%);
+    background-color: #f8f3e9;
+    color: @caramos_body_fg;
+}
+
+headerbar {
+    background-color: @caramos_forest_header;
+    background-image: none;
+    color: #ffffff;
+    min-height: 47px;
+    border-bottom: 1px solid rgba(0, 0, 0, 0.14);
+    box-shadow: none;
+}
+
+headerbar .title {
+    color: #ffffff;
+    font-weight: 700;
+}
+
+headerbar .subtitle {
+    color: rgba(255, 255, 255, 0.72);
+    font-size: 12px;
+}
+
+headerbar button,
+headerbar button.flat {
+    color: #ffffff;
+    background-color: rgba(255, 255, 255, 0.14);
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+headerbar button:hover,
+headerbar button.flat:hover {
+    background-color: rgba(255, 255, 255, 0.24);
+}
+
+headerbar windowcontrols button {
+    background-color: rgba(255, 255, 255, 0.14);
+    color: #ffffff;
+    border-radius: 999px;
+    min-width: 26px;
+    min-height: 26px;
+}
+
+headerbar windowcontrols button:hover {
+    background-color: rgba(255, 255, 255, 0.26);
 }
 
 .welcome-surface {
-    background-color: @window_bg_color;
+    background-color: transparent;
 }
 
 button.pill {
     border-radius: 999px;
-    padding: 8px 20px;
+    padding: 9px 22px;
     font-weight: 700;
+}
+
+button.suggested-action {
+    background-color: @caramos_forest_cta;
+    background-image: none;
+    color: #ffffff;
+    border-radius: 999px;
+    border: none;
+    font-weight: 700;
+}
+
+button.suggested-action:hover {
+    background-color: @caramos_forest_cta_hover;
+}
+
+button.destructive-action {
+    background-color: #faebe7;
+    background-image: none;
+    color: #922e33;
+    border-radius: 999px;
+    border: 1px solid rgba(146, 46, 51, 0.22);
+    font-weight: 700;
+}
+
+button.destructive-action:hover {
+    background-color: #f4d8d1;
 }
 
 button.pill-outline {
     border-radius: 999px;
-    padding: 8px 18px;
+    padding: 9px 20px;
     font-weight: 600;
-    background-color: @card_bg_color;
+    background-color: @caramos_card_bg;
+    background-image: none;
     border: 1px solid @caramos_line_color;
-    color: @window_fg_color;
+    color: @caramos_body_fg;
+}
+
+button.pill-outline:hover {
+    border-color: @caramos_selected_ring;
+    background-color: @caramos_selected_bg;
 }
 
 button.see-more {
-    color: @accent_color;
+    color: @caramos_forest_heading;
     font-weight: 700;
     padding: 4px 10px;
 }
 
-.hero-card,
-.update-hero-card {
-    padding: 18px 22px;
-    border-radius: 12px;
-    background-color: @card_bg_color;
-    color: @card_fg_color;
+.hero-card {
+    padding: 20px 24px;
+    border-radius: 16px;
+    background-color: @caramos_card_bg;
+    color: @caramos_body_fg;
     border: 1px solid @caramos_line_color;
-    box-shadow: none;
+    box-shadow: 0 2px 8px rgba(31, 79, 50, 0.06);
+}
+
+.update-hero-card {
+    padding: 22px 24px;
+    border-radius: 16px;
+    background-image: linear-gradient(135deg, #1f5133 0%, #2e6e46 100%);
+    background-color: #1f5133;
+    color: #ffffff;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 6px 18px rgba(31, 79, 50, 0.22);
+}
+
+.update-hero-badge {
+    padding: 3px 11px;
+    border-radius: 999px;
+    background-color: rgba(255, 255, 255, 0.18);
+    color: #ffffff;
+    font-size: 11.5px;
+    font-weight: 700;
 }
 
 .hero-card-warning {
-    border: 1.5px solid alpha(@warning_color, 0.55);
+    border: 1.5px solid #d48c1c;
 }
 
 .hero-card-critical {
-    border: 1.5px solid alpha(@error_color, 0.60);
+    border: 1.5px solid #b3412a;
 }
 
 .update-ver-box {
-    padding: 8px 14px;
-    border-radius: 10px;
-    background-color: alpha(@window_fg_color, 0.06);
-    color: @window_fg_color;
+    padding: 10px 16px;
+    border-radius: 12px;
+    background-color: rgba(255, 255, 255, 0.15);
+    color: #ffffff;
+    border: 1px solid rgba(255, 255, 255, 0.16);
 }
 
 .update-pill {
-    padding: 4px 12px;
-    border-radius: 8px;
-    background-color: @card_bg_color;
+    padding: 6px 14px;
+    border-radius: 999px;
+    background-color: @caramos_card_bg;
+    color: @caramos_body_fg;
     border: 1px solid @caramos_line_color;
     font-size: 13px;
     font-weight: 600;
 }
 
 .hero-title,
-.hero-title-light,
 .page-title {
-    font-size: 1.8em;
+    font-size: 1.75em;
     font-weight: 700;
-    color: @window_fg_color;
+    color: @caramos_forest_heading;
+}
+
+.hero-title-light {
+    font-size: 1.65em;
+    font-weight: 700;
+    color: #ffffff;
 }
 
 .hero-subtitle {
     font-size: 14px;
-    opacity: 0.78;
+    opacity: 0.86;
 }
 
 .status-bubble {
-    min-width: 56px;
-    min-height: 56px;
+    min-width: 60px;
+    min-height: 60px;
     border-radius: 999px;
 }
 
 .bubble-ok {
-    background-color: alpha(@success_color, 0.14);
-    color: @success_color;
+    background-color: #e2e9dd;
+    color: #31573f;
 }
 
 .bubble-warn {
-    background-color: alpha(@warning_color, 0.16);
-    color: @warning_color;
+    background-color: #f4e4c5;
+    color: #72561f;
 }
 
 .bubble-err {
-    background-color: alpha(@error_color, 0.14);
-    color: @error_color;
+    background-color: #faebe7;
+    color: #922e33;
 }
 
 .section-number {
     min-width: 26px;
     min-height: 26px;
     border-radius: 999px;
-    background-color: @accent_bg_color;
-    color: @accent_fg_color;
+    background-color: @caramos_forest_cta;
+    color: #ffffff;
     font-weight: 700;
 }
 
 .section-title {
     font-size: 18px;
     font-weight: 700;
-    color: @window_fg_color;
+    color: @caramos_forest_heading;
 }
 
 .section-hint {
     font-size: 12px;
     font-weight: 600;
-    color: alpha(@window_fg_color, 0.62);
+    padding: 2px 9px;
+    border-radius: 999px;
+    background-color: #e9eae3;
+    color: @caramos_muted_fg;
 }
 
 .app-card,
 .hw-card {
-    padding: 14px 16px;
-    border-radius: 12px;
-    background-color: @card_bg_color;
+    padding: 16px 18px;
+    border-radius: 14px;
+    background-color: @caramos_card_bg;
+    color: @caramos_body_fg;
     border: 1px solid @caramos_line_color;
-    box-shadow: none;
+    box-shadow: 0 2px 8px rgba(31, 79, 50, 0.05);
 }
 
 .app-card-selected {
-    border: 1.5px solid @accent_bg_color;
-    background-color: mix(@card_bg_color, @accent_bg_color, 0.06);
+    border: 2px solid @caramos_selected_ring;
+    background-color: @caramos_selected_bg;
 }
 
 .card-title {
     font-size: 15px;
     font-weight: 700;
-    color: @window_fg_color;
+    color: @caramos_body_fg;
 }
 
 .row-title {
@@ -224,93 +343,100 @@ button.see-more {
 
 .secondary {
     font-size: 13px;
-    opacity: 0.75;
+    color: @caramos_muted_fg;
+}
+
+.update-hero-card .secondary {
+    color: rgba(255, 255, 255, 0.84);
 }
 
 .pro-line {
     font-size: 12.5px;
-    color: @window_fg_color;
+    color: @caramos_body_fg;
 }
 
 .pro-mark {
-    color: @success_color;
+    color: #3f6d52;
     font-weight: 700;
 }
 
 .con-mark {
-    color: @warning_color;
+    color: #977128;
     font-weight: 700;
 }
 
 .badge {
     font-size: 11.5px;
     font-weight: 600;
-    padding: 2px 8px;
-    border-radius: 6px;
+    padding: 3px 9px;
+    border-radius: 999px;
 }
 
 .badge-rec {
-    background-color: alpha(@accent_bg_color, 0.14);
-    color: @accent_color;
+    background-color: #f4e4c5;
+    color: #72561f;
 }
 
 .badge-src, .badge-ok {
-    background-color: alpha(@success_color, 0.12);
-    color: @success_color;
+    background-color: #e2e9dd;
+    color: #31573f;
 }
 
 .badge-warn {
-    background-color: alpha(@warning_color, 0.14);
-    color: @warning_color;
+    background-color: #f4e4c5;
+    color: #72561f;
 }
 
 .badge-err {
-    background-color: alpha(@error_color, 0.14);
-    color: @error_color;
+    background-color: #faebe7;
+    color: #922e33;
 }
 
 .badge-absent {
-    background-color: alpha(@window_fg_color, 0.08);
-    color: alpha(@window_fg_color, 0.62);
+    background-color: #e9eae3;
+    color: #676c63;
 }
 
 .install-bar, .wizard-bar {
-    padding: 12px 24px;
+    padding: 14px 24px;
     border-top: 1px solid @caramos_line_color;
-    background-color: @window_bg_color;
-    box-shadow: none;
+    background-color: @caramos_card_bg;
+    box-shadow: 0 -2px 10px rgba(31, 79, 50, 0.05);
 }
 
 .bar-total {
     font-size: 14px;
     font-weight: 700;
-    color: @window_fg_color;
+    color: @caramos_body_fg;
 }
 
 .more-apps-bar {
-    padding: 12px 16px;
-    border-radius: 12px;
-    background-color: @card_bg_color;
+    padding: 14px 18px;
+    border-radius: 14px;
+    background-color: @caramos_card_bg;
     border: 1px solid @caramos_line_color;
 }
 
 .more-apps-bar:hover {
-    border-color: alpha(@accent_bg_color, 0.50);
+    border-color: @caramos_selected_ring;
+    background-color: @caramos_selected_bg;
 }
 
 list.boxed-list {
-    border-radius: 12px;
+    border-radius: 16px;
+    background-color: @caramos_card_bg;
     border: 1px solid @caramos_line_color;
-    box-shadow: none;
+    box-shadow: 0 2px 8px rgba(31, 79, 50, 0.05);
 }
 
 list.boxed-list > row.app-row,
 list.boxed-list > row.text-row {
-    padding: 12px 14px;
+    padding: 12px 16px;
 }
 
 .section-heading {
     font-weight: 700;
+    color: @caramos_forest_heading;
     margin-top: 8px;
 }
 
@@ -319,41 +445,121 @@ list.boxed-list > row.text-row {
 }
 
 .status-ok {
-    color: @success_color;
+    color: #31573f;
     font-weight: 700;
 }
 
 .status-warn {
-    color: @warning_color;
+    color: #977128;
     font-weight: 700;
 }
 
 .status-err {
-    color: @error_color;
+    color: #922e33;
     font-weight: 700;
 }
 
 button.kind-card {
-    padding: 14px 16px;
-    border-radius: 12px;
-    background-color: @card_bg_color;
+    padding: 16px 18px;
+    border-radius: 14px;
+    background-color: @caramos_card_bg;
     background-image: none;
     border: 1px solid @caramos_line_color;
-    color: @window_fg_color;
+    color: @caramos_body_fg;
 }
 
 button.kind-card:checked {
-    border: 1.5px solid @accent_bg_color;
-    background-color: mix(@card_bg_color, @accent_bg_color, 0.10);
+    border: 2px solid @caramos_selected_ring;
+    background-color: #e9efe6;
 }
 "#;
 
 pub const CARAMOS_STYLE_DARK_CSS: &str = r#"
-@define-color caramos_line_color rgba(255, 255, 255, 0.08);
+@define-color caramos_forest_header #163824;
+@define-color caramos_forest_cta #2f7148;
+@define-color caramos_forest_cta_hover #3d8a5a;
+@define-color caramos_forest_heading #a6e0b7;
+@define-color caramos_selected_ring #4fa36d;
+@define-color caramos_selected_bg #1f3326;
+@define-color caramos_card_bg #1d2620;
+@define-color caramos_line_color #2f3e34;
+@define-color caramos_body_fg #eef2ea;
+@define-color caramos_muted_fg #a3b0a2;
+
+window, .background {
+    background-image: linear-gradient(135deg, #171d18 0%, #131a15 55%, #161f1a 100%);
+    background-color: #141b16;
+    color: @caramos_body_fg;
+}
+
+.update-hero-card {
+    background-image: linear-gradient(135deg, #184229 0%, #265f3c 100%);
+    background-color: #184229;
+}
+
+.bubble-ok {
+    background-color: rgba(79, 163, 109, 0.20);
+    color: #9ee0b3;
+}
+
+.bubble-warn {
+    background-color: rgba(245, 158, 33, 0.20);
+    color: #ffcc66;
+}
+
+.bubble-err {
+    background-color: rgba(229, 128, 107, 0.20);
+    color: #f39a87;
+}
+
+.badge-ok, .badge-src {
+    background-color: rgba(79, 163, 109, 0.22);
+    color: #a6e0b7;
+}
+
+.badge-rec, .badge-warn {
+    background-color: rgba(245, 158, 33, 0.22);
+    color: #ffd07a;
+}
+
+.badge-err {
+    background-color: rgba(229, 128, 107, 0.22);
+    color: #f5a08e;
+}
+
+.badge-absent, .section-hint {
+    background-color: rgba(255, 255, 255, 0.08);
+    color: #b7c2b6;
+}
+
+button.destructive-action {
+    background-color: rgba(229, 128, 107, 0.18);
+    color: #f7a796;
+    border-color: rgba(229, 128, 107, 0.32);
+}
+
+button.kind-card:checked {
+    background-color: #213629;
+}
+
+.pro-mark, .status-ok {
+    color: #8ad4a1;
+}
+
+.con-mark, .status-warn {
+    color: #ffc55c;
+}
+
+.status-err {
+    color: #f59b89;
+}
 "#;
 
-/// Cài CSS chuẩn VNLF CaramOS và tự động theo dõi chế độ Sáng/Tối của hệ thống.
+/// Cài CSS chuẩn 100% VNLF CaramOS (xanh rừng #1f4f32, giấy kem ấm #f8f3e9, thẻ ngà #fefdf7),
+/// đặt biểu tượng cửa sổ mặc định `caramos-logo` và tự động theo dõi chế độ Sáng/Tối.
 pub fn install_caramos_css() {
+    gtk4::Window::set_default_icon_name("caramos-logo");
+
     let Some(display) = gtk4::gdk::Display::default() else {
         return;
     };
@@ -696,6 +902,7 @@ pub fn launch_caramos_help_bug(default_message: &str, log_name: &str, log_body: 
 pub fn build_caramos_logo_image(pixel_size: i32) -> gtk4::Image {
     for candidate in [
         "/usr/share/icons/hicolor/scalable/apps/caramos-logo.svg",
+        "/usr/share/icons/Tela-circle/scalable/apps/caramos-logo.svg",
         "/usr/share/pixmaps/caramos-logo.png",
         "assets/Logo/CaramOS_only_icon.svg",
         "assets/Logo/CaramOS_only_icon.png",
@@ -2371,12 +2578,12 @@ pub fn run_privileged_apt_remove(packages: &[String]) -> Result<(), CaramDesktop
     }
 
     let mut cmd = Command::new("apt-get");
-    cmd.env("DEBIAN_FRONTEND", "noninteractive").args([
-        "-o",
-        "DPkg::Lock::Timeout=120",
-        "remove",
-        "-y",
-    ]);
+    cmd.env(
+        "PATH",
+        "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+    )
+    .env("DEBIAN_FRONTEND", "noninteractive")
+    .args(["-o", "DPkg::Lock::Timeout=120", "remove", "-y"]);
     for p in &existing {
         cmd.arg(p);
     }
@@ -4320,9 +4527,11 @@ fn repack_canon_capt_deb_for_trixie(src_deb: &Path, work_root: &Path, idx: usize
 
 fn canon_capt_v271_queue_and_ppd(product_id: &str) -> Option<(&'static str, &'static str)> {
     match product_id {
+        "260a" => Some(("Canon_LBP810", "CNCUPSLBP1120CAPTK.ppd")),
         "2617" => Some(("Canon_LBP1210", "CNCUPSLBP1210CAPTK.ppd")),
         "262b" => Some(("Canon_LBP1120", "CNCUPSLBP1120CAPTK.ppd")),
         "2636" => Some(("Canon_LBP3200", "CNCUPSLBP3200CAPTK.ppd")),
+        "2654" => Some(("Canon_LBP3600", "CNCUPSLBP3500CAPTK.ppd")),
         "2657" => Some(("Canon_LBP3210", "CNCUPSLBP3210CAPTK.ppd")),
         "266e" => Some(("Canon_LBP5200", "CNCUPSLBP5200CAPTK.ppd")),
         "2679" => Some(("Canon_LBP5000", "CNCUPSLBP5000CAPTK.ppd")),
@@ -4454,10 +4663,13 @@ pub fn run_privileged_install_canon_capt_v271() -> Result<(), CaramDesktopError>
         });
     }
 
+    const SAFE_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
     let _ = Command::new("dpkg")
+        .env("PATH", SAFE_PATH)
         .args(["--add-architecture", "i386"])
         .status();
     let _ = Command::new("apt-get")
+        .env("PATH", SAFE_PATH)
         .env("DEBIAN_FRONTEND", "noninteractive")
         .args(["-o", "DPkg::Lock::Timeout=120", "update"])
         .status();
@@ -4505,19 +4717,22 @@ pub fn run_privileged_install_canon_capt_v271() -> Result<(), CaramDesktopError>
         .collect();
 
     let mut install_cmd = Command::new("apt-get");
-    install_cmd.env("DEBIAN_FRONTEND", "noninteractive").args([
-        "-o",
-        "DPkg::Lock::Timeout=120",
-        "install",
-        "-y",
-        "--no-install-recommends",
-        "libc6:i386",
-        "libpopt0:i386",
-        "libxml2:i386",
-        "zlib1g:i386",
-        "libstdc++6:i386",
-        "libgcc-s1:i386",
-    ]);
+    install_cmd
+        .env("PATH", SAFE_PATH)
+        .env("DEBIAN_FRONTEND", "noninteractive")
+        .args([
+            "-o",
+            "DPkg::Lock::Timeout=120",
+            "install",
+            "-y",
+            "--no-install-recommends",
+            "libc6:i386",
+            "libpopt0:i386",
+            "libxml2:i386",
+            "zlib1g:i386",
+            "libstdc++6:i386",
+            "libgcc-s1:i386",
+        ]);
     for d in &repacked_debs {
         install_cmd.arg(d);
     }

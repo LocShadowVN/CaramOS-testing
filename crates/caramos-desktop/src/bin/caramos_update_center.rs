@@ -304,19 +304,17 @@ fn extract_asset_sha(agent: &ureq::Agent, assets: &[GhAsset], asset: &GhAsset) -
 
 fn select_edition_ota_asset<'a>(assets: &'a [GhAsset], edition: &str) -> Option<&'a GhAsset> {
     let preferred = format!("caramos-ota-bundle-{}-amd64.tar.gz", edition);
-    assets
-        .iter()
-        .find(|a| a.name == preferred)
-        .or_else(|| {
-            assets
-                .iter()
-                .find(|a| a.name == "caramos-ota-bundle-amd64.tar.gz")
-        })
-        .or_else(|| {
-            assets
-                .iter()
-                .find(|a| a.name.starts_with("caramos-ota-bundle") && a.name.ends_with(".tar.gz"))
-        })
+    if let Some(exact) = assets.iter().find(|a| a.name == preferred) {
+        return Some(exact);
+    }
+    // Chỉ bản Desktop mới tương thích ngược với tên gói chung cũ `caramos-ota-bundle-amd64.tar.gz`;
+    // tuyệt đối không tải gói Desktop đè lên Education hoặc Server.
+    if edition == "desktop" {
+        return assets
+            .iter()
+            .find(|a| a.name == "caramos-ota-bundle-amd64.tar.gz");
+    }
+    None
 }
 
 fn should_allow_background_auto_update(
@@ -616,6 +614,10 @@ const OTA_ALLOWED_PREFIXES: &[&str] = &[
     "etc/caramos-edition",
     "etc/caramos-bootloader",
     "etc/caramos-report-url",
+    "etc/caramos-freeze.conf",
+    "etc/initramfs-tools/hooks/caramos-freeze",
+    "etc/initramfs-tools/scripts/init-bottom/caramos-freeze",
+    "usr/share/xfce4/helpers/caramos-terminal.desktop",
 ];
 
 fn normalize_ota_entry(raw: &str) -> Option<&str> {
@@ -815,6 +817,31 @@ fn apply_ota_bundle(bundle_path: &str, new_version: &str) -> Result<(), CaramDes
         });
     }
 
+    // Bảo đảm quyền thực thi 0755 bất kể umask của tiến trình root
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(rd) = fs::read_dir("/usr/local/bin") {
+            for entry in rd.flatten() {
+                if entry.file_name().to_string_lossy().starts_with("caramos-")
+                    && entry.path().is_file()
+                {
+                    let _ = fs::set_permissions(entry.path(), fs::Permissions::from_mode(0o755));
+                }
+            }
+        }
+        for hook in [
+            "/etc/kernel/postinst.d/99-caramos-limine",
+            "/etc/kernel/postrm.d/99-caramos-limine",
+            "/etc/initramfs-tools/hooks/caramos-freeze",
+            "/etc/initramfs-tools/scripts/init-bottom/caramos-freeze",
+        ] {
+            if Path::new(hook).is_file() {
+                let _ = fs::set_permissions(hook, fs::Permissions::from_mode(0o755));
+            }
+        }
+    }
+
     for (bin, args) in [
         ("/usr/bin/dconf", &["update"][..]),
         (
@@ -841,15 +868,26 @@ fn apply_ota_bundle(bundle_path: &str, new_version: &str) -> Result<(), CaramDes
         }
     }
     let _ = fs::remove_file(bundle_path);
+    let edition = read_caramos_edition();
+    let bootloader = fs::read_to_string("/etc/caramos-bootloader")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "grub".to_string());
     let _ = atomic_write_root_line(
         Path::new("/etc/caramos-release"),
-        &format!("VERSION=\"{}\"\nCODENAME=\"trixie\"", new_version),
+        &format!(
+            "VERSION=\"{}\"\nCODENAME=\"trixie\"\nEDITION=\"{}\"\nBOOTLOADER=\"{}\"",
+            new_version, edition, bootloader
+        ),
     );
     atomic_write_root_line(Path::new(VERSION_FILE), new_version)
 }
 
 fn apt_upgrade() -> Result<(), CaramDesktopError> {
+    const SAFE_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
     let upd = Command::new("apt-get")
+        .env("PATH", SAFE_PATH)
         .env("DEBIAN_FRONTEND", "noninteractive")
         .args(["-o", "DPkg::Lock::Timeout=180", "update"])
         .output()
@@ -864,6 +902,7 @@ fn apt_upgrade() -> Result<(), CaramDesktopError> {
         );
     }
     let upg = Command::new("apt-get")
+        .env("PATH", SAFE_PATH)
         .env("DEBIAN_FRONTEND", "noninteractive")
         .args([
             "-o",
@@ -887,6 +926,7 @@ fn apt_upgrade() -> Result<(), CaramDesktopError> {
         });
     }
     let _ = Command::new("apt-get")
+        .env("PATH", SAFE_PATH)
         .env("DEBIAN_FRONTEND", "noninteractive")
         .args(["-o", "DPkg::Lock::Timeout=180", "autoremove", "-y"])
         .stdout(Stdio::null())
@@ -1085,6 +1125,7 @@ fn run_update_job(scan: UpdateScan, tx: async_channel::Sender<UpgradeEvent>) {
     let mut errors: Vec<String> = Vec::new();
     let mut priv_args: Vec<String> = Vec::new();
 
+    let mut downloaded_ota_path: Option<PathBuf> = None;
     if let Some(rel) = scan.caramos_release.as_ref() {
         if let Some(asset) = rel.ota_bundle.as_ref() {
             match asset.expected_sha256.as_deref() {
@@ -1105,6 +1146,7 @@ fn run_update_job(scan: UpdateScan, tx: async_channel::Sender<UpgradeEvent>) {
                             priv_args.push("--ota".to_string());
                             priv_args.push(path.display().to_string());
                             priv_args.push(rel.new_version.clone());
+                            downloaded_ota_path = Some(path);
                         }
                         Err(e) => errors.push(e.to_string()),
                     }
@@ -1130,6 +1172,9 @@ fn run_update_job(scan: UpdateScan, tx: async_channel::Sender<UpgradeEvent>) {
         match invoke_self_pkexec("--pkexec-full-update", &priv_args) {
             Ok(()) => step("Đã cài xong phần hệ thống.", "OK"),
             Err(CaramDesktopError::AuthCancelled) => {
+                if let Some(ref p) = downloaded_ota_path {
+                    let _ = fs::remove_file(p);
+                }
                 let _ = tx.send_blocking(UpgradeEvent::Done {
                     ok: false,
                     detail: "Bạn đã hủy nhập mật khẩu quản trị nên chưa có gì thay đổi."
@@ -1138,7 +1183,12 @@ fn run_update_job(scan: UpdateScan, tx: async_channel::Sender<UpgradeEvent>) {
                 });
                 return;
             }
-            Err(e) => errors.push(e.to_string()),
+            Err(e) => {
+                if let Some(ref p) = downloaded_ota_path {
+                    let _ = fs::remove_file(p);
+                }
+                errors.push(e.to_string());
+            }
         }
     }
 
@@ -1367,6 +1417,12 @@ fn build_hero(scan: &UpdateScan) -> gtk4::Box {
             "Máy của bạn đang dùng phiên bản mới nhất trên kênh đã chọn.".to_string(),
         ),
     };
+    if scan.caramos_release.is_some() || scan.total() > 0 {
+        let badge = gtk4::Label::new(Some("Bản cập nhật mới"));
+        badge.add_css_class("update-hero-badge");
+        badge.set_halign(gtk4::Align::Start);
+        texts.append(&badge);
+    }
     texts.append(&text_label(&title, &["hero-title-light"]));
     let sub = text_label(&subtitle, &["hero-subtitle"]);
     sub.set_opacity(0.9);
@@ -1402,8 +1458,9 @@ fn build_window(app: &adw::Application) {
     let header = adw::HeaderBar::new();
     header.set_title_widget(Some(&adw::WindowTitle::new(
         "CaramOS - Trung tâm cập nhật",
-        "Debian 13 · LocShadowVN",
+        "CaramOS · Debian 13",
     )));
+    header.pack_start(&build_caramos_logo_image(22));
     let refresh_btn = gtk4::Button::from_icon_name("view-refresh-symbolic");
     refresh_btn.set_tooltip_text(Some("Kiểm tra lại"));
     let channel_btn = gtk4::Button::with_label("");
@@ -2001,9 +2058,11 @@ mod tests {
             select_edition_ota_asset(&assets, "education").map(|a| a.name.as_str()),
             Some("caramos-ota-bundle-education-amd64.tar.gz")
         );
+        // Server và Education tuyệt đối không nhận gói Desktop chung
+        assert!(select_edition_ota_asset(&assets, "server").is_none());
         assert_eq!(
-            select_edition_ota_asset(&assets, "server").map(|a| a.name.as_str()),
-            Some("caramos-ota-bundle-amd64.tar.gz")
+            select_edition_ota_asset(&assets, "desktop").map(|a| a.name.as_str()),
+            Some("caramos-ota-bundle-desktop-amd64.tar.gz")
         );
 
         assert!(validate_ota_entry_path(

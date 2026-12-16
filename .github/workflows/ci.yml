@@ -115,7 +115,7 @@ jobs:
               cargo test --workspace --verbose
               cargo build --workspace --release
 
-              for bin in caramos-ctl caramos-ui caramos-server-install caramos-app-center caramos-driver-check caramos-update-center caramos-help; do
+              for bin in caramos-ctl caramos-ui caramos-server-install caramos-server caramos-netboot caramos-app-center caramos-driver-check caramos-update-center caramos-help caramos-freeze caramos-netboot-gui; do
                 cp "/work/target-trixie/release/${bin}" "/work/dist/trixie/${bin}"
                 strip "/work/dist/trixie/${bin}"
                 "/work/dist/trixie/${bin}" --help >/dev/null
@@ -127,7 +127,7 @@ jobs:
               done
 
               CC_x86_64_unknown_linux_musl=musl-gcc cargo build --release -p caramos-ctl -p caramos-ui --target x86_64-unknown-linux-musl
-              for hbin in caramos-ctl caramos-ui caramos-server-install; do
+              for hbin in caramos-ctl caramos-ui caramos-server-install caramos-server caramos-netboot; do
                 cp "/work/target-trixie/x86_64-unknown-linux-musl/release/${hbin}" "/work/dist/host/${hbin}"
                 strip "/work/dist/host/${hbin}"
                 "/work/dist/host/${hbin}" --help >/dev/null
@@ -137,7 +137,7 @@ jobs:
               /work/dist/trixie/caramos-ui branding \
                 --output-root /tmp/caramos-ci-branding \
                 --wallpaper-dir config/includes.chroot/usr/share/backgrounds \
-                --assets-dir assets --version-str "0.1.0-rc.2" --width 1280 --height 720
+                --assets-dir assets --version-str "0.1.0" --width 1280 --height 720
               test -f /tmp/caramos-ci-branding/boot/grub/themes/caramos/background.png
               test -f /tmp/caramos-ci-branding/boot/grub/themes/caramos/select_c.png
               test -f /tmp/caramos-ci-branding/boot/limine/background.png
@@ -148,7 +148,7 @@ jobs:
                 mkdir -p "${WORK}"
                 /work/dist/trixie/caramos-ctl build \
                   --edition "${ed}" --bootloader grub \
-                  --arch amd64 --version-str "0.1.0-rc.2" \
+                  --arch amd64 --version-str "0.1.0" \
                   --work-dir "${WORK}" \
                   --includes-dir config/includes.chroot \
                   --extra-overlay /tmp/caramos-ci-branding \
@@ -160,7 +160,7 @@ jobs:
 
               /work/dist/trixie/caramos-ctl build \
                 --edition desktop --bootloader limine \
-                --arch amd64 --version-str "0.1.0-rc.2" \
+                --arch amd64 --version-str "0.1.0" \
                 --work-dir /tmp/caramos-ci-limine \
                 --includes-dir config/includes.chroot \
                 --extra-overlay /tmp/caramos-ci-branding \
@@ -253,7 +253,7 @@ jobs:
               IS_PRE="false"
             fi
           else
-            VER="0.1.0-rc.2"
+            VER="0.1.0"
             CHANNEL="testing"
             IS_PRE="true"
           fi
@@ -282,6 +282,10 @@ jobs:
                dist/trixie/caramos-app-center dist/trixie/caramos-driver-check \
                dist/trixie/caramos-update-center dist/trixie/caramos-help \
                work/ota-stage/usr/local/bin/
+            if [ "${EDITION}" = "education" ]; then
+              cp dist/trixie/caramos-freeze dist/trixie/caramos-netboot dist/trixie/caramos-netboot-gui \
+                 work/ota-stage/usr/local/bin/
+            fi
             printf '#!/bin/sh\nexec /usr/local/bin/caramos-ui launch-terminal "$@"\n' > work/ota-stage/usr/local/bin/caramos-terminal
           else
             mkdir -p work/ota-stage/etc work/ota-stage/boot
@@ -295,6 +299,7 @@ jobs:
               cp -a work/branding/boot/limine work/ota-stage/boot/
             fi
             cp dist/trixie/caramos-ctl dist/trixie/caramos-ui dist/trixie/caramos-server-install \
+               dist/trixie/caramos-server dist/trixie/caramos-netboot \
                work/ota-stage/usr/local/bin/
           fi
 
@@ -305,6 +310,7 @@ jobs:
             usr/lib/systemd/system/caramos-boot-success.timer \
             usr/lib/systemd/system/grub-common.service.d/caramos-boot-success.conf \
             usr/lib/systemd/system/caramos-apt-refresh.service \
+            usr/lib/systemd/system/caramos-apt-refresh.timer \
             etc/default/grub.d/60-caramos.cfg \
             etc/kernel/postinst.d/99-caramos-limine \
             etc/kernel/postrm.d/99-caramos-limine \
@@ -322,7 +328,9 @@ jobs:
             for usub in \
               usr/lib/systemd/user/caramos-sound-level.service \
               usr/lib/systemd/user/caramos-daily-wallpaper.service \
-              usr/lib/systemd/user/caramos-daily-wallpaper.timer; do
+              usr/lib/systemd/user/caramos-daily-wallpaper.timer \
+              usr/lib/systemd/user/caramos-help-refresh.service \
+              usr/lib/systemd/user/caramos-help-refresh.timer; do
               if [ -e "config/includes.chroot/${usub}" ]; then
                 mkdir -p "work/ota-stage/$(dirname "${usub}")"
                 cp -L "config/includes.chroot/${usub}" "work/ota-stage/${usub}"
@@ -332,9 +340,13 @@ jobs:
 
           if [ -d "config/includes.edition/${EDITION}" ]; then
             cp -rL "config/includes.edition/${EDITION}/." work/ota-stage/
+            if [ "${EDITION}" = "desktop" ]; then
+              rm -f work/ota-stage/etc/gdm3/daemon.conf
+            fi
           fi
           chmod 755 work/ota-stage/usr/local/bin/caramos-*
           chmod 755 work/ota-stage/etc/kernel/postinst.d/99-caramos-limine work/ota-stage/etc/kernel/postrm.d/99-caramos-limine 2>/dev/null || true
+          chmod 755 work/ota-stage/etc/initramfs-tools/hooks/caramos-freeze work/ota-stage/etc/initramfs-tools/scripts/init-bottom/caramos-freeze 2>/dev/null || true
 
           OTA_TAR="caramos-ota-bundle-${EDITION}-amd64.tar.gz"
           tar --hard-dereference -czf "work/iso-out/${OTA_TAR}" -C work/ota-stage .
@@ -358,7 +370,11 @@ jobs:
             --stage-bin ./dist/trixie/caramos-ui
           )
           if [ "${EDITION}" = "server" ]; then
-            STAGE_FLAGS+=(--stage-bin ./dist/trixie/caramos-server-install)
+            STAGE_FLAGS+=(
+              --stage-bin ./dist/trixie/caramos-server-install
+              --stage-bin ./dist/trixie/caramos-server
+              --stage-bin ./dist/trixie/caramos-netboot
+            )
           else
             CAPT_DEB=$(ls packages/printer-driver-captdriver/build/printer-driver-captdriver_*_amd64.deb | head -n 1)
             EXTRA_FLAGS+=(--extra-deb "${CAPT_DEB}")
@@ -368,6 +384,13 @@ jobs:
               --stage-bin ./dist/trixie/caramos-update-center
               --stage-bin ./dist/trixie/caramos-help
             )
+            if [ "${EDITION}" = "education" ]; then
+              STAGE_FLAGS+=(
+                --stage-bin ./dist/trixie/caramos-freeze
+                --stage-bin ./dist/trixie/caramos-netboot
+                --stage-bin ./dist/trixie/caramos-netboot-gui
+              )
+            fi
           fi
           if [ "${CARAMOS_CHANNEL}" = "stable" ]; then
             EXTRA_FLAGS+=(--release)

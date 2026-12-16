@@ -27,7 +27,7 @@ help:
 	@printf '%s\n' 'printer-driver-captdriver: captdriver for Canon CAPT printers (LBP2900...)' '' \
 	  '  make orig     Fetch upstream at the pinned commit and make the orig tarball' \
 	  '  make source   Build the source package for the PPA (build/*.dsc, build/*_source.changes)' \
-	  '  make deb      Build the .deb in an Ubuntu 24.04 container (build/*.deb)' \
+	  '  make deb      Build the .deb in a Debian 13 (Trixie) container (build/*.deb)' \
 	  '  make test     Install the .deb in a container: PPD check and device ID matching' \
 	  '  make upload   Sign and upload the source package to $(PPA)' \
 	  '  make clean    Remove build/' '' \

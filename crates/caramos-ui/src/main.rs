@@ -409,42 +409,21 @@ fn resolve_includes_chroot_dir(wallpaper_dir: Option<&Path>) -> Option<PathBuf> 
     None
 }
 
-/// Đóng gói applet Cinnamon (`caramos-control-center@caramos` & `caramos-help@caramos`) từ cây cấu hình gốc
-/// vào `output_root` (phục vụ cả gói OTA bundle lẫn kiểm thử độc lập).
-fn stage_cinnamon_applets(
+/// Đóng gói bản dịch tiếng Việt từ cây cấu hình gốc vào `output_root`
+/// (phục vụ cả gói OTA bundle lẫn kiểm thử độc lập).
+fn stage_locale_assets(
     output_root: &Path,
     includes_dir: Option<&Path>,
 ) -> Result<(), CaramUiError> {
     let Some(includes_root) = includes_dir else {
         return Ok(());
     };
-    let repo_applets = includes_root.join("usr/share/cinnamon/applets");
-    let dst_applets = output_root.join("usr/share/cinnamon/applets");
-
-    if repo_applets
-        .join("caramos-control-center@caramos/applet.js")
-        .is_file()
-    {
+    let repo_locale = includes_root.join("usr/share/locale/vi/LC_MESSAGES");
+    if repo_locale.is_dir() {
         copy_tree_into(
-            &repo_applets.join("caramos-control-center@caramos"),
-            &dst_applets.join("caramos-control-center@caramos"),
+            &repo_locale,
+            &output_root.join("usr/share/locale/vi/LC_MESSAGES"),
         )?;
-        if repo_applets
-            .join("caramos-help@caramos/applet.js")
-            .is_file()
-        {
-            copy_tree_into(
-                &repo_applets.join("caramos-help@caramos"),
-                &dst_applets.join("caramos-help@caramos"),
-            )?;
-        }
-        let repo_locale = includes_root.join("usr/share/locale/vi/LC_MESSAGES");
-        if repo_locale.is_dir() {
-            copy_tree_into(
-                &repo_locale,
-                &output_root.join("usr/share/locale/vi/LC_MESSAGES"),
-            )?;
-        }
     }
     Ok(())
 }
@@ -512,34 +491,51 @@ fn build_caramos_branding_overlay(
     )?;
     atomic_write_bytes(&calamares_dir.join("welcome.png"), &dark_bytes)?;
 
-    // 2. Biểu tượng khế vàng CaramOS chính chủ
-    let logo_img = if let Some(lp) = assets_dir.and_then(discover_existing_logo) {
-        image::open(&lp)
-            .map(|i| i.to_rgba8())
-            .unwrap_or_else(|_| render_fallback_starfruit_logo(256))
-    } else {
-        render_fallback_starfruit_logo(256)
-    };
+    // 2. Biểu tượng khế vàng CaramOS chính chủ (dùng pure emblem cho icon/dock, lockup tối cho Plymouth splash)
+    let icon_only_img = assets_dir
+        .map(|ad| ad.join("Logo/CaramOS_only_icon.png"))
+        .filter(|p| p.is_file())
+        .and_then(|p| image::open(p).ok().map(|i| i.to_rgba8()))
+        .or_else(|| {
+            assets_dir
+                .and_then(discover_existing_logo)
+                .and_then(|p| image::open(p).ok().map(|i| i.to_rgba8()))
+        })
+        .unwrap_or_else(|| render_fallback_starfruit_logo(256));
+
+    let plymouth_logo_img = assets_dir
+        .map(|ad| ad.join("Logo + Name/CaramOS_logo_dark.png"))
+        .filter(|p| p.is_file())
+        .and_then(|p| image::open(p).ok().map(|i| i.to_rgba8()))
+        .unwrap_or_else(|| icon_only_img.clone());
 
     save_png_atomically(
         &output_root.join("usr/share/pixmaps/caramos-logo.png"),
-        &logo_img,
+        &icon_only_img,
     )?;
     save_png_atomically(
         &output_root.join("usr/share/icons/hicolor/256x256/apps/caramos-logo.png"),
-        &logo_img,
+        &icon_only_img,
     )?;
-    save_png_atomically(&calamares_dir.join("logo.png"), &logo_img)?;
-    save_png_atomically(&plymouth_dir.join("logo.png"), &logo_img)?;
+    save_png_atomically(
+        &output_root.join("usr/share/icons/hicolor/256x256/places/start-here.png"),
+        &icon_only_img,
+    )?;
+    save_png_atomically(&calamares_dir.join("logo.png"), &icon_only_img)?;
+    save_png_atomically(&plymouth_dir.join("logo.png"), &plymouth_logo_img)?;
 
     if let Some(ad) = assets_dir {
         let svg_icon = ad.join("Logo/CaramOS_only_icon.svg");
         if svg_icon.is_file() {
             if let Ok(svg_bytes) = fs::read(&svg_icon) {
-                atomic_write_bytes(
-                    &output_root.join("usr/share/icons/hicolor/scalable/apps/caramos-logo.svg"),
-                    &svg_bytes,
-                )?;
+                for rel in [
+                    "usr/share/icons/hicolor/scalable/apps/caramos-logo.svg",
+                    "usr/share/icons/hicolor/scalable/places/start-here.svg",
+                    "usr/share/icons/Tela-circle/scalable/apps/caramos-logo.svg",
+                    "usr/share/icons/Tela-circle/scalable/places/start-here.svg",
+                ] {
+                    atomic_write_bytes(&output_root.join(rel), &svg_bytes)?;
+                }
             }
         }
     }
@@ -931,10 +927,10 @@ Item {{
         atomic_write_bytes(&output_root.join(ff_rel), fastfetch_cfg.as_bytes())?;
     }
 
-    // 6. LightDM & Slick Greeter (nền tối Indigo Night sang trọng)
+    // 6. LightDM & Slick Greeter (bản Education XFCE — Desktop dùng GDM3 sẽ cắt bỏ /etc/lightdm)
     let lightdm_conf = r##"[Seat:*]
-user-session=cinnamon
-autologin-session=cinnamon
+user-session=xfce
+autologin-session=xfce
 greeter-session=slick-greeter
 greeter-hide-users=false
 "##;
@@ -959,8 +955,8 @@ clock-format=%H:%M
         slick_conf.as_bytes(),
     )?;
 
-    // 7. Đóng gói các applet Cinnamon gốc + tệp .desktop & autostart
-    stage_cinnamon_applets(output_root, includes_dir.as_deref())?;
+    // 7. Đóng gói bản dịch tiếng Việt + tệp .desktop & autostart chuẩn nhận diện CaramOS
+    stage_locale_assets(output_root, includes_dir.as_deref())?;
 
     let apps_dir = output_root.join("usr/share/applications");
     let autostart_dir = output_root.join("etc/xdg/autostart");
@@ -1018,7 +1014,7 @@ Name=Kiểm tra driver
 GenericName=Trình điều khiển phần cứng CaramOS
 Comment=Kiểm tra và cài đặt driver Wi-Fi, đồ họa, âm thanh, webcam và máy in USB (Canon CAPT, HP, Epson, Brother, Samsung...)
 Exec=/usr/local/bin/caramos-driver-check
-Icon=preferences-system
+Icon=caramos-logo
 Terminal=false
 Categories=System;Settings;HardwareSettings;
 StartupNotify=true
@@ -1050,7 +1046,7 @@ Name=Báo lỗi & Góp ý CaramOS
 GenericName=Cổng báo lỗi CaramOS
 Comment=Gửi báo lỗi, hỗ trợ driver hoặc góp ý trực tiếp cho đội ngũ CaramOS (không cần tài khoản GitHub)
 Exec=/usr/local/bin/caramos-help
-Icon=dialog-question
+Icon=caramos-logo
 Terminal=false
 Categories=System;Utility;
 StartupNotify=true
@@ -1071,6 +1067,23 @@ Terminal=false
 Categories=System;Utility;Documentation;
 StartupNotify=true
 StartupWMClass=org.caramos.Guide
+"##,
+        ),
+        (
+            "caramos-accent-picker.desktop",
+            r##"[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Chọn màu nhấn CaramOS
+GenericName=Tùy biến giao diện CaramOS
+Comment=Chọn màu nhấn giao diện cho thanh tác vụ và ứng dụng CaramOS
+Exec=/usr/local/bin/caramos-help --accent-picker
+Icon=caramos-logo
+Terminal=false
+NoDisplay=true
+Categories=Settings;DesktopSettings;
+StartupNotify=true
+StartupWMClass=org.caramos.AccentPicker
 "##,
         ),
     ];
@@ -1374,7 +1387,14 @@ mod tests {
             .is_file());
         assert!(dir
             .path()
-            .join("usr/share/cinnamon/applets/caramos-control-center@caramos/applet.js")
+            .join("usr/share/applications/caramos-accent-picker.desktop")
             .is_file());
+        let ldm = fs::read_to_string(
+            dir.path()
+                .join("etc/lightdm/lightdm.conf.d/50-caramos.conf"),
+        )
+        .unwrap();
+        assert!(ldm.contains("user-session=xfce"));
+        assert!(!ldm.contains("cinnamon"));
     }
 }

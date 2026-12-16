@@ -21,39 +21,41 @@
 
 | Phiên bản (`EDITION`) | Môi trường | Trình cài đặt | Đối tượng & điểm nổi bật |
 |---|---|---|---|
-| `desktop` | **GNOME Wayland** (`gdm3`) | Calamares Qt6 (XWayland) | Máy cá nhân & văn phòng hiện đại: thanh tác vụ 3 đảo nổi (`dash-to-panel` + `caramos-shell@caramos`, đổi Giữa ↔ Trái), `kimpanel` + Fcitx5 Lotus, mẫu tài liệu Office, ảnh chụp gốc GNOME và **Việt Nam mỗi ngày**. |
-| `education` | **XFCE 3 cụm đảo** (`lightdm`) | Calamares Qt6 | Máy cấu hình thấp (RAM 2 GB) & phòng máy trường học: `whiskermenu` + `docklike` + `xcape` phím Super, `nemo`, **Veyon** quản lý phòng máy, nút *Khôi phục giao diện CaramOS* và *Chế độ Tiếng Anh (SGK Tin học)*. |
-| `server` | **Headless Debian 13** (0 gói GUI) | **`caramos-server-install`** (TUI thuần Rust) | Máy chủ & homelab tinh gọn: OpenSSH hardened, UFW (`22`, `9090`), fail2ban, **Cockpit Web UI (`:9090`)**, ZRAM, `earlyoom`, cập nhật OTA qua CLI (`caramos-ui ota`). |
+| `desktop` | **GNOME Wayland** (`gdm3`) | Calamares Qt6 (XWayland) | Máy cá nhân & văn phòng hiện đại: thanh tác vụ 3 đảo nổi thích ứng Sáng/Tối (`dash-to-panel` + `caramos-shell@caramos`), `kimpanel` + Fcitx5 Lotus `text-input-v3`, mẫu tài liệu Office, **Việt Nam mỗi ngày**, `baobab` & `simple-scan`. |
+| `education` | **XFCE 3 cụm đảo** (`lightdm`) | Calamares Qt6 | Máy cấu hình thấp (RAM 2 GB) & phòng máy trường học: **Đóng băng ổ đĩa (`caramos-freeze` overlayfs)**, **Cài đặt đồng loạt qua mạng LAN (`caramos-netboot` Proxy-DHCP)**, **Veyon**, *Khôi phục giao diện CaramOS* và chuyển đổi nhanh *Tiếng Việt ↔ Tiếng Anh (SGK Tin học)*. |
+| `server` | **Headless Debian 13** (0 gói GUI) | **`caramos-server-install`** (TUI thuần Rust) | Máy chủ & hạ tầng doanh nghiệp: CLI **`caramos-server`**, OpenSSH hardened (tự sinh khóa riêng), UFW, fail2ban, **Cockpit Web UI (`:9090`) + Podman**, WireGuard, Restic, SMART/NVMe và máy chủ phát cài LAN PXE (`caramos-netboot`). |
 
 ---
 
 ## 2. Điểm nổi bật về trải nghiệm & độ ổn định
 
-- **Giao diện ứng dụng chuẩn libadwaita:** 4 ứng dụng GTK4/libadwaita đồng bộ màu nhấn hệ thống (`@accent_bg_color`, `boxed-list`, phông `Be Vietnam Pro`).
-- **Khởi động hoa sen & Cứu hộ tự động:** giao diện boot GRUB2 hoa sen vàng 1920×1080 hỗ trợ Secure Boot (BIOS + UEFI), kèm `caramos-boot-success` tự mở menu cứu hộ 30 giây nếu lần khởi động trước bị lỗi; hỗ trợ thêm **`--bootloader limine`** thử nghiệm kèm hook kernel Rust (`sync-limine`) & tự nhận Windows EFI.
+- **Giao diện đồng bộ 100% CaramOS gốc:** toàn bộ ứng dụng GTK4/libadwaita dùng bảng màu xanh rừng `#1f4f32`, nền giấy kem ấm `#f8f3e9`, thẻ trắng ngà `#fefdf7`, biểu tượng khế vàng `caramos-logo` (`CaramOS_only_icon`) và phông `Be Vietnam Pro`.
+- **Khởi động hoa sen & Cứu hộ tự động:** giao diện boot GRUB2 hoa sen vàng 1920×1080 hỗ trợ Secure Boot (BIOS + UEFI), kèm `caramos-boot-success` tự mở menu cứu hộ 30 giây nếu lần khởi động trước bị lỗi; hỗ trợ thêm **`--bootloader limine`** (UEFI ESP sync & BIOS) kèm hook kernel Rust (`sync-limine`) & tự nhận Windows EFI.
 - **Tối ưu phần cứng cũ & thiết bị ngoại vi:**
   - Tự chuyển `GSK_RENDERER=cairo` trên máy thiếu GPU phần cứng hoặc RAM ≤ 8.5 GiB để tránh lỗi OpenGL và tiết kiệm RAM.
   - `caramos-sound-level` bảo vệ mức âm lượng PipeWire cho loa HDMI/USB, tránh nhảy 100% âm lượng khi khởi động.
-  - Terminal Ghostty tự chuyển mượt sang `gnome-console` (`kgx`) hoặc `xfce4-terminal` trên iGPU đời cũ không đủ chuẩn OpenGL.
-  - Hỗ trợ máy in USB phổ thông & các dòng **Canon CAPT** (bao gồm **LBP2900/LBP3000** mã nguồn mở).
-- **Cập nhật OTA thông minh:** tự tách gói OTA theo từng phiên bản (`/etc/caramos-edition`) và kiểm tra điều kiện pin/nguồn, mạng giới hạn dữ liệu và dung lượng đĩa trước khi thông báo nền.
+  - Terminal Ghostty tự chuyển mượt sang `gnome-console` (`kgx`) hoặc `xfce4-terminal` trên iGPU đời cũ không đủ chuẩn OpenGL (hỗ trợ cả Wayland `eglinfo` & X11 `glxinfo`).
+  - Hỗ trợ máy in USB phổ thông & 25 dòng **Canon CAPT** (bao gồm **LBP2900/LBP3000** mã nguồn mở).
+- **Cập nhật OTA thông minh & Trang web tĩnh Cloudflare Pages:**
+  - Tự tách gói OTA riêng cho từng phiên bản (`/etc/caramos-edition`), kiểm tra SHA-256 nghiêm ngặt và không bao giờ ghi đè chéo giữa các bản.
+  - Trang web giới thiệu tĩnh tại [web/site/](web/site/README.md) và Cổng Báo lỗi tại [web/report-portal/](web/report-portal/README.md) sẵn sàng triển khai miễn phí trên **Cloudflare Pages**.
 
 ---
 
-## 3. Kiến trúc Cargo Workspace (3 Crates — 7 Binary Rust)
+## 3. Kiến trúc Cargo Workspace (3 Crates — 11 Binary Rust)
 
 | Crate | Binary (`/usr/local/bin/`) | Vai trò chính |
 |---|---|---|
-| `crates/caramos-ctl` | `caramos-ctl`<br>`caramos-server-install` | Điều phối `mmdebstrap` đa phiên bản (`--edition`, `--bootloader grub\|limine`), RAII chroot, xuất ISO Hybrid BIOS+UEFI; và trình cài đặt TUI thuần Rust cho CaramOS Server. |
+| `crates/caramos-ctl` | `caramos-ctl`<br>`caramos-server-install`<br>`caramos-server`<br>`caramos-netboot` | Điều phối `mmdebstrap` đa phiên bản (`--edition`, `--bootloader grub\|limine`), trình cài TUI Server, CLI quản trị máy chủ `caramos-server` và máy chủ phát cài LAN PXE/iPXE Proxy-DHCP + HTTP thuần Rust. |
 | `crates/caramos-ui` | `caramos-ui` | Dựng overlay thương hiệu GRUB/Limine/Plymouth/Calamares, điều khiển đa DE (GNOME/XFCE/Server), vòng đời Live/Post-Install, `boot-success`, `sound-level-guard`, `sync-limine`, `daily-wallpaper`, `restore-look`, `education-lang` và OTA CLI. |
-| `crates/caramos-desktop` | `caramos-app-center`<br>`caramos-driver-check`<br>`caramos-update-center`<br>`caramos-help` | 4 ứng dụng GTK4 + libadwaita (App Center, Kiểm tra Driver/máy in, Trung tâm cập nhật OTA và Góp ý & Hỗ trợ). |
+| `crates/caramos-desktop` | `caramos-app-center`<br>`caramos-driver-check`<br>`caramos-update-center`<br>`caramos-help`<br>`caramos-freeze`<br>`caramos-netboot-gui` | 6 ứng dụng GTK4 + libadwaita thuần Rust: App Center, Kiểm tra Driver/máy in, Trung tâm cập nhật OTA, Góp ý & Hỗ trợ, Đóng băng ổ đĩa phòng máy (`overlayfs`) và Giao diện phát cài qua mạng LAN. |
 
 ---
 
 ## 4. Biên dịch & kiểm thử cục bộ
 
 ```bash
-# Kiểm tra Clippy nghiêm ngặt + chạy toàn bộ Unit Test + biên dịch 7 binary release
+# Kiểm tra Clippy nghiêm ngặt + chạy toàn bộ Unit Test + biên dịch 11 binary release
 make all
 
 # Kiểm thử dry-run đủ cả 3 phiên bản + Limine

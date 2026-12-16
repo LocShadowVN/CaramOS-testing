@@ -14,6 +14,14 @@ path = "src/main.rs"
 name = "caramos-server-install"
 path = "src/bin/caramos_server_install.rs"
 
+[[bin]]
+name = "caramos-netboot"
+path = "src/bin/caramos_netboot.rs"
+
+[[bin]]
+name = "caramos-server"
+path = "src/bin/caramos_server.rs"
+
 [dependencies]
 clap.workspace = true
 hex.workspace = true

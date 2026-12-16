@@ -19,9 +19,12 @@ CaramOS-testing/
 │   ├── includes.chroot/            # Lớp phủ hệ thống dùng chung (systemd, udev, polkit, grub, mẫu văn phòng)
 │   └── includes.edition/           # Lớp phủ riêng từng bản (desktop GNOME, education XFCE, server Headless)
 ├── crates/
-│   ├── caramos-ctl/                # Trình đóng gói Hybrid ISO đa phiên bản & trình cài TUI caramos-server-install
+│   ├── caramos-ctl/                # Trình đóng gói Hybrid ISO, Server TUI Installer, caramos-server & LAN PXE caramos-netboot
 │   ├── caramos-ui/                 # Đồng bộ branding, điều khiển đa DE, Calamares hooks & các daemon bảo vệ hệ thống
-│   └── caramos-desktop/            # 4 ứng dụng GTK4/libadwaita: App Center, Driver Check, Update Center, Help
+│   └── caramos-desktop/            # 6 ứng dụng GTK4/libadwaita: App Center, Driver Check, Update Center, Help, Freeze, Netboot GUI
+├── web/
+│   ├── site/                       # Trang giới thiệu tĩnh CaramOS Debian Edition (Cloudflare Pages)
+│   └── report-portal/              # Cổng Báo lỗi & Góp ý không cần tài khoản GitHub (Cloudflare Pages Functions)
 └── packages/
     └── printer-driver-captdriver/  # Mã nguồn C gói trình điều khiển nguồn mở cho máy in Canon LBP2900/3000
 ```

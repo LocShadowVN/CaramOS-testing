@@ -33,6 +33,12 @@ sources=[('xkb', 'us')]
 screensaver=['<Super>l']
 home=['<Super>e']
 logout=['<Control><Alt>Delete']
+custom-keybindings=['/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/caramos-terminal/']
+
+[org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/caramos-terminal]
+name='CaramOS Terminal'
+command='/usr/local/bin/caramos-terminal'
+binding='<Control><Alt>t'
 
 [org/gnome/shell/keybindings]
 show-screenshot-ui=['Print', '<Shift><Super>s']

@@ -374,26 +374,29 @@ pub(crate) fn extract_root_arg_from_fstab(fstab: &str) -> Option<String> {
     None
 }
 
-pub(crate) fn render_installed_limine_conf(
+pub(crate) fn render_installed_limine_conf_with_prefix(
     version: &str,
     edition: &str,
     kernels: &[KernelPair],
     root_arg: &str,
     has_windows_efi: bool,
+    boot_prefix: &str,
 ) -> String {
+    let prefix = boot_prefix.trim_end_matches('/');
     let graphical = edition != "server";
     let mut out = format!(
         "timeout: 5\n\
          graphics: yes\n\
          interface_branding: CaramOS {v} ({ed})\n\
          interface_branding_colour: 3\n\
-         wallpaper: boot():/boot/limine/background.png\n\
+         wallpaper: boot():{pfx}/limine/background.png\n\
          wallpaper_style: stretched\n\
          term_background: 0b0d12\n\
          term_foreground: e8e2d8\n\
          term_palette_bright: 5c5955;e06c75;56b6c2;f6a623;61afef;c678dd;56b6c2;ffffff\n\n",
         v = version,
-        ed = edition
+        ed = edition,
+        pfx = prefix,
     );
 
     let extra_args = if graphical { "ro quiet splash" } else { "ro" };
@@ -406,10 +409,11 @@ pub(crate) fn render_installed_limine_conf(
         out.push_str(&format!(
             "/{title}\n\
                  protocol: linux\n\
-                 kernel_path: boot():/boot/{vmlinuz}\n\
-                 module_path: boot():/boot/{initrd}\n\
+                 kernel_path: boot():{pfx}/{vmlinuz}\n\
+                 module_path: boot():{pfx}/{initrd}\n\
                  cmdline: {root} {extra}\n\n",
             title = title,
+            pfx = prefix,
             vmlinuz = k.vmlinuz,
             initrd = k.initrd,
             root = root_arg,
@@ -419,11 +423,12 @@ pub(crate) fn render_installed_limine_conf(
             out.push_str(&format!(
                 "/CaramOS {v} (Chế độ cứu hộ — Recovery Linux {kv})\n\
                      protocol: linux\n\
-                     kernel_path: boot():/boot/{vmlinuz}\n\
-                     module_path: boot():/boot/{initrd}\n\
+                     kernel_path: boot():{pfx}/{vmlinuz}\n\
+                     module_path: boot():{pfx}/{initrd}\n\
                      cmdline: {root} ro single nomodeset\n\n",
                 v = version,
                 kv = k.version,
+                pfx = prefix,
                 vmlinuz = k.vmlinuz,
                 initrd = k.initrd,
                 root = root_arg,
@@ -439,6 +444,78 @@ pub(crate) fn render_installed_limine_conf(
         );
     }
     out
+}
+
+#[cfg(test)]
+pub(crate) fn render_installed_limine_conf(
+    version: &str,
+    edition: &str,
+    kernels: &[KernelPair],
+    root_arg: &str,
+    has_windows_efi: bool,
+) -> String {
+    render_installed_limine_conf_with_prefix(
+        version,
+        edition,
+        kernels,
+        root_arg,
+        has_windows_efi,
+        "/boot",
+    )
+}
+
+fn sync_kernels_to_esp(
+    boot_dir: &Path,
+    esp_root: &Path,
+    kernels: &[KernelPair],
+) -> Result<(), CaramUiError> {
+    let esp_boot = esp_root.join("caramos-boot");
+    let esp_limine = esp_boot.join("limine");
+    fs::create_dir_all(&esp_limine).map_err(|e| CaramUiError::Io {
+        context: format!("Tạo thư mục '{}'", esp_limine.display()),
+        source: e,
+    })?;
+
+    // Chỉ giữ tối đa 2 kernel mới nhất trên phân vùng ESP (FAT32 thường 300-512 MiB)
+    let keep: Vec<&KernelPair> = kernels.iter().take(2).collect();
+    let keep_names: std::collections::HashSet<&str> = keep
+        .iter()
+        .flat_map(|k| [k.vmlinuz.as_str(), k.initrd.as_str()])
+        .collect();
+    if let Ok(rd) = fs::read_dir(&esp_boot) {
+        for entry in rd.flatten() {
+            let fname = entry.file_name().to_string_lossy().to_string();
+            if (fname.starts_with("vmlinuz-") || fname.starts_with("initrd.img-"))
+                && !keep_names.contains(fname.as_str())
+            {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+
+    for k in &keep {
+        for fname in [&k.vmlinuz, &k.initrd] {
+            let src = boot_dir.join(fname);
+            let dst = esp_boot.join(fname);
+            let bytes = fs::read(&src).map_err(|e| CaramUiError::Io {
+                context: format!("Đọc '{}'", src.display()),
+                source: e,
+            })?;
+            atomic_write_bytes(&dst, &bytes)?;
+        }
+    }
+    for bg_src in [
+        boot_dir.join("limine/background.png"),
+        boot_dir.join("grub/themes/caramos/background.png"),
+    ] {
+        if bg_src.is_file() {
+            if let Ok(bytes) = fs::read(&bg_src) {
+                let _ = atomic_write_bytes(&esp_limine.join("background.png"), &bytes);
+            }
+            break;
+        }
+    }
+    Ok(())
 }
 
 pub fn run_sync_limine() -> Result<(), CaramUiError> {
@@ -458,18 +535,40 @@ pub fn run_sync_limine() -> Result<(), CaramUiError> {
         .and_then(|raw| extract_root_arg_from_fstab(&raw))
         .unwrap_or_else(|| "root=LABEL=caramos".to_string());
     let has_windows_efi = Path::new("/boot/efi/EFI/Microsoft/Boot/bootmgfw.efi").is_file();
-    let conf =
-        render_installed_limine_conf(&version, &edition, &kernels, &root_arg, has_windows_efi);
 
-    atomic_write_bytes(Path::new("/boot/limine/limine.conf"), conf.as_bytes())?;
-    if Path::new("/boot/efi/EFI/BOOT").is_dir() {
-        let _ = atomic_write_bytes(Path::new("/boot/efi/EFI/BOOT/limine.conf"), conf.as_bytes());
-    }
-    if Path::new("/boot/efi/EFI/caramos").is_dir() {
-        let _ = atomic_write_bytes(
-            Path::new("/boot/efi/EFI/caramos/limine.conf"),
-            conf.as_bytes(),
+    let bios_conf = render_installed_limine_conf_with_prefix(
+        &version,
+        &edition,
+        &kernels,
+        &root_arg,
+        has_windows_efi,
+        "/boot",
+    );
+    atomic_write_bytes(Path::new("/boot/limine/limine.conf"), bios_conf.as_bytes())?;
+
+    let esp_root = Path::new("/boot/efi");
+    if esp_root.is_dir()
+        && (esp_root.join("EFI/BOOT").is_dir() || esp_root.join("EFI/caramos").is_dir())
+    {
+        let esp_kernels: Vec<KernelPair> = kernels.into_iter().take(2).collect();
+        sync_kernels_to_esp(boot_dir, esp_root, &esp_kernels)?;
+        let efi_conf = render_installed_limine_conf_with_prefix(
+            &version,
+            &edition,
+            &esp_kernels,
+            &root_arg,
+            has_windows_efi,
+            "/caramos-boot",
         );
+        if esp_root.join("EFI/BOOT").is_dir() {
+            atomic_write_bytes(&esp_root.join("EFI/BOOT/limine.conf"), efi_conf.as_bytes())?;
+        }
+        if esp_root.join("EFI/caramos").is_dir() {
+            atomic_write_bytes(
+                &esp_root.join("EFI/caramos/limine.conf"),
+                efi_conf.as_bytes(),
+            )?;
+        }
     }
     Ok(())
 }
@@ -484,12 +583,17 @@ pub fn install_limine_bootloader(target_disk: Option<&str>) -> Result<(), CaramU
     .find(|p| p.is_file());
 
     if Path::new("/sys/firmware/efi").is_dir() && Path::new("/boot/efi").is_dir() {
-        if let Some(src) = efi_src {
-            if let Ok(bytes) = fs::read(&src) {
-                let _ = atomic_write_bytes(Path::new("/boot/efi/EFI/BOOT/BOOTX64.EFI"), &bytes);
-                let _ = atomic_write_bytes(Path::new("/boot/efi/EFI/caramos/BOOTX64.EFI"), &bytes);
-            }
-        }
+        let src = efi_src.ok_or_else(|| {
+            CaramUiError::SystemCommand(
+                "Thiếu /usr/share/limine/BOOTX64.EFI để cài Limine UEFI".to_string(),
+            )
+        })?;
+        let bytes = fs::read(&src).map_err(|e| CaramUiError::Io {
+            context: format!("Đọc '{}'", src.display()),
+            source: e,
+        })?;
+        atomic_write_bytes(Path::new("/boot/efi/EFI/BOOT/BOOTX64.EFI"), &bytes)?;
+        atomic_write_bytes(Path::new("/boot/efi/EFI/caramos/BOOTX64.EFI"), &bytes)?;
         if let Some(disk) = target_disk {
             let _ = run_quiet(
                 "efibootmgr",
@@ -507,13 +611,40 @@ pub fn install_limine_bootloader(target_disk: Option<&str>) -> Result<(), CaramU
             );
         }
     } else if let Some(disk) = target_disk {
-        let bios_sys = limine_share.join("limine-bios.sys");
-        if bios_sys.is_file() {
-            if let Ok(bytes) = fs::read(&bios_sys) {
-                let _ = atomic_write_bytes(Path::new("/boot/limine/limine-bios.sys"), &bytes);
-            }
+        let bios_sys = [
+            limine_share.join("limine-bios.sys"),
+            PathBuf::from("/boot/limine/limine-bios.sys"),
+        ]
+        .into_iter()
+        .find(|p| p.is_file())
+        .ok_or_else(|| {
+            CaramUiError::SystemCommand(
+                "Thiếu /usr/share/limine/limine-bios.sys để cài Limine BIOS".to_string(),
+            )
+        })?;
+        let bytes = fs::read(&bios_sys).map_err(|e| CaramUiError::Io {
+            context: format!("Đọc '{}'", bios_sys.display()),
+            source: e,
+        })?;
+        atomic_write_bytes(Path::new("/boot/limine/limine-bios.sys"), &bytes)?;
+        let limine_bin = [
+            "/usr/local/bin/limine",
+            "/usr/bin/limine",
+            "/usr/share/limine/limine",
+        ]
+        .into_iter()
+        .find(|p| Path::new(p).is_file())
+        .unwrap_or("limine");
+        if !run_quiet(limine_bin, &["bios-install", disk]) {
+            return Err(CaramUiError::SystemCommand(format!(
+                "limine bios-install thất bại trên '{}'",
+                disk
+            )));
         }
-        let _ = run_quiet("limine", &["bios-install", disk]);
+    } else {
+        return Err(CaramUiError::SystemCommand(
+            "Không xác định được đĩa đích hoặc phân vùng EFI cho Limine".to_string(),
+        ));
     }
 
     run_sync_limine()
@@ -536,7 +667,7 @@ const DEFAULT_VIETNAM_PHOTO: VietnamPhoto = VietnamPhoto {
     title: "Ruộng bậc thang Hoàng Su Phì, Hà Giang",
     author: "Wikimedia Commons Contributors",
     license: "CC BY-SA 4.0",
-    url: "https://upload.wikimedia.org/wikipedia/commons/thumb/3/3c/Hoang_Su_Phi_terraces.jpg/1920px-Hoang_Su_Phi_terraces.jpg",
+    url: "https://commons.wikimedia.org/wiki/Special:FilePath/Hoang_Su_Phi_terraces.jpg?width=1920",
 };
 
 const VIETNAM_PHOTOS: &[VietnamPhoto] = &[
@@ -546,49 +677,49 @@ const VIETNAM_PHOTOS: &[VietnamPhoto] = &[
         title: "Thác Bản Giốc, Cao Bằng",
         author: "Wikimedia Commons Contributors",
         license: "CC BY-SA 4.0",
-        url: "https://upload.wikimedia.org/wikipedia/commons/thumb/b/b7/Ban_Gioc_-_Detian_Falls.jpg/1920px-Ban_Gioc_-_Detian_Falls.jpg",
+        url: "https://commons.wikimedia.org/wiki/Special:FilePath/Ban_Gioc_-_Detian_Falls.jpg?width=1920",
     },
     VietnamPhoto {
         slug: "ha-long-bay",
         title: "Vịnh Hạ Long, Quảng Ninh",
         author: "Wikimedia Commons Contributors",
         license: "CC BY-SA 4.0",
-        url: "https://upload.wikimedia.org/wikipedia/commons/thumb/d/d3/Ha_Long_Bay_in_Vietnam.jpg/1920px-Ha_Long_Bay_in_Vietnam.jpg",
+        url: "https://commons.wikimedia.org/wiki/Special:FilePath/Ha_Long_Bay_in_Vietnam.jpg?width=1920",
     },
     VietnamPhoto {
         slug: "trang-an-ninh-binh",
         title: "Quần thể danh thắng Tràng An, Ninh Bình",
         author: "Wikimedia Commons Contributors",
         license: "CC BY-SA 4.0",
-        url: "https://upload.wikimedia.org/wikipedia/commons/thumb/9/9f/Trang_An_Ninh_Binh.jpg/1920px-Trang_An_Ninh_Binh.jpg",
+        url: "https://commons.wikimedia.org/wiki/Special:FilePath/Trang_An_Ninh_Binh.jpg?width=1920",
     },
     VietnamPhoto {
         slug: "hoi-an-ancient-town",
         title: "Phố cổ Hội An, Quảng Nam",
         author: "Wikimedia Commons Contributors",
         license: "CC BY-SA 4.0",
-        url: "https://upload.wikimedia.org/wikipedia/commons/thumb/e/e5/Hoi_An_Lanterns.jpg/1920px-Hoi_An_Lanterns.jpg",
+        url: "https://commons.wikimedia.org/wiki/Special:FilePath/Hoi_An_Lanterns.jpg?width=1920",
     },
     VietnamPhoto {
         slug: "son-doong-cave",
         title: "Hang Sơn Đoòng, Quảng Bình",
         author: "Wikimedia Commons Contributors",
         license: "CC BY-SA 4.0",
-        url: "https://upload.wikimedia.org/wikipedia/commons/thumb/1/1c/Son_Doong_Cave.jpg/1920px-Son_Doong_Cave.jpg",
+        url: "https://commons.wikimedia.org/wiki/Special:FilePath/Son_Doong_Cave.jpg?width=1920",
     },
     VietnamPhoto {
         slug: "mu-cang-chai-autumn",
         title: "Mù Cang Chải mùa lúa chín, Yên Bái",
         author: "Wikimedia Commons Contributors",
         license: "CC BY-SA 4.0",
-        url: "https://upload.wikimedia.org/wikipedia/commons/thumb/8/86/Mu_Cang_Chai_terraces.jpg/1920px-Mu_Cang_Chai_terraces.jpg",
+        url: "https://commons.wikimedia.org/wiki/Special:FilePath/Mu_Cang_Chai_terraces.jpg?width=1920",
     },
     VietnamPhoto {
         slug: "da-lat-pine-hills",
         title: "Đồi thông bình minh Đà Lạt, Lâm Đồng",
         author: "Wikimedia Commons Contributors",
         license: "CC BY-SA 4.0",
-        url: "https://upload.wikimedia.org/wikipedia/commons/thumb/5/55/Dalat_morning_mist.jpg/1920px-Dalat_morning_mist.jpg",
+        url: "https://commons.wikimedia.org/wiki/Special:FilePath/Dalat_morning_mist.jpg?width=1920",
     },
 ];
 
@@ -670,7 +801,23 @@ pub fn run_daily_wallpaper(enable: bool, disable: bool, dry_run: bool) -> Result
     let chosen = if img_path.is_file() {
         img_path
     } else {
-        PathBuf::from("/usr/share/backgrounds/caramos/03-sage-mist-2k.jpg")
+        // Dự phòng ngoại tuyến xoay vòng toàn bộ ảnh nền chất lượng cao đóng gói sẵn trong CaramOS
+        let local_pool = [
+            "/usr/share/backgrounds/caramos/03-sage-mist-2k.jpg",
+            "/usr/share/backgrounds/caramos/01-paper-dawn-2k.jpg",
+            "/usr/share/backgrounds/caramos/04-terracotta-cutout-2k.jpg",
+            "/usr/share/backgrounds/caramos/05-glass-aurora-2k.jpg",
+            "/usr/share/backgrounds/caramos/02-indigo-night-2k.jpg",
+        ];
+        let existing: Vec<&str> = local_pool
+            .into_iter()
+            .filter(|p| Path::new(p).is_file())
+            .collect();
+        let fallback_str = existing
+            .get((day_num as usize) % existing.len().max(1))
+            .copied()
+            .unwrap_or("/usr/share/backgrounds/caramos/03-sage-mist-2k.jpg");
+        PathBuf::from(fallback_str)
     };
 
     if chosen.is_file() {
@@ -762,9 +909,13 @@ pub fn run_restore_look() -> Result<(), CaramUiError> {
     let home = user_home();
     let xfce_defaults = Path::new("/etc/xdg/caramos-xfce/xfce4");
     if xfce_defaults.is_dir() {
+        // Dừng xfconfd tạm thời trước khi ghi đè XML để tránh tiến trình đang chạy ghi đè ngược cấu hình cũ
+        let _ = run_quiet("pkill", &["-x", "xfconfd"]);
+        std::thread::sleep(Duration::from_millis(150));
         let _ = restore_xfce_configs_from(xfce_defaults, &home)?;
         let _ = run_quiet("xfce4-panel", &["--restart"]);
     }
+    let _ = fs::remove_file(home.join(".config/caramos/panel-align"));
     let _ = run_quiet(
         "dconf",
         &["reset", "-f", "/org/gnome/shell/extensions/dash-to-panel/"],
@@ -778,20 +929,70 @@ pub fn run_restore_look() -> Result<(), CaramUiError> {
 
 pub(crate) fn render_education_locale(mode: &str) -> Result<String, CaramUiError> {
     match mode.trim().to_ascii_lowercase().as_str() {
-        "en" | "english" => Ok("LANG=en_US.UTF-8\nLC_PAPER=vi_VN.UTF-8\n".to_string()),
+        "en" | "english" => {
+            Ok("LANG=en_US.UTF-8\nLANGUAGE=en_US:en\nLC_PAPER=vi_VN.UTF-8\n".to_string())
+        }
         "vi" | "vietnamese" => Ok("LANG=vi_VN.UTF-8\nLANGUAGE=vi_VN:vi\n".to_string()),
         other => Err(CaramUiError::InvalidArgs(format!(
-            "Chế độ ngôn ngữ không hợp lệ '{}'. Dùng 'vi' hoặc 'en'.",
+            "Chế độ ngôn ngữ không hợp lệ '{}'. Dùng 'vi', 'en' hoặc 'toggle'.",
             other
         ))),
     }
 }
 
+pub(crate) fn render_xsessionrc_locale_snippet(mode: &str) -> Result<String, CaramUiError> {
+    match mode.trim().to_ascii_lowercase().as_str() {
+        "en" | "english" => Ok(
+            "# CaramOS Education locale override\nexport LANG=en_US.UTF-8\nexport LANGUAGE=en_US:en\nexport LC_PAPER=vi_VN.UTF-8\n"
+                .to_string(),
+        ),
+        "vi" | "vietnamese" => Ok(
+            "# CaramOS Education locale override\nexport LANG=vi_VN.UTF-8\nexport LANGUAGE=vi_VN:vi\n"
+                .to_string(),
+        ),
+        other => Err(CaramUiError::InvalidArgs(format!(
+            "Chế độ ngôn ngữ không hợp lệ '{}'.",
+            other
+        ))),
+    }
+}
+
+fn detect_current_education_lang(home: &Path) -> &'static str {
+    for path in [
+        home.join(".config/locale.conf"),
+        home.join(".xsessionrc"),
+        PathBuf::from("/etc/default/locale"),
+    ] {
+        if let Ok(raw) = fs::read_to_string(&path) {
+            if raw.contains("LANG=en_US") {
+                return "en";
+            }
+            if raw.contains("LANG=vi_VN") {
+                return "vi";
+            }
+        }
+    }
+    "vi"
+}
+
 pub fn run_education_lang(mode: &str) -> Result<(), CaramUiError> {
-    let content = render_education_locale(mode)?;
     let home = user_home();
+    let resolved = if mode.trim().eq_ignore_ascii_case("toggle") {
+        if detect_current_education_lang(&home) == "en" {
+            "vi"
+        } else {
+            "en"
+        }
+    } else {
+        mode.trim()
+    };
+
+    let content = render_education_locale(resolved)?;
+    let xsession = render_xsessionrc_locale_snippet(resolved)?;
     let user_locale = home.join(".config/locale.conf");
     atomic_write_bytes(&user_locale, content.as_bytes())?;
+    atomic_write_bytes(&home.join(".xsessionrc"), xsession.as_bytes())?;
+
     if env::var("EUID").ok().as_deref() == Some("0")
         || Command::new("id")
             .arg("-u")
@@ -805,6 +1006,21 @@ pub fn run_education_lang(mode: &str) -> Result<(), CaramUiError> {
         let _ = atomic_write_bytes(Path::new("/etc/default/locale"), content.as_bytes());
         let _ = atomic_write_bytes(Path::new("/etc/locale.conf"), content.as_bytes());
     }
+
+    let (title, body) = if resolved.eq_ignore_ascii_case("en")
+        || resolved.eq_ignore_ascii_case("english")
+    {
+        (
+            "Đã chuyển giao diện sang Tiếng Anh (SGK Tin học)",
+            "Bộ gõ tiếng Việt Lotus vẫn được giữ nguyên. Đăng xuất và đăng nhập lại để áp dụng toàn bộ menu.",
+        )
+    } else {
+        (
+            "Đã chuyển giao diện về Tiếng Việt",
+            "Đăng xuất và đăng nhập lại để toàn bộ giao diện trở về Tiếng Việt.",
+        )
+    };
+    let _ = run_quiet("notify-send", &["-i", "caramos-logo", title, body]);
     Ok(())
 }
 
@@ -869,12 +1085,23 @@ mod tests {
             extract_root_arg_from_fstab("# comment\nUUID=abc-123 / ext4 defaults 0 1\n").unwrap();
         assert_eq!(root_arg, "root=UUID=abc-123");
 
-        let conf = render_installed_limine_conf("0.1.0-rc.2", "desktop", &kernels, &root_arg, true);
+        let conf = render_installed_limine_conf("0.1.0", "desktop", &kernels, &root_arg, true);
         assert!(conf.contains("protocol: linux"));
         assert!(conf.contains("vmlinuz-6.12.22-amd64"));
         assert!(conf.contains("Chế độ cứu hộ"));
         assert!(conf.contains("Windows Boot Manager"));
         assert!(conf.contains("efi_chainload"));
+
+        let efi_conf = render_installed_limine_conf_with_prefix(
+            "0.1.0",
+            "desktop",
+            &kernels,
+            &root_arg,
+            true,
+            "/caramos-boot",
+        );
+        assert!(efi_conf.contains("boot():/caramos-boot/vmlinuz-6.12.22-amd64"));
+        assert!(efi_conf.contains("boot():/caramos-boot/limine/background.png"));
     }
 
     #[test]
@@ -903,12 +1130,15 @@ mod tests {
         assert!(xml.contains("Việt Nam mỗi ngày"));
         assert!(xml.contains("/tmp/a.jpg"));
 
-        assert!(render_education_locale("en")
-            .unwrap()
-            .contains("LANG=en_US.UTF-8"));
+        let en_loc = render_education_locale("en").unwrap();
+        assert!(en_loc.contains("LANG=en_US.UTF-8"));
+        assert!(en_loc.contains("LANGUAGE=en_US:en"));
         assert!(render_education_locale("vi")
             .unwrap()
             .contains("LANGUAGE=vi_VN:vi"));
+        assert!(render_xsessionrc_locale_snippet("en")
+            .unwrap()
+            .contains("export LANGUAGE=en_US:en"));
         assert!(render_education_locale("fr").is_err());
     }
 }
