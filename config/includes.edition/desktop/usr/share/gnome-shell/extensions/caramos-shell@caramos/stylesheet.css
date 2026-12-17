@@ -1,66 +1,183 @@
 /* CaramOS GNOME Wayland — Thanh tác vụ 3 cụm đảo nổi bo tròn chuẩn CaramOS gốc
- * Tối: warm plum-charcoal rgba(39, 30, 40, 0.86); Sáng: warm sage-cream rgba(223, 223, 209, 0.90)
+ * Tối: warm plum-charcoal rgba(39, 30, 40, 0.90); Sáng: warm cream rgba(238, 235, 226, 0.90)
  * Nhấn: Starfruit Amber #f59e21 & chấm ứng dụng đang chạy #269cd6
+ * Khoảng hở nổi khỏi mép màn hình do Dash-to-Panel panel-top-bottom-margins / panel-side-margins cấp sẵn.
  */
+.dashtopanelPanel,
 #panel.dashtopanelMainPanel,
 #panel.caramos-island-shell {
   background-color: transparent;
+  background-image: none;
   box-shadow: none;
   border: none;
+  margin: 0;
+  padding: 0;
 }
 
-#panel.dashtopanelMainPanel .show-apps,
-#panel.dashtopanelMainPanel #dashtopanelScrollview,
+#panel.dashtopanelMainPanel #panelLeft,
+#panel.dashtopanelMainPanel #panelCenter,
 #panel.dashtopanelMainPanel #panelRight {
-  background-color: rgba(39, 30, 40, 0.86);
-  color: #ffffff;
+  background-color: transparent;
+  border: none;
+  box-shadow: none;
+  spacing: 0;
+}
+
+/* Đảo trái (ArcMenu hình tròn + fallback show-apps) & Đảo giữa (taskbar) — Chế độ Tối */
+#panel.dashtopanelMainPanel #panelLeft .arcmenu-panel-menu,
+#panel.dashtopanelMainPanel .show-apps,
+#panel.dashtopanelMainPanel #dashtopanelScrollview {
+  background-color: rgba(39, 30, 40, 0.90);
+  color: #f4f2ee;
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.14);
-  margin: 4px 6px;
-  padding: 0 7px;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.24);
+  margin: 0;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.28);
 }
 
-#panel.caramos-island-light.dashtopanelMainPanel .show-apps,
-#panel.caramos-island-light.dashtopanelMainPanel #dashtopanelScrollview,
-#panel.caramos-island-light.dashtopanelMainPanel #panelRight {
-  background-color: rgba(223, 223, 209, 0.90);
-  color: #23261e;
-  border: 1px solid rgba(31, 79, 50, 0.16);
-  box-shadow: 0 4px 14px rgba(31, 79, 50, 0.10);
-}
-
-#panel.caramos-island-light.dashtopanelMainPanel .panel-button,
-#panel.caramos-island-light.dashtopanelMainPanel StLabel,
-#panel.caramos-island-light.dashtopanelMainPanel .system-status-icon {
-  color: #23261e;
-}
-
+#panel.dashtopanelMainPanel #panelLeft .arcmenu-panel-menu,
 #panel.dashtopanelMainPanel .show-apps {
-  padding: 0 5px;
+  width: 42px;
+  height: 42px;
+  min-width: 42px;
+  min-height: 42px;
+  padding: 0;
+  -natural-hpadding: 0;
+  -minimum-hpadding: 0;
 }
 
-#panel.dashtopanelMainPanel .panel-button {
+#panel.dashtopanelMainPanel #panelLeft .arcmenu-panel-menu .panel-status-menu-box {
+  spacing: 0;
+  padding: 0 7px;
+}
+
+#panel.dashtopanelMainPanel #dashtopanelScrollview {
+  padding: 0 8px;
+}
+
+#panel.dashtopanelMainPanel #dashtopanelScrollview .dtp-container {
   border-radius: 999px;
-  margin: 2px 1px;
 }
 
-#panel.dashtopanelMainPanel .panel-button:hover,
-#panel.dashtopanelMainPanel .panel-button:active,
-#panel.dashtopanelMainPanel .panel-button:checked {
+/* Đảo phải hợp nhất (Tray/IME + Đồng hồ + QuickSettings + nút ?) — Chế độ Tối */
+#panel.dashtopanelMainPanel .caramos-right-seg {
+  background-color: rgba(39, 30, 40, 0.90);
+  color: #f4f2ee;
+  border-color: rgba(255, 255, 255, 0.14);
+  border-style: solid;
+  border-top-width: 1px;
+  border-bottom-width: 1px;
+  border-left-width: 0;
+  border-right-width: 0;
+  border-radius: 0;
+  margin: 0;
+  padding: 0;
+  box-shadow: none;
+}
+
+#panel.dashtopanelMainPanel .caramos-right-first {
+  border-radius: 999px 0 0 999px;
+  border-left-width: 1px;
+  padding-left: 8px;
+}
+
+#panel.dashtopanelMainPanel .caramos-right-last {
+  border-radius: 0 999px 999px 0;
+  border-right-width: 1px;
+  padding-right: 6px;
+}
+
+#panel.dashtopanelMainPanel .caramos-right-only {
+  border-radius: 999px;
+  border-left-width: 1px;
+  border-right-width: 1px;
+  padding: 0 8px;
+}
+
+/* Chế độ Sáng (mặc định) — kem ấm hài hòa hình nền Sage Mist */
+#panel.caramos-island-light.dashtopanelMainPanel #panelLeft .arcmenu-panel-menu,
+#panel.caramos-island-light.dashtopanelMainPanel .show-apps,
+#panel.caramos-island-light.dashtopanelMainPanel #dashtopanelScrollview {
+  background-color: rgba(238, 235, 226, 0.92);
+  color: #23261e;
+  border: 1px solid rgba(31, 79, 50, 0.18);
+  box-shadow: 0 3px 10px rgba(31, 79, 50, 0.12);
+}
+
+#panel.caramos-island-light.dashtopanelMainPanel .caramos-right-seg {
+  background-color: rgba(238, 235, 226, 0.92);
+  color: #23261e;
+  border-color: rgba(31, 79, 50, 0.18);
+}
+
+#panel.caramos-island-light.dashtopanelMainPanel .caramos-right-seg .panel-button,
+#panel.caramos-island-light.dashtopanelMainPanel .caramos-right-seg StLabel,
+#panel.caramos-island-light.dashtopanelMainPanel .caramos-right-seg .system-status-icon,
+#panel.caramos-island-light.dashtopanelMainPanel .caramos-right-seg .clock,
+#panel.caramos-island-light.dashtopanelMainPanel .caramos-right-seg .clock-display {
+  color: #23261e;
+}
+
+/* Nút con bên trong đảo phải gọn, không tạo viền/nền chồng */
+#panel.dashtopanelMainPanel .caramos-right-seg .panel-button {
+  background-color: transparent;
+  background-image: none;
+  border: none;
+  box-shadow: none;
+  border-radius: 999px;
+  margin: 4px 1px;
+  padding: 0 6px;
+  -natural-hpadding: 6px;
+  -minimum-hpadding: 4px;
+}
+
+#panel.dashtopanelMainPanel .caramos-right-seg .panel-button .clock {
+  padding: 0 4px;
+  font-weight: 600;
+  font-size: 9.5pt;
+}
+
+#panel.dashtopanelMainPanel .caramos-right-seg .panel-button:hover,
+#panel.dashtopanelMainPanel .caramos-right-seg .panel-button:active,
+#panel.dashtopanelMainPanel .caramos-right-seg .panel-button:checked {
   background-color: rgba(245, 158, 33, 0.24);
+  box-shadow: none;
+}
+
+#panel.dashtopanelMainPanel #panelLeft .arcmenu-panel-menu:hover,
+#panel.dashtopanelMainPanel #panelLeft .arcmenu-panel-menu:active,
+#panel.dashtopanelMainPanel #panelLeft .arcmenu-panel-menu:checked,
+#panel.dashtopanelMainPanel .show-apps:hover {
+  background-color: rgba(78, 56, 54, 0.95);
+  border-color: rgba(245, 158, 33, 0.55);
+}
+
+#panel.caramos-island-light.dashtopanelMainPanel #panelLeft .arcmenu-panel-menu:hover,
+#panel.caramos-island-light.dashtopanelMainPanel #panelLeft .arcmenu-panel-menu:active,
+#panel.caramos-island-light.dashtopanelMainPanel #panelLeft .arcmenu-panel-menu:checked,
+#panel.caramos-island-light.dashtopanelMainPanel .show-apps:hover {
+  background-color: rgba(247, 232, 200, 0.96);
+  border-color: rgba(245, 158, 33, 0.65);
+}
+
+#panel.dashtopanelMainPanel .caramos-help-btn {
+  padding: 0 7px;
+  -natural-hpadding: 5px;
+  -minimum-hpadding: 4px;
 }
 
 .caramos-help-icon {
   icon-size: 16px;
 }
 
+/* Header popup Góp ý & Hỗ trợ (nền popover shell GNOME 48 mặc định tối) */
 .caramos-help-header {
   font-weight: 700;
-  color: #1f4a30;
+  font-size: 10.5pt;
+  color: #f9b233;
 }
 
 .caramos-help-sub {
-  font-size: 11px;
-  color: #676c63;
+  font-size: 9pt;
+  color: rgba(242, 240, 235, 0.72);
 }

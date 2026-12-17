@@ -136,9 +136,9 @@
       img: "/assets/screenshots/boot-menu.webp",
       alt: "Màn hình khởi động GRUB và Limine CaramOS",
       title: "Khởi động đồ họa Hoa Sen & Terminal Ghostty",
-      desc: "Giao diện khởi động tiếng Việt đồng bộ với nền tối hoa sen vàng (hỗ trợ GRUB2 Secure Boot và Limine thử nghiệm) cùng Terminal Ghostty tối ưu tiếng Việt.",
+      desc: "Giao diện khởi động tiếng Việt đồng bộ với nền tối hoa sen vàng (hỗ trợ GRUB2 và Limine thử nghiệm) cùng Terminal Ghostty tối ưu tiếng Việt.",
       bullets: [
-        "Hỗ trợ Hybrid BIOS + UEFI Secure Boot và tự nhận phân vùng Windows chạy song song",
+        "Hỗ trợ Hybrid BIOS + UEFI và tự nhận phân vùng Windows chạy song song",
         "Terminal Ghostty tăng tốc GPU, tự dự phòng mượt sang GNOME Console / xfce4-terminal",
         "Tự tắt bộ gõ Telex khi gõ mật khẩu sudo / su / passwd để không bao giờ sai dấu",
       ],
@@ -236,7 +236,7 @@
 
       const pill = document.getElementById("release-pill-text");
       if (pill) {
-        pill.textContent = `CaramOS ${tag} · Debian 13 (Trixie) · 100% Rust`;
+        pill.textContent = `CaramOS ${tag} · Debian 13 · 100% Rust`;
       }
       const verLabel = document.getElementById("download-version-label");
       if (verLabel) verLabel.textContent = tag;

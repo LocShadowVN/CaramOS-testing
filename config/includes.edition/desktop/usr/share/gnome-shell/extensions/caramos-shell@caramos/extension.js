@@ -1,3 +1,4 @@
+import Clutter from 'gi://Clutter';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import Gio from 'gi://Gio';
@@ -8,6 +9,37 @@ import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import * as QuickSettings from 'resource:///org/gnome/shell/ui/quickSettings.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+
+const RIGHT_PILL_CLASSES = [
+    'caramos-right-seg',
+    'caramos-right-first',
+    'caramos-right-mid',
+    'caramos-right-last',
+    'caramos-right-only',
+];
+
+const ARCMENU_SCHEMA_DIR = '/usr/share/gnome-shell/extensions/arcmenu@arcmenu.com/schemas';
+
+function loadOptionalSettings(schemaId, fallbackDir = null) {
+    try {
+        const defaultSource = Gio.SettingsSchemaSource.get_default();
+        let schema = defaultSource ? defaultSource.lookup(schemaId, true) : null;
+        if (!schema && fallbackDir && GLib.file_test(fallbackDir, GLib.FileTest.IS_DIR)) {
+            const extSource = Gio.SettingsSchemaSource.new_from_directory(
+                fallbackDir,
+                defaultSource,
+                false
+            );
+            schema = extSource.lookup(schemaId, true);
+        }
+        if (schema) {
+            return new Gio.Settings({settings_schema: schema});
+        }
+    } catch (e) {
+        console.warn(`[caramos-shell] Không nạp được schema ${schemaId}:`, e);
+    }
+    return null;
+}
 
 function spawnCaramCommand(argv) {
     try {
@@ -52,10 +84,12 @@ function readRecentHelpRequests() {
 const CaramHelpIndicator = GObject.registerClass(
 class CaramHelpIndicator extends PanelMenu.Button {
     _init() {
-        super._init(0.0, 'Góp ý & Hỗ trợ CaramOS');
+        super._init(0.5, 'Góp ý & Hỗ trợ CaramOS');
+        this.add_style_class_name('caramos-help-btn');
 
         const icon = new St.Icon({
-            icon_name: 'help-about-symbolic',
+            icon_name: 'help-browser-symbolic',
+            fallback_icon_name: 'dialog-question-symbolic',
             style_class: 'system-status-icon caramos-help-icon',
         });
         this.add_child(icon);
@@ -155,20 +189,180 @@ class CaramQuickSettingsIndicator extends QuickSettings.SystemIndicator {
     }
 });
 
+function hasVisibleContent(box) {
+    if (!box || !box.visible) return false;
+    return box.get_children().some(child => {
+        if (!child.visible) return false;
+        try {
+            const [, natW] = child.get_preferred_width(-1);
+            return natW > 0;
+        } catch {
+            return true;
+        }
+    });
+}
+
 export default class CaramOSShellExtension extends Extension {
+    _connect(obj, signal, handler) {
+        if (!obj) return;
+        const id = obj.connect(signal, handler);
+        this._signals.push([obj, id]);
+    }
+
+    _scheduleRightIslandSync() {
+        if (this._idleSyncId) return;
+        this._idleSyncId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            this._idleSyncId = 0;
+            this._updateRightIslandClasses();
+            this._centerArcMenuButton();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _centerArcMenuButton() {
+        const arcBtn = Main.panel?.statusArea?.ArcMenu;
+        if (!arcBtn) return;
+        const box = arcBtn.get_first_child?.();
+        if (box) {
+            box.x_align = Clutter.ActorAlign.CENTER;
+            box.y_align = Clutter.ActorAlign.CENTER;
+        }
+    }
+
+    _watchBoxChildren(box) {
+        if (!box) return;
+        const watchChild = child => {
+            if (!child || this._watchedChildren.has(child)) return;
+            this._watchedChildren.add(child);
+            this._connect(child, 'notify::visible', () => this._scheduleRightIslandSync());
+        };
+        box.get_children().forEach(watchChild);
+        this._connect(box, 'child-added', (_container, child) => {
+            watchChild(child);
+            this._scheduleRightIslandSync();
+        });
+        this._connect(box, 'child-removed', () => this._scheduleRightIslandSync());
+        this._connect(box, 'notify::visible', () => this._scheduleRightIslandSync());
+    }
+
+    _getRightIslandActors() {
+        if (!Main.panel) return [];
+        // Thứ tự khớp panel-element-positions (stackedBR): Tray/IME → Đồng hồ → QuickSettings → (?)
+        return [
+            {actor: Main.panel._rightBox, isContainer: true},
+            {actor: Main.panel.statusArea?.dateMenu?.container, isContainer: false},
+            {actor: Main.panel.statusArea?.quickSettings?.container, isContainer: false},
+            {actor: Main.panel._centerBox, isContainer: true},
+        ];
+    }
+
+    _clearRightIslandClasses() {
+        for (const {actor} of this._getRightIslandActors()) {
+            if (!actor) continue;
+            for (const cls of RIGHT_PILL_CLASSES) {
+                actor.remove_style_class_name(cls);
+            }
+        }
+    }
+
+    _updateRightIslandClasses() {
+        const entries = this._getRightIslandActors();
+        const active = [];
+        for (const {actor, isContainer} of entries) {
+            if (!actor) continue;
+            for (const cls of RIGHT_PILL_CLASSES) {
+                actor.remove_style_class_name(cls);
+            }
+            const shown = isContainer ? hasVisibleContent(actor) : Boolean(actor.visible);
+            if (shown) {
+                active.push(actor);
+            }
+        }
+        if (active.length === 0) return;
+        if (active.length === 1) {
+            active[0].add_style_class_name('caramos-right-seg');
+            active[0].add_style_class_name('caramos-right-only');
+            return;
+        }
+        active.forEach((actor, idx) => {
+            actor.add_style_class_name('caramos-right-seg');
+            if (idx === 0) {
+                actor.add_style_class_name('caramos-right-first');
+            } else if (idx === active.length - 1) {
+                actor.add_style_class_name('caramos-right-last');
+            } else {
+                actor.add_style_class_name('caramos-right-mid');
+            }
+        });
+    }
+
+    _syncExtensionThemes(isDark) {
+        if (this._dingSettings) {
+            try {
+                if (this._dingSettings.get_boolean('dark-text-in-labels') === isDark) {
+                    this._dingSettings.set_boolean('dark-text-in-labels', !isDark);
+                }
+            } catch {
+                // Bỏ qua nếu DING không có khóa tương ứng
+            }
+        }
+        if (this._arcSettings) {
+            try {
+                const target = isDark
+                    ? {
+                        'menu-background-color': 'rgba(41, 31, 37, 0.96)',
+                        'menu-foreground-color': 'rgb(242, 239, 233)',
+                        'menu-border-color': 'rgba(255, 255, 255, 0.14)',
+                        'menu-separator-color': 'rgba(255, 255, 255, 0.10)',
+                        'menu-item-hover-bg-color': 'rgba(245, 158, 33, 0.24)',
+                        'menu-item-hover-fg-color': 'rgb(255, 255, 255)',
+                        'menu-item-active-bg-color': 'rgb(245, 158, 33)',
+                        'menu-item-active-fg-color': 'rgb(31, 24, 18)',
+                    }
+                    : {
+                        'menu-background-color': 'rgba(244, 241, 234, 0.96)',
+                        'menu-foreground-color': 'rgb(35, 38, 30)',
+                        'menu-border-color': 'rgba(31, 79, 50, 0.16)',
+                        'menu-separator-color': 'rgba(31, 79, 50, 0.12)',
+                        'menu-item-hover-bg-color': 'rgba(245, 158, 33, 0.24)',
+                        'menu-item-hover-fg-color': 'rgb(31, 55, 38)',
+                        'menu-item-active-bg-color': 'rgb(245, 158, 33)',
+                        'menu-item-active-fg-color': 'rgb(255, 255, 255)',
+                    };
+                if (!this._arcSettings.get_boolean('override-menu-theme')) {
+                    this._arcSettings.set_boolean('override-menu-theme', true);
+                }
+                for (const [key, val] of Object.entries(target)) {
+                    if (this._arcSettings.get_string(key) !== val) {
+                        this._arcSettings.set_string(key, val);
+                    }
+                }
+            } catch {
+                // Bỏ qua nếu ArcMenu thay đổi khóa
+            }
+        }
+    }
+
     _syncPanelTheme() {
         if (!Main.panel || !this._ifaceSettings) return;
-        const scheme = this._ifaceSettings.get_string('color-scheme');
-        if (scheme === 'prefer-dark') {
+        const isDark = this._ifaceSettings.get_string('color-scheme') === 'prefer-dark';
+        if (isDark) {
             Main.panel.remove_style_class_name('caramos-island-light');
         } else {
             Main.panel.add_style_class_name('caramos-island-light');
         }
+        this._syncExtensionThemes(isDark);
     }
 
     enable() {
+        this._signals = [];
+        this._timeouts = [];
+        this._watchedChildren = new WeakSet();
+        this._idleSyncId = 0;
+
+        // Đặt nút (?) vào centerBox (được Dash-to-Panel xếp ở ngoài cùng bên phải trong đảo phải, chuẩn CaramOS gốc)
         this._helpIndicator = new CaramHelpIndicator();
-        Main.panel.addToStatusArea('caramos-help', this._helpIndicator, 0, 'right');
+        Main.panel.addToStatusArea('caramos-help', this._helpIndicator, 0, 'center');
 
         this._quickIndicator = new CaramQuickSettingsIndicator();
         if (Main.panel.statusArea.quickSettings) {
@@ -177,25 +371,68 @@ export default class CaramOSShellExtension extends Extension {
 
         if (Main.panel) {
             Main.panel.add_style_class_name('caramos-island-shell');
+            this._watchBoxChildren(Main.panel._rightBox);
+            this._watchBoxChildren(Main.panel._centerBox);
+            this._watchBoxChildren(Main.panel._leftBox);
+            this._connect(Main.panel.statusArea?.dateMenu?.container, 'notify::visible', () =>
+                this._scheduleRightIslandSync()
+            );
+            this._connect(Main.panel.statusArea?.quickSettings?.container, 'notify::visible', () =>
+                this._scheduleRightIslandSync()
+            );
+            this._connect(Main.panel, 'child-added', () => this._scheduleRightIslandSync());
+            this._connect(Main.panel, 'child-removed', () => this._scheduleRightIslandSync());
         }
 
-        try {
-            this._ifaceSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
-            this._schemeChangedId = this._ifaceSettings.connect('changed::color-scheme', () => {
+        this._ifaceSettings = loadOptionalSettings('org.gnome.desktop.interface');
+        this._arcSettings = loadOptionalSettings('org.gnome.shell.extensions.arcmenu', ARCMENU_SCHEMA_DIR);
+        this._dingSettings = loadOptionalSettings('org.gnome.shell.extensions.ding');
+
+        if (this._ifaceSettings) {
+            this._connect(this._ifaceSettings, 'changed::color-scheme', () => {
                 this._syncPanelTheme();
             });
             this._syncPanelTheme();
-        } catch (e) {
-            console.error('[caramos-shell] Không đọc được org.gnome.desktop.interface', e);
+        }
+
+        this._scheduleRightIslandSync();
+        for (const delayMs of [600, 2000]) {
+            const tid = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delayMs, () => {
+                this._timeouts = this._timeouts.filter(id => id !== tid);
+                this._updateRightIslandClasses();
+                this._centerArcMenuButton();
+                return GLib.SOURCE_REMOVE;
+            });
+            this._timeouts.push(tid);
         }
     }
 
     disable() {
-        if (this._ifaceSettings && this._schemeChangedId) {
-            this._ifaceSettings.disconnect(this._schemeChangedId);
-            this._schemeChangedId = null;
-            this._ifaceSettings = null;
+        if (this._idleSyncId) {
+            GLib.Source.remove(this._idleSyncId);
+            this._idleSyncId = 0;
         }
+        for (const tid of this._timeouts || []) {
+            GLib.Source.remove(tid);
+        }
+        this._timeouts = [];
+
+        for (const [obj, id] of this._signals || []) {
+            try {
+                obj.disconnect(id);
+            } catch {
+                // Actor có thể đã bị hủy khi tắt phiên
+            }
+        }
+        this._signals = [];
+        this._watchedChildren = null;
+
+        this._ifaceSettings = null;
+        this._arcSettings = null;
+        this._dingSettings = null;
+
+        this._clearRightIslandClasses();
+
         if (Main.panel) {
             Main.panel.remove_style_class_name('caramos-island-shell');
             Main.panel.remove_style_class_name('caramos-island-light');

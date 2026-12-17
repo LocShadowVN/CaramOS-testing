@@ -5,6 +5,6 @@ Name=Khôi phục giao diện CaramOS
 Name[en]=Restore CaramOS Look
 Comment=Đưa thanh tác vụ 3 đảo và giao diện XFCE về mặc định CaramOS
 Exec=/usr/local/bin/caramos-ui restore-look
-Icon=caramos-logo
+Icon=view-refresh
 Terminal=false
 Categories=Settings;DesktopSettings;

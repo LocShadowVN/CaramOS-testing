@@ -5,6 +5,6 @@ Name=Chuyển đổi Tiếng Việt ↔ Tiếng Anh (SGK Tin học)
 Name[en]=Toggle Vietnamese / Informatics Textbook English
 Comment=Chuyển nhanh giao diện giữa Tiếng Việt và Tiếng Anh (SGK Tin học), vẫn giữ bộ gõ tiếng Việt Lotus
 Exec=/usr/local/bin/caramos-ui education-lang --mode toggle
-Icon=caramos-logo
+Icon=preferences-desktop-locale
 Terminal=false
 Categories=Settings;Education;

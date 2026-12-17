@@ -672,7 +672,7 @@ userShell: /bin/bash
          Name=Cài đặt CaramOS {v}\n\
          Comment=Cài đặt CaramOS {v} (Debian 13) lên ổ cứng\n\
          Exec=/usr/local/bin/caramos-ui launch-installer\n\
-         Icon=caramos-logo\n\
+         Icon=calamares\n\
          Terminal=false\nCategories=System;\nStartupNotify=true\nStartupWMClass=calamares\n",
         v = version
     );

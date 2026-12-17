@@ -916,10 +916,13 @@ pub fn run_restore_look() -> Result<(), CaramUiError> {
         let _ = run_quiet("xfce4-panel", &["--restart"]);
     }
     let _ = fs::remove_file(home.join(".config/caramos/panel-align"));
-    let _ = run_quiet(
-        "dconf",
-        &["reset", "-f", "/org/gnome/shell/extensions/dash-to-panel/"],
-    );
+    for dconf_path in [
+        "/org/gnome/shell/extensions/dash-to-panel/",
+        "/org/gnome/shell/extensions/arcmenu/",
+        "/org/gnome/shell/extensions/ding/",
+    ] {
+        let _ = run_quiet("dconf", &["reset", "-f", dconf_path]);
+    }
     crate::theme_apply::run_apply_theme(true)
 }
 

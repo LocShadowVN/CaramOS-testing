@@ -137,7 +137,7 @@ jobs:
               /work/dist/trixie/caramos-ui branding \
                 --output-root /tmp/caramos-ci-branding \
                 --wallpaper-dir config/includes.chroot/usr/share/backgrounds \
-                --assets-dir assets --version-str "0.1.0" --width 1280 --height 720
+                --assets-dir assets --version-str "0.1.1" --width 1280 --height 720
               test -f /tmp/caramos-ci-branding/boot/grub/themes/caramos/background.png
               test -f /tmp/caramos-ci-branding/boot/grub/themes/caramos/select_c.png
               test -f /tmp/caramos-ci-branding/boot/limine/background.png
@@ -148,7 +148,7 @@ jobs:
                 mkdir -p "${WORK}"
                 /work/dist/trixie/caramos-ctl build \
                   --edition "${ed}" --bootloader grub \
-                  --arch amd64 --version-str "0.1.0" \
+                  --arch amd64 --version-str "0.1.1" \
                   --work-dir "${WORK}" \
                   --includes-dir config/includes.chroot \
                   --extra-overlay /tmp/caramos-ci-branding \
@@ -160,7 +160,7 @@ jobs:
 
               /work/dist/trixie/caramos-ctl build \
                 --edition desktop --bootloader limine \
-                --arch amd64 --version-str "0.1.0" \
+                --arch amd64 --version-str "0.1.1" \
                 --work-dir /tmp/caramos-ci-limine \
                 --includes-dir config/includes.chroot \
                 --extra-overlay /tmp/caramos-ci-branding \
@@ -253,7 +253,7 @@ jobs:
               IS_PRE="false"
             fi
           else
-            VER="0.1.0"
+            VER="0.1.1"
             CHANNEL="testing"
             IS_PRE="true"
           fi

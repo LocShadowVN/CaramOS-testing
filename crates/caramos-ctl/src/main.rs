@@ -1865,7 +1865,7 @@ fn configure_calamares_post_install(rootfs: &Path, version: &str) -> Result<(), 
          Name=Cài đặt CaramOS {v}\n\
          Comment=Cài đặt CaramOS {v} (Debian 13) lên ổ cứng\n\
          Exec=/usr/local/bin/caramos-ui launch-installer\n\
-         Icon=caramos-logo\n\
+         Icon=calamares\n\
          Terminal=false\nCategories=System;\nStartupNotify=true\nStartupWMClass=calamares\n",
         v = version
     );
@@ -2255,6 +2255,20 @@ impl IsoBuildPipeline {
                     &["update"],
                     "dconf update",
                 )?;
+                // Gói gnome-shell-extension-arc-menu 65-2 trên Debian 13 đặt nhầm schema vào /usr/share/glib-2/schemas;
+                // sao chép sang thư mục chuẩn để `gsettings` CLI và extension khác luôn nạp được.
+                let arc_schema_src = self.rootfs_dir.join(
+                    "usr/share/gnome-shell/extensions/arcmenu@arcmenu.com/schemas/org.gnome.shell.extensions.arcmenu.gschema.xml",
+                );
+                let arc_schema_dst = self.rootfs_dir.join(
+                    "usr/share/glib-2.0/schemas/org.gnome.shell.extensions.arcmenu.gschema.xml",
+                );
+                if arc_schema_src.is_file() && !arc_schema_dst.exists() {
+                    if let Some(parent) = arc_schema_dst.parent() {
+                        let _ = fs::create_dir_all(parent);
+                    }
+                    let _ = fs::copy(&arc_schema_src, &arc_schema_dst);
+                }
                 run_chroot_if_present(
                     &self.rootfs_dir,
                     "/usr/bin/glib-compile-schemas",
@@ -2767,7 +2781,9 @@ After=live-config.service caramos-live-setup.service systemd-user-sessions.servi
                      document-font-name='{font}'\n\
                      color-scheme='default'\n\
                      clock-show-date=true\n\
-                     clock-format='24h'\n\n\
+                     clock-show-weekday=true\n\
+                     clock-format='24h'\n\
+                     enable-hot-corners=false\n\n\
                      [org/gnome/desktop/background]\n\
                      picture-uri='{lwp}'\n\
                      picture-uri-dark='{dwp}'\n\

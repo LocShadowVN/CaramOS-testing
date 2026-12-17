@@ -69,7 +69,7 @@ fn mark_desktop_launcher_trusted(path: &Path) {
     }
     if let Some(s) = path.to_str() {
         let _ = Command::new("gio")
-            .args(["set", s, "metadata::trusted", "true"])
+            .args(["set", "-t", "string", s, "metadata::trusted", "true"])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
@@ -121,7 +121,10 @@ fn sync_xdg_desktop_launchers(home: &Path) {
         if install_sys.is_file() {
             let needs_refresh = !install_dst.exists()
                 || fs::read_to_string(&install_dst)
-                    .map(|s| s.contains("Exec=pkexec /usr/bin/calamares"))
+                    .map(|s| {
+                        s.contains("Exec=pkexec /usr/bin/calamares")
+                            || s.contains("Icon=caramos-logo")
+                    })
                     .unwrap_or(true);
             if needs_refresh {
                 let _ = fs::copy(install_sys, &install_dst);
@@ -328,6 +331,8 @@ pub fn run_apply_theme(force: bool) -> Result<(), CaramUiError> {
                 "titlebar-font",
                 title_font,
             );
+            gsettings_set("org.gnome.desktop.interface", "clock-show-weekday", "true");
+            gsettings_set("org.gnome.desktop.interface", "enable-hot-corners", "false");
             gsettings_set(
                 "org.gnome.desktop.wm.preferences",
                 "button-layout",
