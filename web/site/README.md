@@ -20,6 +20,6 @@ npx wrangler pages deploy public --project-name=caramos-debian
 
 ### Xem thử cục bộ (Local Preview)
 ```bash
-python3 -m http.server 8788 --directory web/site/public
+npx wrangler pages dev public --port 8788
 ```
 Mở `http://localhost:8788` trên trình duyệt.

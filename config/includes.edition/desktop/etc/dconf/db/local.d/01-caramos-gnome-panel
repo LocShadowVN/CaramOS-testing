@@ -1,4 +1,4 @@
-# CaramOS Desktop (GNOME Wayland) — Thanh tác vụ 3 cụm đảo nổi + ArcMenu + Desktop Icons NG + Kimpanel + AppIndicator + CaramOS Shell
+# CaramOS Desktop (GNOME Wayland) — Thanh tác vụ 3 cụm đảo nổi + ArcMenu (Eleven) + Desktop Icons NG + Kimpanel + AppIndicator + CaramOS Shell
 [org/gnome/shell]
 disable-user-extensions=false
 enabled-extensions=['dash-to-panel@jderose9.github.com', 'arcmenu@arcmenu.com', 'ding@rastersoft.com', 'ubuntu-appindicators@ubuntu.com', 'kimpanel@kde.org', 'caramos-shell@caramos']
@@ -7,11 +7,11 @@ favorite-apps=['firefox-esr.desktop', 'org.gnome.Nautilus.desktop', 'caramos-app
 [org/gnome/shell/extensions/dash-to-panel]
 panel-position='BOTTOM'
 panel-positions='{"0":"BOTTOM"}'
-panel-size=42
-panel-sizes='{"0":42}'
+panel-size=44
+panel-sizes='{"0":44}'
 panel-lengths='{"0":100}'
-panel-top-bottom-margins=6
-panel-side-margins=10
+panel-top-bottom-margins=8
+panel-side-margins=12
 panel-top-bottom-padding=0
 panel-side-padding=0
 panel-element-positions='{"0":[{"element":"showAppsButton","visible":false,"position":"stackedTL"},{"element":"activitiesButton","visible":false,"position":"stackedTL"},{"element":"leftBox","visible":true,"position":"stackedTL"},{"element":"taskbar","visible":true,"position":"centerMonitor"},{"element":"rightBox","visible":true,"position":"stackedBR"},{"element":"dateMenu","visible":true,"position":"stackedBR"},{"element":"systemMenu","visible":true,"position":"stackedBR"},{"element":"centerBox","visible":true,"position":"stackedBR"},{"element":"desktopButton","visible":false,"position":"stackedBR"}]}'
@@ -30,8 +30,8 @@ dot-color-4='#269cd6'
 dot-color-unfocused-different=false
 highlight-appicon-hover=true
 highlight-appicon-hover-border-radius=999
-highlight-appicon-hover-background-color='rgba(245, 158, 33, 0.22)'
-highlight-appicon-pressed-background-color='rgba(245, 158, 33, 0.34)'
+highlight-appicon-hover-background-color='rgba(31, 79, 50, 0.14)'
+highlight-appicon-pressed-background-color='rgba(31, 79, 50, 0.24)'
 group-apps=true
 appicon-margin=4
 appicon-padding=5
@@ -40,41 +40,39 @@ tray-padding=4
 leftbox-padding=0
 
 [org/gnome/shell/extensions/arcmenu]
-menu-layout='Enterprise'
-searchbar-default-top-location='Bottom'
+menu-layout='Eleven'
 position-in-panel='Left'
 menu-button-position-offset=0
 menu-button-appearance='Icon'
 menu-button-icon='Custom_Icon'
 custom-menu-button-icon='/usr/share/pixmaps/caramos-logo.png'
-custom-menu-button-icon-size=28.0
+custom-menu-button-icon-size=26.0
 button-padding=0
 show-activities-button=false
 hide-overview-on-startup=true
 arcmenu-hotkey=['Super_L']
 dash-to-panel-standalone=false
 multi-monitor=false
-menu-height=580
-left-panel-width=270
-menu-width-adjustment=40
-menu-border-radius=18
+menu-height=540
+menu-width-adjustment=0
+menu-border-radius=20
 menu-border-width=1
 menu-font-size=10
 search-entry-border-radius=(true, 20)
-menu-arrow-rise=(true, 0)
+menu-arrow-rise=(true, 10)
 power-display-style='In_Line'
 power-options=[(0, true), (1, true), (2, true), (3, true), (4, false), (5, false), (6, false), (7, false)]
-category-icon-type='Symbolic'
+category-icon-type='Full_Color'
 override-menu-theme=true
-menu-background-color='rgba(244, 241, 234, 0.96)'
-menu-foreground-color='rgb(35, 38, 30)'
+menu-background-color='rgba(248, 245, 238, 0.96)'
+menu-foreground-color='rgb(31, 38, 30)'
 menu-border-color='rgba(31, 79, 50, 0.16)'
-menu-separator-color='rgba(31, 79, 50, 0.12)'
-menu-item-hover-bg-color='rgba(245, 158, 33, 0.24)'
-menu-item-hover-fg-color='rgb(31, 55, 38)'
-menu-item-active-bg-color='rgb(245, 158, 33)'
+menu-separator-color='rgba(31, 79, 50, 0.10)'
+menu-item-hover-bg-color='rgba(31, 79, 50, 0.10)'
+menu-item-hover-fg-color='rgb(21, 55, 35)'
+menu-item-active-bg-color='rgb(31, 79, 50)'
 menu-item-active-fg-color='rgb(255, 255, 255)'
-pinned-apps=[{'id': 'firefox-esr.desktop'}, {'id': 'org.gnome.Nautilus.desktop'}, {'id': 'caramos-app-center.desktop'}, {'id': 'caramos-driver-check.desktop'}, {'id': 'caramos-update-center.desktop'}, {'id': 'com.mitchellh.ghostty.desktop'}, {'id': 'org.gnome.Settings.desktop'}]
+pinned-apps=[{'id': 'firefox-esr.desktop'}, {'id': 'org.gnome.Nautilus.desktop'}, {'id': 'caramos-app-center.desktop'}, {'id': 'caramos-driver-check.desktop'}, {'id': 'caramos-update-center.desktop'}, {'id': 'com.mitchellh.ghostty.desktop'}, {'id': 'org.gnome.TextEditor.desktop'}, {'id': 'org.gnome.Calculator.desktop'}, {'id': 'org.gnome.SystemMonitor.desktop'}, {'id': 'org.gnome.Settings.desktop'}, {'id': 'caramos-help.desktop'}, {'id': 'caramos-guide.desktop'}]
 
 [org/gnome/shell/extensions/ding]
 icon-size='standard'

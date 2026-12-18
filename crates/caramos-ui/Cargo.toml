@@ -10,6 +10,7 @@ description = "CaramOS Rust Branding Stager (GRUB2, Plymouth, Calamares), Contro
 clap.workspace = true
 image.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 ureq.workspace = true

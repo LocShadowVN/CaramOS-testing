@@ -4,10 +4,11 @@ members = [
     "crates/caramos-ctl",
     "crates/caramos-ui",
     "crates/caramos-desktop",
+    "crates/caramos-capt",
 ]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.1.2-testing.1"
 edition = "2021"
 authors = ["LocShadowVN & CaramOS Contributors"]
 license = "GPL-3.0-or-later"

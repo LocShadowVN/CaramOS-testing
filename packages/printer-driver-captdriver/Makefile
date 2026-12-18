@@ -73,18 +73,21 @@ deb-local: tree
 	cd '$(TREE)' && dpkg-buildpackage -b -us -uc
 	@ls -1 $(BUILD)/$(PACKAGE)_$(VERSION)_*.deb
 
-# cupstestppd on each PPD, then what the automatic printer setup asks: which PPD fits the device ID
-# an LBP2900 reports (cupshelpers, as udev-add-printer and system-config-printer use it).
+# cupstestppd on each PPD, then pure-Rust IEEE 1284 device ID matching via caramos-capt (0 Python).
+CAPT_TOOL := cargo run --quiet --manifest-path ../../Cargo.toml -p caramos-capt --
+
 test:
 	@test -f '$(BUILD)/$(PACKAGE)_$(VERSION)_amd64.deb' || { echo 'Run: make deb' >&2; exit 1; }
-	docker run --rm -v '$(CURDIR)/$(BUILD):/build:ro' -v '$(CURDIR)/tests:/tests:ro' $(BUILD_IMAGE) bash -euo pipefail -c '\
+	cargo build --quiet --release --manifest-path ../../Cargo.toml -p caramos-capt
+	docker run --rm -v '$(CURDIR)/$(BUILD):/build:ro' \
+	  -v '$(CURDIR)/../../target/release/caramos-capt:/usr/local/bin/caramos-capt:ro' \
+	  $(BUILD_IMAGE) bash -euo pipefail -c '\
 	  export DEBIAN_FRONTEND=noninteractive; \
 	  apt-get update -qq; \
-	  apt-get install -y -qq --no-install-recommends cups cups-client python3-cupshelpers \
+	  apt-get install -y -qq --no-install-recommends cups-client \
 	    "/build/$(PACKAGE)_$(VERSION)_amd64.deb" >/dev/null; \
 	  for ppd in /usr/share/ppd/captdriver/*.ppd; do cupstestppd -W translations "$$ppd"; done; \
-	  /usr/sbin/cupsd; sleep 2; \
-	  python3 /tests/match-device-id.py'
+	  /usr/local/bin/caramos-capt match-device-id --ppd-dir /usr/share/ppd/captdriver'
 
 upload:
 	changes='$(BUILD)/$(PACKAGE)_$(VERSION)_source.changes'; \
@@ -95,13 +98,13 @@ upload:
 clean:
 	rm -rf $(BUILD)
 
-# Keeping up with upstream: README, "Bảo trì".
+# Keeping up with upstream: README, "Bảo trì" (100% Rust via caramos-capt).
 check-upstream:
-	python3 -I tools/upstream.py check --url '$(UPSTREAM_URL)' --branch '$(UPSTREAM_BRANCH)' --commit '$(UPSTREAM_COMMIT)'
+	$(CAPT_TOOL) upstream --pkg-root . check --url '$(UPSTREAM_URL)' --branch '$(UPSTREAM_BRANCH)' --commit '$(UPSTREAM_COMMIT)'
 
 record-upstream:
-	python3 -I tools/upstream.py record --url '$(UPSTREAM_URL)'
+	$(CAPT_TOOL) upstream --pkg-root . record --url '$(UPSTREAM_URL)'
 
 bump:
-	python3 -I tools/upstream.py bump --url '$(or $(URL),$(UPSTREAM_URL))' --branch '$(or $(BRANCH),$(UPSTREAM_BRANCH))' \
+	$(CAPT_TOOL) upstream --pkg-root . bump --url '$(or $(URL),$(UPSTREAM_URL))' --branch '$(or $(BRANCH),$(UPSTREAM_BRANCH))' \
 	  $(if $(COMMIT),--commit '$(COMMIT)') $(if $(NEW_VERSION),--version '$(NEW_VERSION)')

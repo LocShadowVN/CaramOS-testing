@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>CaramOS — Phiên bản Debian 13 (100% Rust) · Linux cho người Việt</title>
-  <meta name="description" content="CaramOS Debian Edition: hệ điều hành Linux tiếng Việt miễn phí, mã nguồn mở (GPL-3.0) trên nền Debian 13 (Trixie) với toàn bộ hạ tầng viết bằng Rust. Gồm 3 phiên bản: Desktop (GNOME Wayland), Education (XFCE 2 GB RAM, Đóng băng ổ đĩa, Cài qua LAN) và Server (Headless + Cockpit).">
+  <title>CaramOS Testing — Phiên bản Debian 13 (100% Rust) · Đang thử nghiệm</title>
+  <meta name="description" content="CaramOS Debian Edition (đang trong giai đoạn thử nghiệm / Testing): hệ điều hành Linux tiếng Việt miễn phí, mã nguồn mở (GPL-3.0) trên nền Debian 13 (Trixie) với toàn bộ hạ tầng viết bằng Rust. Khuyên dùng trên máy ảo hoặc Live USB để trải nghiệm và góp ý.">
   <meta property="og:type" content="website">
   <meta property="og:title" content="CaramOS Debian Edition — Linux cho người Việt (Debian 13 · 100% Rust)">
   <meta property="og:description" content="3 phiên bản chuyên biệt: Desktop GNOME Wayland, Education XFCE (Đóng băng ổ đĩa + Cài qua mạng LAN) và Server Headless + Cockpit.">
@@ -18,13 +18,25 @@
 <body>
   <a class="skip-link" href="#main-content">Bỏ qua đến nội dung chính</a>
 
+  <!-- Thanh thông báo giai đoạn thử nghiệm -->
+  <div class="testing-banner" role="status">
+    <div class="container testing-banner-inner">
+      <span class="testing-pill">TESTING</span>
+      <p>
+        <strong>CaramOS Debian Edition đang trong giai đoạn thử nghiệm (Pre-release).</strong>
+        Giao diện GNOME và các tính năng vẫn đang được sửa lỗi, hoàn thiện — chưa khuyến nghị cài làm máy chính. Hãy dùng thử trên máy ảo/Live USB và
+        <a href="https://caramos-report.pages.dev" target="_blank" rel="noopener">gửi báo lỗi</a>.
+      </p>
+    </div>
+  </div>
+
   <!-- Thanh điều hướng dính -->
   <header class="site-header">
     <div class="container nav-inner">
       <a class="brand-link" href="#top" aria-label="Trang chủ CaramOS Debian Edition">
         <img class="brand-icon" src="/assets/caramos-icon.png" alt="" width="28" height="28">
         <span class="brand-name">CaramOS</span>
-        <span class="edition-pill">Debian 13 · Rust</span>
+        <span class="edition-pill">Testing · Debian 13</span>
       </a>
 
       <nav id="primary-nav" class="nav-links" aria-label="Điều hướng chính">
@@ -35,14 +47,14 @@
         <a href="#server">Server</a>
         <a href="#hoi-dap">Hỏi đáp</a>
         <a href="https://caramos-report.pages.dev" target="_blank" rel="noopener">Báo lỗi</a>
-        <a class="btn btn-primary btn-sm nav-mobile-cta" href="#tai-ve">Tải về miễn phí</a>
+        <a class="btn btn-primary btn-sm nav-mobile-cta" href="#tai-ve">Tải bản thử nghiệm</a>
       </nav>
 
       <div class="nav-actions">
         <button id="theme-toggle" class="icon-btn" type="button" aria-label="Chuyển giao diện Sáng hoặc Tối" title="Đổi giao diện Sáng / Tối">
           <span id="theme-icon" aria-hidden="true">🌙</span>
         </button>
-        <a class="btn btn-primary btn-sm nav-cta" href="#tai-ve">Tải về miễn phí</a>
+        <a class="btn btn-primary btn-sm nav-cta" href="#tai-ve">Tải bản thử nghiệm</a>
         <button id="menu-toggle" class="icon-btn menu-toggle" type="button" aria-expanded="false" aria-controls="primary-nav" aria-label="Mở menu điều hướng">
           <span aria-hidden="true">☰</span>
         </button>
@@ -57,21 +69,23 @@
         <div>
           <div class="eyebrow">
             <span class="eyebrow-dot" aria-hidden="true"></span>
-            <span id="release-pill-text">CaramOS 0.1.0 · Debian 13 · 100% Rust</span>
+            <span id="release-pill-text">CaramOS 0.1.1 · Đang thử nghiệm (Testing) · Debian 13</span>
           </div>
           <h1>
-            Linux cho người Việt — <span class="accent-text">ổn định chuẩn Debian, mượt mà chuẩn CaramOS</span>
+            Linux cho người Việt — <span class="accent-text">nền Debian 13, hạ tầng Rust (đang thử nghiệm)</span>
           </h1>
           <p class="hero-lead">
             Kế thừa trải nghiệm thân thiện của <strong>CaramOS gốc</strong> từ cộng đồng Vietnam Linux Family,
-            <strong>CaramOS Debian Edition</strong> được dựng hoàn toàn mới trên nền <strong>Debian 13 (Trixie)</strong>
-            với toàn bộ 11 công cụ hệ thống viết <strong>100% bằng Rust</strong> (<code>#![forbid(unsafe_code)]</code>),
-            chia thành 3 phiên bản tối ưu cho <strong>Cá nhân, Trường học và Máy chủ</strong>.
+            <strong>CaramOS Debian Edition</strong> đang được xây dựng và thử nghiệm trên nền <strong>Debian 13 (Trixie)</strong>
+            với toàn bộ hạ tầng hệ thống viết <strong>100% bằng Rust</strong> (<code>#![forbid(unsafe_code)]</code>),
+            chia thành 3 phiên bản cho <strong>Cá nhân, Trường học và Máy chủ</strong>.
+            Các bản phát hành hiện tại thuộc kênh <strong>Testing</strong> (có thể còn lỗi giao diện hoặc phát sinh) —
+            nếu cần bản ổn định để dùng hằng ngày, hãy chọn <a href="https://caramos.vietnamlinuxfamily.net/" target="_blank" rel="noopener">CaramOS gốc (VNLF)</a>.
           </p>
 
           <div class="hero-ctas">
             <a class="btn btn-primary" href="#tai-ve">
-              <span>Tải về miễn phí</span>
+              <span>Tải bản thử nghiệm</span>
             </a>
             <a class="btn btn-amber" href="#truong-hoc">
               <span>Trường học &amp; LAN</span>
@@ -275,7 +289,7 @@
               <li>Terminal Ghostty (tự dự phòng GNOME Console) &amp; bộ gõ Fcitx5 Lotus chuẩn Wayland</li>
             </ul>
             <div class="edition-footer">
-              <span class="iso-meta" data-iso-meta="desktop">CaramOS-0.1.0-desktop-debian-trixie-amd64.iso</span>
+              <span class="iso-meta" data-iso-meta="desktop">CaramOS-0.1.1-desktop-debian-trixie-amd64.iso</span>
               <a class="btn btn-primary btn-sm" href="#tai-ve" data-iso-link="desktop">Tải bản Desktop</a>
             </div>
           </article>
@@ -302,7 +316,7 @@
               <li>Khôi phục giao diện chuẩn 1 chạm &amp; kho STEM (Scratch 3, Thonny, GeoGebra)</li>
             </ul>
             <div class="edition-footer">
-              <span class="iso-meta" data-iso-meta="education">CaramOS-0.1.0-education-debian-trixie-amd64.iso</span>
+              <span class="iso-meta" data-iso-meta="education">CaramOS-0.1.1-education-debian-trixie-amd64.iso</span>
               <a class="btn btn-amber btn-sm" href="#tai-ve" data-iso-link="education">Tải bản Education</a>
             </div>
           </article>
@@ -329,7 +343,7 @@
               <li>Kiêm máy chủ phát cài phòng máy qua mạng LAN (<code>caramos-netboot</code>)</li>
             </ul>
             <div class="edition-footer">
-              <span class="iso-meta" data-iso-meta="server">CaramOS-0.1.0-server-debian-trixie-amd64.iso</span>
+              <span class="iso-meta" data-iso-meta="server">CaramOS-0.1.1-server-debian-trixie-amd64.iso</span>
               <a class="btn btn-outline btn-sm" href="#tai-ve" data-iso-link="server">Tải bản Server</a>
             </div>
           </article>
@@ -457,10 +471,10 @@
     <section id="tai-ve" class="section section-alt">
       <div class="container">
         <div class="section-head center">
-          <span class="section-tag">Tải về chính thức · GPL-3.0</span>
-          <h2>Tải CaramOS Debian Edition <span id="download-version-label">0.1.0</span></h2>
+          <span class="section-tag">Bản thử nghiệm (Testing) · GPL-3.0</span>
+          <h2>Tải CaramOS Testing <span id="download-version-label">0.1.1</span></h2>
           <p id="download-status-note">
-            Tất cả tệp ISO đều khởi động Hybrid BIOS + UEFI và đi kèm mã kiểm chứng toàn vẹn <code>.sha256</code> trên GitHub Releases.
+            Tất cả bản phát hành hiện tại (gồm <code>v0.1.0</code> và <code>v0.1.1</code>) đều nằm ở kênh <strong>Thử nghiệm (Pre-release)</strong> — khuyên dùng trên máy ảo (QEMU/VirtualBox) hoặc Live USB và đối chiếu mã <code>.sha256</code> trước khi ghi USB.
           </p>
         </div>
 
@@ -473,8 +487,8 @@
             <p>GNOME 48 Wayland · ArcMenu · 3 đảo nổi · RAM ≥ 4 GB</p>
             <div class="edition-footer">
               <span class="iso-meta" id="dl-size-desktop">Định dạng ISO Hybrid BIOS + UEFI</span>
-              <a id="dl-btn-desktop" class="btn btn-primary btn-sm" href="https://github.com/LocShadowVN/CaramOS-testing/releases/latest" target="_blank" rel="noopener">Tải ISO Desktop</a>
-              <a id="dl-sha-desktop" class="btn btn-outline btn-sm" href="https://github.com/LocShadowVN/CaramOS-testing/releases/latest" target="_blank" rel="noopener">Tải tệp .sha256</a>
+              <a id="dl-btn-desktop" class="btn btn-primary btn-sm" href="https://github.com/LocShadowVN/CaramOS-testing/releases" target="_blank" rel="noopener">Tải ISO Desktop</a>
+              <a id="dl-sha-desktop" class="btn btn-outline btn-sm" href="https://github.com/LocShadowVN/CaramOS-testing/releases" target="_blank" rel="noopener">Tải tệp .sha256</a>
             </div>
           </div>
 
@@ -486,8 +500,8 @@
             <p>XFCE siêu nhẹ · Đóng băng ổ đĩa + Cài LAN + Veyon · RAM ≥ 2 GB</p>
             <div class="edition-footer">
               <span class="iso-meta" id="dl-size-education">Định dạng ISO Hybrid BIOS + UEFI</span>
-              <a id="dl-btn-education" class="btn btn-amber btn-sm" href="https://github.com/LocShadowVN/CaramOS-testing/releases/latest" target="_blank" rel="noopener">Tải ISO Education</a>
-              <a id="dl-sha-education" class="btn btn-outline btn-sm" href="https://github.com/LocShadowVN/CaramOS-testing/releases/latest" target="_blank" rel="noopener">Tải tệp .sha256</a>
+              <a id="dl-btn-education" class="btn btn-amber btn-sm" href="https://github.com/LocShadowVN/CaramOS-testing/releases" target="_blank" rel="noopener">Tải ISO Education</a>
+              <a id="dl-sha-education" class="btn btn-outline btn-sm" href="https://github.com/LocShadowVN/CaramOS-testing/releases" target="_blank" rel="noopener">Tải tệp .sha256</a>
             </div>
           </div>
 
@@ -499,8 +513,8 @@
             <p>Debian 13 tối giản · Cockpit + Podman + WireGuard + PXE · RAM ≥ 512 MB</p>
             <div class="edition-footer">
               <span class="iso-meta" id="dl-size-server">Định dạng ISO Hybrid BIOS + UEFI</span>
-              <a id="dl-btn-server" class="btn btn-outline btn-sm" href="https://github.com/LocShadowVN/CaramOS-testing/releases/latest" target="_blank" rel="noopener">Tải ISO Server</a>
-              <a id="dl-sha-server" class="btn btn-outline btn-sm" href="https://github.com/LocShadowVN/CaramOS-testing/releases/latest" target="_blank" rel="noopener">Tải tệp .sha256</a>
+              <a id="dl-btn-server" class="btn btn-outline btn-sm" href="https://github.com/LocShadowVN/CaramOS-testing/releases" target="_blank" rel="noopener">Tải ISO Server</a>
+              <a id="dl-sha-server" class="btn btn-outline btn-sm" href="https://github.com/LocShadowVN/CaramOS-testing/releases" target="_blank" rel="noopener">Tải tệp .sha256</a>
             </div>
           </div>
         </div>
@@ -528,7 +542,7 @@
               Mở ứng dụng <strong>Cài đặt qua mạng LAN (PXE)</strong> trên CaramOS Education, hoặc chạy lệnh sau trên máy giáo viên / CaramOS Server:
             </p>
             <div class="code-box">
-              <code id="cmd-lan">sudo caramos-netboot serve --iso ./CaramOS-0.1.0-education-debian-trixie-amd64.iso --lab-prefix phongmay-</code>
+              <code id="cmd-lan">sudo caramos-netboot serve --iso ./CaramOS-0.1.1-education-debian-trixie-amd64.iso --lab-prefix phongmay-</code>
               <button type="button" class="copy-btn" data-copy-target="cmd-lan">Sao chép</button>
             </div>
             <p class="muted-foot">
@@ -542,7 +556,7 @@
               Đặt tệp <code>.iso</code> và <code>.iso.sha256</code> trong cùng thư mục rồi kiểm tra:
             </p>
             <div class="code-box">
-              <code id="cmd-sha">sha256sum -c CaramOS-0.1.0-desktop-debian-trixie-amd64.iso.sha256</code>
+              <code id="cmd-sha">sha256sum -c CaramOS-0.1.1-desktop-debian-trixie-amd64.iso.sha256</code>
               <button type="button" class="copy-btn" data-copy-target="cmd-sha">Sao chép</button>
             </div>
             <p class="muted-foot">
@@ -615,6 +629,13 @@
 
         <div class="faq-list">
           <details class="faq-item" open>
+            <summary>CaramOS Debian Edition hiện đã ổn định để cài làm máy chính chưa?</summary>
+            <div class="faq-answer">
+              <p><strong>Chưa.</strong> Dự án đang ở giai đoạn <strong>Thử nghiệm (Testing / Pre-release)</strong> — giao diện GNOME 48 và các tiện ích vẫn đang được tinh chỉnh, sửa lỗi mạnh tay (hai bản <code>v0.1.0</code> và <code>v0.1.1</code> cũng đã được chuyển về nhãn Testing). Bạn nên chạy thử bằng <strong>Live USB</strong> hoặc <strong>máy ảo QEMU/VirtualBox</strong> và gửi phản hồi nếu gặp lỗi. Nếu cần hệ điều hành ổn định cho công việc hằng ngày, hãy dùng <a href="https://caramos.vietnamlinuxfamily.net/" target="_blank" rel="noopener">CaramOS gốc (VNLF)</a>.</p>
+            </div>
+          </details>
+
+          <details class="faq-item">
             <summary>CaramOS Debian Edition có miễn phí hoàn toàn không?</summary>
             <div class="faq-answer">
               <p>Hoàn toàn miễn phí và mã nguồn mở theo giấy phép <strong>GPL-3.0</strong> cho cả cá nhân, trường học và doanh nghiệp. Không có quảng cáo, không bán dữ liệu và không yêu cầu mua khóa bản quyền.</p>

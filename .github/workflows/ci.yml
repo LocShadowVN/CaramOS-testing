@@ -67,12 +67,12 @@ jobs:
             fi
           fi
 
-      - name: Guard — Reject Tracked Binaries & Build Artifacts in Git
+      - name: Guard — Reject Tracked Binaries, Build Artifacts & Leftover Python in Git
         run: |
           set -euo pipefail
-          BAD=$(git ls-files | grep -E '(^target/|^work/|^dist/|^caramos_vietnam_banner\.png$|(^|/)(\.debhelper/|debhelper-build-stamp$|[^/]+\.substvars$|[^/]+\.(iso|squashfs|img|deb)$))' || true)
+          BAD=$(git ls-files | grep -E '(^target/|^work/|^dist/|^caramos_vietnam_banner\.png$|(^|/)(\.debhelper/|debhelper-build-stamp$|[^/]+\.substvars$|[^/]+\.(iso|squashfs|img|deb|py)$))' || true)
           if [ -n "$BAD" ]; then
-            echo "::error::Phát hiện file nhị phân/artifact cấm trong Git:"
+            echo "::error::Phát hiện file nhị phân/artifact/Python cấm trong Git:"
             echo "$BAD"
             exit 1
           fi
@@ -137,7 +137,7 @@ jobs:
               /work/dist/trixie/caramos-ui branding \
                 --output-root /tmp/caramos-ci-branding \
                 --wallpaper-dir config/includes.chroot/usr/share/backgrounds \
-                --assets-dir assets --version-str "0.1.1" --width 1280 --height 720
+                --assets-dir assets --version-str "0.1.2-testing.1" --width 1280 --height 720
               test -f /tmp/caramos-ci-branding/boot/grub/themes/caramos/background.png
               test -f /tmp/caramos-ci-branding/boot/grub/themes/caramos/select_c.png
               test -f /tmp/caramos-ci-branding/boot/limine/background.png
@@ -148,7 +148,7 @@ jobs:
                 mkdir -p "${WORK}"
                 /work/dist/trixie/caramos-ctl build \
                   --edition "${ed}" --bootloader grub \
-                  --arch amd64 --version-str "0.1.1" \
+                  --arch amd64 --version-str "0.1.2-testing.1" \
                   --work-dir "${WORK}" \
                   --includes-dir config/includes.chroot \
                   --extra-overlay /tmp/caramos-ci-branding \
@@ -160,7 +160,7 @@ jobs:
 
               /work/dist/trixie/caramos-ctl build \
                 --edition desktop --bootloader limine \
-                --arch amd64 --version-str "0.1.1" \
+                --arch amd64 --version-str "0.1.2-testing.1" \
                 --work-dir /tmp/caramos-ci-limine \
                 --includes-dir config/includes.chroot \
                 --extra-overlay /tmp/caramos-ci-branding \
@@ -253,7 +253,7 @@ jobs:
               IS_PRE="false"
             fi
           else
-            VER="0.1.1"
+            VER="0.1.2-testing.1"
             CHANNEL="testing"
             IS_PRE="true"
           fi

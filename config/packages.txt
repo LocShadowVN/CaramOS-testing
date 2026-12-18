@@ -200,7 +200,6 @@ fcitx5-frontend-gtk4
 fcitx5-frontend-qt5
 fcitx5-frontend-qt6
 fcitx5-config-qt
-python3-dbus
 im-config
 
 # --- Phông chữ & Firmware phần cứng (Wi-Fi, Bluetooth, Âm thanh SOF, GPU) ---

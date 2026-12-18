@@ -69,13 +69,12 @@ giấy, và Driver Check cũng không báo gì. Lỗi này được thấy bằn
       `driver-install.log`, là những gì helper in ra.
     - Mọi yêu cầu từ máy có máy in USB hoặc hàng in đều kèm `printer.log`, kể cả khi cài xong mà in không ra
       (`caramos-ota/HELP_API.md`, mục "Logs").
-- **Danh sách USB ID phải khớp ở 4 chỗ:**
-  - `knowledge.py` của Driver Check (`CAPT_PRINTERS`, `CAPTDRIVER_MODELS`);
-  - luật udev ở trên;
-  - `Modaliases` trong `debian/control`;
+- **Danh sách USB ID phải khớp ở 5 chỗ** (được kiểm tra tự động bởi `crates/caramos-desktop/tests/sim_usb_printers.rs`):
+  - `canon_capt_model_info` trong `crates/caramos-desktop/src/lib.rs`;
+  - hai luật udev `71-caramos-capt-printers.rules` & `72-caramos-canon-capt.rules`;
+  - `caramos-canon-capt.usb-quirks`;
+  - `XB-Modaliases` trong `debian/control`;
   - `PRODUCTS` trong `debian/setup-printers`.
-
-  `tests/test_driver_check_printers.py` của caramos-ota chỉ kiểm hai chỗ đầu.
 
 ## Build và kiểm thử
 
@@ -99,7 +98,7 @@ make bump             # nâng lên commit mới của upstream
 
 ## Thử bằng máy in ảo (không cần máy thật)
 
-`tests/vlbp2900.py` là một máy LBP2900 ảo chạy qua USB/IP. Kernel Ubuntu không có `dummy_hcd` nhưng có `vhci-hcd`.
+`crates/caramos-capt` (`caramos-capt vlbp2900`, thuần Rust) là một máy LBP2900 ảo chạy qua USB/IP. Kernel Linux hỗ trợ `vhci-hcd`.
 
 - **Máy ảo trông như máy thật:** USB ID, lớp máy in 7/1/2 và chuỗi IEEE 1284 đều giống.
 - **Nó trả lời lệnh CAPT** theo đặc tả của captdriver và độ dài câu trả lời đo từ bản ghi USB của một máy LBP2900B thật.
@@ -109,9 +108,9 @@ Trong VM test, chạy:
 
 ```sh
 sudo modprobe vhci-hcd
-python3 vlbp2900.py serve &                  # nhật ký và trang in ở /tmp/vlbp2900/
-sudo python3 vlbp2900.py attach              # "cắm" máy in
-sudo python3 vlbp2900.py detach <cổng>       # "rút": cổng có trạng thái 006 trong /sys/devices/platform/vhci_hcd.0/status
+caramos-capt vlbp2900 serve &                # nhật ký và trang in ở /tmp/vlbp2900/
+sudo caramos-capt vlbp2900 attach            # "cắm" máy in
+sudo caramos-capt vlbp2900 detach <cổng>     # "rút": cổng có trạng thái 006 trong /sys/devices/platform/vhci_hcd.0/status
 ```
 
 **Kết quả ngày 09/11/2026** (VM caram1.3.3, kernel 6.14, CUPS 2.4.7; `caramos-ota` bản thử có luật udev và Driver Check

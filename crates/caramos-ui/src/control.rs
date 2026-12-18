@@ -1062,9 +1062,20 @@ pub fn run_live_setup() -> Result<(), CaramUiError> {
     if session_name != "none" {
         let dmrc = format!("[Desktop]\nSession={}\n", session_name);
         let _ = atomic_write_bytes(&live_home.join(".dmrc"), dmrc.as_bytes());
+        let avatar_src = Path::new("/usr/share/pixmaps/caramos-logo.png");
+        let face_dst = live_home.join(".face");
+        if avatar_src.is_file() && !face_dst.exists() {
+            let _ = fs::copy(avatar_src, &face_dst);
+        }
+        let icon_line = if avatar_src.is_file() {
+            "Icon=/usr/share/pixmaps/caramos-logo.png\n"
+        } else {
+            ""
+        };
         let accounts_user = format!(
-            "[User]\nSession={s}\nXSession={s}\nSystemAccount=false\n",
-            s = session_name
+            "[User]\nSession={s}\nXSession={s}\n{icon}SystemAccount=false\n",
+            s = session_name,
+            icon = icon_line,
         );
         let _ = atomic_write_bytes(
             Path::new("/var/lib/AccountsService/users/user"),
@@ -1555,9 +1566,18 @@ pub fn run_post_install() -> Result<(), CaramUiError> {
     ensure_installed_users_sudo_and_sudoers();
 
     if let Ok(passwd) = fs::read_to_string("/etc/passwd") {
-        for (_, home_dir) in parse_passwd_human_users(&passwd) {
+        let avatar_src = Path::new("/usr/share/pixmaps/caramos-logo.png");
+        for (username, home_dir) in parse_passwd_human_users(&passwd) {
             for desk in ["Desktop", "Màn hình nền"] {
                 let _ = fs::remove_file(home_dir.join(desk).join("install-caramos.desktop"));
+            }
+            if avatar_src.is_file() && home_dir.is_dir() {
+                let face_dst = home_dir.join(".face");
+                if !face_dst.exists() {
+                    let _ = fs::copy(avatar_src, &face_dst);
+                    let owner = format!("{u}:{u}", u = username);
+                    let _ = run_quiet("chown", &[&owner, &face_dst.to_string_lossy()]);
+                }
             }
         }
     }

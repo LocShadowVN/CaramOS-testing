@@ -1,5 +1,5 @@
-# CaramOS: Canon CAPT printers (LBP2900 and family; the same list as CAPT_PRINTERS in Driver Check's
-# knowledge.py). They speak Canon's own CAPT protocol. Without a CAPT driver the automatic printer setup
+# CaramOS: Canon CAPT printers (LBP2900 and family; synced with `canon_capt_model_info` in
+# crates/caramos-desktop/src/lib.rs). They speak Canon's own CAPT protocol. Without a CAPT driver the automatic printer setup
 # (70-printers.rules starts configure-printer@.service) finds no matching PPD and gives them an unrelated
 # PostScript driver: the queue reports jobs as printed while the printer prints nothing, and its first job
 # sends PostScript to the printer. Skip the automatic setup until a driver that fits is installed, and start

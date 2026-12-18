@@ -1,4 +1,4 @@
-# CaramOS: Canon CAPT printers for Canon's own driver (the USB IDs of USB_MODELS in Driver Check's canon_capt.py).
+# CaramOS: Canon CAPT printers for Canon's own driver (synced with `canon_capt_model_info` in crates/caramos-desktop/src/lib.rs).
 # Canon's daemon (ccpd) opens the device path it was registered with, and /dev/usb/lpN changes with the order
 # printers are plugged in: each printer gets a fixed name, /dev/usb/canon-capt-<product>-<serial>. Once Canon's
 # driver is installed, a printer plugged in gets a print queue if it has none (caramos-canon-capt-setup.service).

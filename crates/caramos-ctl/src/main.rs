@@ -412,6 +412,9 @@ const KNOWN_LEGACY_RELPATHS: &[&str] = &[
     "caramos_vietnam_banner.png",
     "packages/caramos-app-center",
     "packages/caram-os-demo",
+    "packages/printer-driver-captdriver/tests/match-device-id.py",
+    "packages/printer-driver-captdriver/tests/vlbp2900.py",
+    "packages/printer-driver-captdriver/tools/upstream.py",
     "config/archives",
     "config/package-lists",
     "config/includes.chroot/etc/skel/.linuxmint",
@@ -2420,6 +2423,7 @@ impl IsoBuildPipeline {
                     "etc/gdm3",
                     "etc/dconf",
                     "etc/calamares",
+                    "etc/skel/.face",
                     "etc/modules-load.d/i2c-dev.conf",
                     "etc/xdg/autostart",
                     "etc/xdg/fcitx5",
@@ -2473,7 +2477,8 @@ impl IsoBuildPipeline {
              VARIANT_ID={eid}\n\
              ID=caramos\n\
              ID_LIKE=debian\n\
-             HOME_URL=\"https://github.com/LocShadowVN/CaramOS-testing\"\n\
+             LOGO=caramos-logo\n\
+             HOME_URL=\"https://caramos-debian.pages.dev\"\n\
              SUPPORT_URL=\"https://caramos-report.pages.dev\"\n\
              BUG_REPORT_URL=\"https://caramos-report.pages.dev\"\n",
             v = version,
@@ -2779,9 +2784,13 @@ After=live-config.service caramos-live-setup.service systemd-user-sessions.servi
                      cursor-theme='{cursor}'\n\
                      font-name='{font}'\n\
                      document-font-name='{font}'\n\
+                     font-hinting='slight'\n\
+                     font-antialiasing='grayscale'\n\
                      color-scheme='default'\n\
+                     accent-color='green'\n\
                      clock-show-date=true\n\
                      clock-show-weekday=true\n\
+                     clock-show-seconds=false\n\
                      clock-format='24h'\n\
                      enable-hot-corners=false\n\n\
                      [org/gnome/desktop/background]\n\

@@ -136,7 +136,7 @@ enum Commands {
     Ota {
         #[arg(
             long,
-            default_value = "https://api.github.com/repos/LocShadowVN/CaramOS-testing/releases/latest"
+            default_value = "https://api.github.com/repos/LocShadowVN/CaramOS-testing/releases?per_page=10"
         )]
         endpoint: String,
         #[arg(long)]
@@ -513,8 +513,13 @@ fn build_caramos_branding_overlay(
         &output_root.join("usr/share/pixmaps/caramos-logo.png"),
         &icon_only_img,
     )?;
+    save_png_atomically(&output_root.join("etc/skel/.face"), &icon_only_img)?;
     save_png_atomically(
         &output_root.join("usr/share/icons/hicolor/256x256/apps/caramos-logo.png"),
+        &icon_only_img,
+    )?;
+    save_png_atomically(
+        &output_root.join("usr/share/icons/hicolor/256x256/apps/distributor-logo.png"),
         &icon_only_img,
     )?;
     save_png_atomically(
@@ -530,8 +535,10 @@ fn build_caramos_branding_overlay(
             if let Ok(svg_bytes) = fs::read(&svg_icon) {
                 for rel in [
                     "usr/share/icons/hicolor/scalable/apps/caramos-logo.svg",
+                    "usr/share/icons/hicolor/scalable/apps/distributor-logo.svg",
                     "usr/share/icons/hicolor/scalable/places/start-here.svg",
                     "usr/share/icons/Tela-circle/scalable/apps/caramos-logo.svg",
+                    "usr/share/icons/Tela-circle/scalable/apps/distributor-logo.svg",
                     "usr/share/icons/Tela-circle/scalable/places/start-here.svg",
                 ] {
                     atomic_write_bytes(&output_root.join(rel), &svg_bytes)?;
@@ -1014,7 +1021,7 @@ Name=Kiểm tra driver
 GenericName=Trình điều khiển phần cứng CaramOS
 Comment=Kiểm tra và cài đặt driver Wi-Fi, đồ họa, âm thanh, webcam và máy in USB (Canon CAPT, HP, Epson, Brother, Samsung...)
 Exec=/usr/local/bin/caramos-driver-check
-Icon=preferences-desktop-peripherals
+Icon=computer
 Terminal=false
 Categories=System;Settings;HardwareSettings;
 StartupNotify=true
@@ -1155,6 +1162,21 @@ struct OtaReleaseInfo {
     name: String,
     #[serde(default)]
     body: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+}
+
+fn parse_ota_release_json(raw: &str) -> Result<OtaReleaseInfo, String> {
+    if let Ok(list) = serde_json::from_str::<Vec<OtaReleaseInfo>>(raw) {
+        return list
+            .into_iter()
+            .find(|r| !r.draft)
+            .ok_or_else(|| "Chưa có bản phát hành công khai nào.".to_string());
+    }
+    serde_json::from_str::<OtaReleaseInfo>(raw)
+        .map_err(|e| format!("Không đọc được JSON bản phát hành: {}", e))
 }
 
 fn fetch_ota_summary(endpoint: &str, version: &str, dry_run: bool) -> String {
@@ -1174,19 +1196,30 @@ fn fetch_ota_summary(endpoint: &str, version: &str, dry_run: bool) -> String {
         .set("Accept", "application/vnd.github+json")
         .call()
     {
-        Ok(resp) => match resp.into_json::<OtaReleaseInfo>() {
-            Ok(rel) => format!(
-                "Phiên bản hiện tại: {}\nPhiên bản mới nhất: {} ({})\n\n{}",
-                version,
-                rel.tag_name,
-                rel.name,
-                if rel.body.trim().is_empty() {
-                    "Không có ghi chú phát hành."
-                } else {
-                    rel.body.trim()
+        Ok(resp) => match resp.into_string() {
+            Ok(raw) => match parse_ota_release_json(&raw) {
+                Ok(rel) => {
+                    let badge = if rel.prerelease {
+                        " [Thử nghiệm]"
+                    } else {
+                        ""
+                    };
+                    format!(
+                        "Phiên bản hiện tại: {}\nPhiên bản mới nhất: {}{} ({})\n\n{}",
+                        version,
+                        rel.tag_name,
+                        badge,
+                        rel.name,
+                        if rel.body.trim().is_empty() {
+                            "Không có ghi chú phát hành."
+                        } else {
+                            rel.body.trim()
+                        }
+                    )
                 }
-            ),
-            Err(e) => format!("Không đọc được JSON bản phát hành: {}", e),
+                Err(msg) => msg,
+            },
+            Err(e) => format!("Không đọc được phản hồi máy chủ cập nhật: {}", e),
         },
         Err(e) => format!("Không thể kết nối máy chủ cập nhật: {}", e),
     }
@@ -1396,5 +1429,19 @@ mod tests {
         .unwrap();
         assert!(ldm.contains("user-session=xfce"));
         assert!(!ldm.contains("cinnamon"));
+    }
+
+    #[test]
+    fn ota_release_parser_handles_prerelease_array_and_skips_drafts() {
+        let arr = r#"[
+            {"tag_name":"v0.2.0","name":"Draft","draft":true,"prerelease":false,"body":""},
+            {"tag_name":"v0.1.2-testing.1","name":"CaramOS 0.1.2-testing.1 [Testing]","draft":false,"prerelease":true,"body":"Fix UI"}
+        ]"#;
+        let rel = parse_ota_release_json(arr).unwrap();
+        assert_eq!(rel.tag_name, "v0.1.2-testing.1");
+        assert!(rel.prerelease);
+        let single = r#"{"tag_name":"v0.1.1","name":"0.1.1","body":"ok"}"#;
+        assert_eq!(parse_ota_release_json(single).unwrap().tag_name, "v0.1.1");
+        assert!(parse_ota_release_json("[]").is_err());
     }
 }

@@ -2,8 +2,8 @@
   "use strict";
 
   const REPO = "LocShadowVN/CaramOS-testing";
-  const RELEASE_API = `https://api.github.com/repos/${REPO}/releases/latest`;
-  const FALLBACK_URL = `https://github.com/${REPO}/releases/latest`;
+  const RELEASES_API = `https://api.github.com/repos/${REPO}/releases?per_page=15`;
+  const FALLBACK_URL = `https://github.com/${REPO}/releases`;
 
   // 1. Chuyển đổi Sáng / Tối (lưu vào localStorage, tôn trọng prefers-color-scheme)
   const htmlEl = document.documentElement;
@@ -226,20 +226,44 @@
 
   async function hydrateLatestRelease() {
     try {
-      const resp = await fetch(RELEASE_API, {
+      const resp = await fetch(RELEASES_API, {
         headers: { Accept: "application/vnd.github+json" },
       });
       if (!resp.ok) return;
-      const data = await resp.json();
-      const tag = String(data.tag_name || "").replace(/^v/i, "") || "0.1.0";
+      const list = await resp.json();
+      if (!Array.isArray(list) || list.length === 0) return;
+      const published = list.filter((r) => r && !r.draft);
+      const data =
+        published.find((r) => Array.isArray(r.assets) && r.assets.length > 0) || published[0];
+      if (!data) return;
+      const tag = String(data.tag_name || "").replace(/^v/i, "") || "0.1.1";
+      const isTesting =
+        Boolean(data.prerelease) || /-/i.test(tag) || tag === "0.1.0" || tag === "0.1.1";
       const assets = Array.isArray(data.assets) ? data.assets : [];
 
       const pill = document.getElementById("release-pill-text");
       if (pill) {
-        pill.textContent = `CaramOS ${tag} · Debian 13 · 100% Rust`;
+        pill.textContent = isTesting
+          ? `CaramOS ${tag} · Đang thử nghiệm (Testing) · Debian 13`
+          : `CaramOS ${tag} · Debian 13 · 100% Rust`;
       }
       const verLabel = document.getElementById("download-version-label");
-      if (verLabel) verLabel.textContent = tag;
+      if (verLabel) verLabel.textContent = isTesting ? `${tag} (Testing)` : tag;
+      const statusNote = document.getElementById("download-status-note");
+      if (statusNote) {
+        const label = isTesting ? "Bản thử nghiệm mới nhất" : "Bản phát hành mới nhất";
+        statusNote.textContent = isTesting
+          ? `${label}: ${tag} (Pre-release). Khuyên dùng trên máy ảo hoặc Live USB, chưa khuyến nghị cài làm máy chính. Luôn kiểm tra mã .sha256 trước khi ghi USB.`
+          : `${label}: ${tag}. Luôn kiểm tra mã .sha256 trước khi ghi USB.`;
+      }
+      const cmdLan = document.getElementById("cmd-lan");
+      if (cmdLan) {
+        cmdLan.textContent = `sudo caramos-netboot serve --iso ./CaramOS-${tag}-education-debian-trixie-amd64.iso --lab-prefix phongmay-`;
+      }
+      const cmdSha = document.getElementById("cmd-sha");
+      if (cmdSha) {
+        cmdSha.textContent = `sha256sum -c CaramOS-${tag}-desktop-debian-trixie-amd64.iso.sha256`;
+      }
 
       ["desktop", "education", "server"].forEach((ed) => {
         const isoAsset = assets.find(

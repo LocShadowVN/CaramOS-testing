@@ -157,6 +157,50 @@ a:hover {
   padding: 0 24px;
 }
 
+/* --- Testing Stage Banner --- */
+.testing-banner {
+  background: var(--amber-soft);
+  color: var(--amber-ink);
+  border-bottom: 1px solid color-mix(in srgb, var(--amber) 38%, transparent);
+  font-size: 0.86rem;
+  line-height: 1.45;
+}
+
+.testing-banner-inner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding-top: 9px;
+  padding-bottom: 9px;
+  text-align: center;
+  flex-wrap: wrap;
+}
+
+.testing-banner p {
+  margin: 0;
+}
+
+.testing-banner a {
+  color: inherit;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.testing-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--amber);
+  color: #1f1709;
+  font-size: 0.7rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  flex-shrink: 0;
+}
+
 /* --- Sticky Navigation Bar --- */
 .site-header {
   position: sticky;

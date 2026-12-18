@@ -9,11 +9,16 @@
 </p>
 
 <p align="center">
+  <img src="https://img.shields.io/badge/Status-Testing_(Pre--release)-F59F22?style=for-the-badge" alt="Testing Pre-release" />
   <img src="https://img.shields.io/badge/Base-Debian_13_(Trixie)-A81D33?style=for-the-badge&logo=debian&logoColor=white" alt="Debian 13 Trixie" />
   <img src="https://img.shields.io/badge/Backend-100%25_Rust-0F172A?style=for-the-badge&logo=rust&logoColor=white" alt="100% Rust" />
   <img src="https://img.shields.io/badge/Editions-GNOME_Wayland_%7C_XFCE_%7C_Server-1F4F32?style=for-the-badge" alt="3 Editions" />
-  <img src="https://img.shields.io/badge/License-GPLv3-F59F22?style=for-the-badge" alt="GPLv3" />
+  <img src="https://img.shields.io/badge/License-GPLv3-2F7148?style=for-the-badge" alt="GPLv3" />
 </p>
+
+> [!WARNING]
+> **Trạng thái hiện tại: Đang trong giai đoạn thử nghiệm (Testing / Pre-release).**
+> Giao diện **GNOME 48 Wayland** và các công cụ hệ thống vẫn đang được rà soát, sửa lỗi và hoàn thiện (các bản phát hành `v0.1.0` và `v0.1.1` đã được chuyển về kênh **Testing / Pre-release**, không gắn nhãn ổn định). Khuyên dùng trên **máy ảo (QEMU/VirtualBox)** hoặc **Live USB**; chưa khuyến nghị cài làm hệ điều hành chính. Nếu cần bản ổn định để dùng hằng ngày, hãy chọn **CaramOS gốc (VNLF)**.
 
 ---
 
@@ -42,13 +47,14 @@
 
 ---
 
-## 3. Kiến trúc Cargo Workspace (3 Crates — 11 Binary Rust)
+## 3. Kiến trúc Cargo Workspace (4 Crates — 100% Rust, không Python)
 
 | Crate | Binary (`/usr/local/bin/`) | Vai trò chính |
 |---|---|---|
 | `crates/caramos-ctl` | `caramos-ctl`<br>`caramos-server-install`<br>`caramos-server`<br>`caramos-netboot` | Điều phối `mmdebstrap` đa phiên bản (`--edition`, `--bootloader grub\|limine`), trình cài TUI Server, CLI quản trị máy chủ `caramos-server` và máy chủ phát cài LAN PXE/iPXE Proxy-DHCP + HTTP thuần Rust. |
 | `crates/caramos-ui` | `caramos-ui` | Dựng overlay thương hiệu GRUB/Limine/Plymouth/Calamares, điều khiển đa DE (GNOME/XFCE/Server), vòng đời Live/Post-Install, `boot-success`, `sound-level-guard`, `sync-limine`, `daily-wallpaper`, `restore-look`, `education-lang` và OTA CLI. |
 | `crates/caramos-desktop` | `caramos-app-center`<br>`caramos-driver-check`<br>`caramos-update-center`<br>`caramos-help`<br>`caramos-freeze`<br>`caramos-netboot-gui` | 6 ứng dụng GTK4 + libadwaita thuần Rust: App Center, Kiểm tra Driver/máy in, Trung tâm cập nhật OTA, Góp ý & Hỗ trợ, Đóng băng ổ đĩa phòng máy (`overlayfs`) và Giao diện phát cài qua mạng LAN. |
+| `crates/caramos-capt` | `caramos-capt` *(công cụ dev/test)* | Thay thế hoàn toàn các script Python cũ cho `printer-driver-captdriver`: giả lập máy in USB/IP Canon LBP2900 (CAPT + Hi-SCoA), khớp PPD IEEE 1284 và theo dõi upstream. |
 
 ---
 

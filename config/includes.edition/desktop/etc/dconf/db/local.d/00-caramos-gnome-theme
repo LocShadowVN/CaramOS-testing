@@ -2,12 +2,15 @@
 [org/gnome/desktop/interface]
 font-name='Be Vietnam Pro 10'
 document-font-name='Be Vietnam Pro 10'
+font-hinting='slight'
+font-antialiasing='grayscale'
 icon-theme='Tela-circle-light'
 cursor-theme='Bibata-Modern-Classic'
 color-scheme='default'
-accent-color='yellow'
+accent-color='green'
 clock-show-date=true
 clock-show-weekday=true
+clock-show-seconds=false
 clock-format='24h'
 enable-hot-corners=false
 

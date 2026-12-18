@@ -285,7 +285,12 @@ pub fn run_apply_theme(force: bool) -> Result<(), CaramUiError> {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/tmp"));
 
-    // Luôn đồng bộ thư mục Màn hình nền, Mẫu tài liệu, cấu hình fastfetch & Ghostty/Fcitx5 ở mọi phiên đăng nhập
+    // Luôn đồng bộ thư mục Màn hình nền, Mẫu tài liệu, ảnh đại diện & cấu hình fastfetch/Ghostty/Fcitx5 ở mọi phiên đăng nhập
+    let avatar_src = Path::new("/usr/share/pixmaps/caramos-logo.png");
+    let face_dst = home.join(".face");
+    if avatar_src.is_file() && !face_dst.exists() {
+        let _ = fs::copy(avatar_src, &face_dst);
+    }
     sync_xdg_desktop_launchers(&home);
     sync_xdg_office_templates(&home);
     sync_user_fastfetch_config(&home);
@@ -326,6 +331,12 @@ pub fn run_apply_theme(force: bool) -> Result<(), CaramUiError> {
             gsettings_set("org.gnome.desktop.interface", "cursor-theme", &cursor_theme);
             gsettings_set("org.gnome.desktop.interface", "font-name", ui_font);
             gsettings_set("org.gnome.desktop.interface", "document-font-name", ui_font);
+            gsettings_set("org.gnome.desktop.interface", "font-hinting", "slight");
+            gsettings_set(
+                "org.gnome.desktop.interface",
+                "font-antialiasing",
+                "grayscale",
+            );
             gsettings_set(
                 "org.gnome.desktop.wm.preferences",
                 "titlebar-font",

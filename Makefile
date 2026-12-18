@@ -1,6 +1,6 @@
 # CaramOS — Unified Pure-Rust Workspace Makefile (Debian 13 Trixie — Desktop GNOME / Education XFCE / Server)
 CARGO ?= cargo
-VERSION ?= 0.1.1
+VERSION ?= 0.1.2-testing.1
 EDITION ?= desktop
 BOOTLOADER ?= grub
 

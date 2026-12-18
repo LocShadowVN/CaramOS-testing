@@ -781,7 +781,8 @@ pub fn matches_vietnamese_query(haystack: &str, query: &str) -> bool {
     if q.is_empty() {
         return true;
     }
-    fold_vietnamese_ascii(haystack).contains(&q)
+    let hay = fold_vietnamese_ascii(haystack);
+    q.split_whitespace().all(|tok| hay.contains(tok))
 }
 
 fn redact_token_with_boundaries(text: &str, token: &str, replacement: &str) -> String {
@@ -3876,10 +3877,18 @@ fn has_any_entry_starting_with(dir: &str, prefix: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Đầy đủ 25 mã USB product ID Canon CAPT (5 mã mở `captdriver` + 20 mã Canon CAPT v2.71).
+pub const CANON_CAPT_ALL_PIDS: &[&str] = &[
+    "260a", "2617", "262b", "2636", "2654", "2657", "266a", "266e", "2676", "2679", "267e", "268b",
+    "26a1", "26a4", "26b9", "26ba", "26da", "26db", "26ea", "26f1", "26ff", "271a", "271b", "271c",
+    "2771",
+];
+
 /// Đầy đủ 25 mẫu máy in laser Canon CAPT phổ biến tại Việt Nam (khớp `caramos-canon-capt.usb-quirks` & `usb.ids`):
 /// trả về `(Tên máy in, hỗ trợ bởi gói nguồn mở printer-driver-captdriver hay cần bản Canon CAPT v2.71)`.
 pub fn canon_capt_model_info(product_id: &str) -> Option<(&'static str, bool)> {
-    match product_id {
+    let pid = product_id.trim().to_ascii_lowercase();
+    match pid.as_str() {
         // 5 nhóm máy chạy trực tiếp với `printer-driver-captdriver` (không cần 32-bit hay daemon ccpd)
         "2676" => Some(("Canon LBP2900 / LBP2900B (CAPT)", true)),
         "266a" => Some(("Canon LBP3000 (CAPT)", true)),
@@ -3912,7 +3921,8 @@ pub fn canon_capt_model_info(product_id: &str) -> Option<(&'static str, bool)> {
 }
 
 pub fn usb_printer_vendor_name(vendor: &str) -> Option<&'static str> {
-    match vendor {
+    let v = vendor.trim().to_ascii_lowercase();
+    match v.as_str() {
         "03f0" => Some("HP"),
         "04a9" => Some("Canon"),
         "04b8" => Some("Epson"),
@@ -3973,8 +3983,9 @@ pub fn recommend_usb_printer_packages(
     product_label: &str,
     installed_debs: &HashSet<String>,
 ) -> (&'static str, Vec<String>) {
+    let vendor_low = vendor.trim().to_ascii_lowercase();
     let lower = product_label.to_ascii_lowercase();
-    let (driver_name, desired): (&str, Vec<&str>) = match vendor {
+    let (driver_name, desired): (&str, Vec<&str>) = match vendor_low.as_str() {
         "03f0" => {
             let mut pkgs = vec!["printer-driver-hpcups"];
             let is_zjstream_hp = [
@@ -4061,8 +4072,12 @@ pub fn cups_queue_matches_usb_printer(
     if queues.is_empty() {
         return false;
     }
-    if let Some(ser) = serial.map(str::trim).filter(|s| s.len() >= 4) {
-        let needle = format!("serial={}", ser).to_ascii_lowercase();
+    let serial_norm = serial
+        .map(str::trim)
+        .filter(|s| s.len() >= 4)
+        .map(str::to_ascii_lowercase);
+    if let Some(ref ser) = serial_norm {
+        let needle = format!("serial={}", ser);
         if queues
             .iter()
             .any(|q| q.to_ascii_lowercase().contains(&needle))
@@ -4078,23 +4093,58 @@ pub fn cups_queue_matches_usb_printer(
         .collect();
     queues.iter().any(|q| {
         let ql = q.to_ascii_lowercase();
-        if !(ql.contains("usb://") || ql.contains("hp:/usb/") || ql.contains("ipp://")) {
+        if !(ql.contains("usb://")
+            || ql.contains("hp:/usb/")
+            || ql.contains("ipp://")
+            || ql.contains("ipps://")
+            || ql.contains("dnssd://")
+            || ql.contains("ccp://"))
+        {
             return false;
+        }
+        // Nếu thiết bị có serial riêng và hàng đợi ghi rõ một `serial=` khác thì không gộp nhầm hai máy cùng hãng.
+        if let Some(ref expected_ser) = serial_norm {
+            if let Some((_, after)) = ql.split_once("serial=") {
+                let q_ser: String = after
+                    .chars()
+                    .take_while(|c| !matches!(c, '&' | ' ' | '\t' | '\n'))
+                    .collect();
+                if !q_ser.is_empty() && q_ser != *expected_ser {
+                    return false;
+                }
+            }
         }
         let vendor_ok = vendor_hint
             .as_deref()
             .map(|vh| ql.contains(vh))
             .unwrap_or(false);
-        let token_ok = model_tokens
+        let numeric_model_tokens: Vec<&str> = model_tokens
             .iter()
-            .any(|t| t.chars().any(|c| c.is_ascii_digit()) && ql.contains(t.as_str()));
-        vendor_ok || token_ok
+            .filter(|t| t.chars().any(|c| c.is_ascii_digit()))
+            .map(String::as_str)
+            .collect();
+        let token_ok = numeric_model_tokens.iter().any(|t| ql.contains(t));
+        // Nếu cả tên máy lẫn hàng đợi đều chứa mã model có chữ số (vd. lbp2900 vs lbp3300),
+        // yêu cầu trùng ít nhất một mã model để không gộp nhầm hai model khác nhau cùng hãng.
+        let before_query = ql.split('?').next().unwrap_or(&ql);
+        let queue_has_model_num = before_query
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|t| {
+                t.len() >= 3
+                    && t.chars().any(|c| c.is_ascii_digit())
+                    && !matches!(t, "59687" | "631" | "9100")
+            });
+        if !numeric_model_tokens.is_empty() && queue_has_model_num {
+            token_ok
+        } else {
+            vendor_ok || token_ok
+        }
     })
 }
 
-fn collect_usbmisc_printer_sysfs_paths() -> Vec<PathBuf> {
+fn collect_usbmisc_printer_sysfs_paths_in(usbmisc_dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    let Ok(rd) = fs::read_dir("/sys/class/usbmisc") else {
+    let Ok(rd) = fs::read_dir(usbmisc_dir) else {
         return out;
     };
     for entry in rd.flatten() {
@@ -4136,12 +4186,47 @@ fn find_cached_captdriver_deb() -> Option<String> {
     None
 }
 
+/// Môi trường ngoại vi USB có thể giả lập cho kiểm thử tích hợp không cần phần cứng thật.
+#[derive(Debug, Clone)]
+pub struct UsbScanEnv<'a> {
+    pub sys_usb_dir: &'a Path,
+    pub sys_usbmisc_dir: &'a Path,
+    pub cups_queues: &'a [String],
+    pub has_rastertocapt: bool,
+    pub has_ccpd: bool,
+    pub has_cupsd: bool,
+    pub has_hci_bluetooth: bool,
+    pub has_video_dev: bool,
+    pub cached_captdriver_deb: Option<&'a str>,
+}
+
 fn detect_usb_peripherals(
     installed_debs: &HashSet<String>,
     firmware_errors: &[String],
 ) -> Vec<HardwareFinding> {
+    let cups_queues = collect_cups_usb_queues();
+    let cached_deb = find_cached_captdriver_deb();
+    let env = UsbScanEnv {
+        sys_usb_dir: Path::new("/sys/bus/usb/devices"),
+        sys_usbmisc_dir: Path::new("/sys/class/usbmisc"),
+        cups_queues: &cups_queues,
+        has_rastertocapt: Path::new("/usr/lib/cups/filter/rastertocapt").is_file(),
+        has_ccpd: Path::new("/usr/sbin/ccpd").is_file(),
+        has_cupsd: Path::new("/usr/sbin/cupsd").is_file(),
+        has_hci_bluetooth: has_any_entry_starting_with("/sys/class/bluetooth", "hci"),
+        has_video_dev: has_any_entry_starting_with("/dev", "video"),
+        cached_captdriver_deb: cached_deb.as_deref(),
+    };
+    detect_usb_peripherals_in(&env, installed_debs, firmware_errors)
+}
+
+pub fn detect_usb_peripherals_in(
+    env: &UsbScanEnv<'_>,
+    installed_debs: &HashSet<String>,
+    firmware_errors: &[String],
+) -> Vec<HardwareFinding> {
     let mut findings = Vec::new();
-    let Ok(entries) = fs::read_dir("/sys/bus/usb/devices") else {
+    let Ok(entries) = fs::read_dir(env.sys_usb_dir) else {
         return findings;
     };
 
@@ -4149,8 +4234,8 @@ fn detect_usb_peripherals(
     let mut cam_found = false;
     let mut fp_found = false;
     let mut seen_printers = HashSet::new();
-    let cups_queues = collect_cups_usb_queues();
-    let usbmisc_paths = collect_usbmisc_printer_sysfs_paths();
+    let cups_queues = env.cups_queues;
+    let usbmisc_paths = collect_usbmisc_printer_sysfs_paths_in(env.sys_usbmisc_dir);
 
     let mut usb_device_paths: Vec<PathBuf> = entries
         .flatten()
@@ -4163,8 +4248,12 @@ fn detect_usb_peripherals(
             }
         })
         .collect();
+    usb_device_paths.sort();
     for lp_parent in &usbmisc_paths {
-        if !usb_device_paths.iter().any(|p| p == lp_parent) {
+        let already = usb_device_paths
+            .iter()
+            .any(|p| p == lp_parent || fs::canonicalize(p).ok().as_ref() == Some(lp_parent));
+        if !already {
             usb_device_paths.push(lp_parent.clone());
         }
     }
@@ -4196,7 +4285,10 @@ fn detect_usb_peripherals(
             .flatten()
             .filter_map(|iface| read_trimmed(&iface.path().join("bInterfaceClass")))
             .collect();
-        let printer_key = format!("{}:{}", vendor, product);
+        let printer_key = match serial.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(ser) => format!("{}:{}:{}", vendor, product, ser.to_ascii_lowercase()),
+            None => format!("{}:{}", vendor, product),
+        };
 
         // 1. Máy in Canon CAPT (đủ 25 mã USB product ID)
         let mut handled_as_capt = false;
@@ -4206,11 +4298,11 @@ fn detect_usb_peripherals(
                 if seen_printers.insert(printer_key.clone()) {
                     if supports_open_capt {
                         let ready = installed_debs.contains("printer-driver-captdriver")
-                            || Path::new("/usr/lib/cups/filter/rastertocapt").is_file();
+                            || env.has_rastertocapt;
                         let mut rec = Vec::new();
                         if !ready {
-                            if let Some(cached) = find_cached_captdriver_deb() {
-                                rec.push(cached);
+                            if let Some(cached) = env.cached_captdriver_deb {
+                                rec.push(cached.to_string());
                             }
                         }
                         findings.push(HardwareFinding {
@@ -4236,8 +4328,7 @@ fn detect_usb_peripherals(
                             },
                         });
                     } else {
-                        let ready = installed_debs.contains("cndrvcups-capt")
-                            || Path::new("/usr/sbin/ccpd").is_file();
+                        let ready = installed_debs.contains("cndrvcups-capt") || env.has_ccpd;
                         findings.push(HardwareFinding {
                             category: HardwareCategory::Printer,
                             device_name: model.to_string(),
@@ -4277,13 +4368,12 @@ fn detect_usb_peripherals(
             let (driver_label, missing_pkgs) =
                 recommend_usb_printer_packages(&vendor, &product_label, installed_debs);
             let has_queue = cups_queue_matches_usb_printer(
-                &cups_queues,
+                cups_queues,
                 &vendor,
                 serial.as_deref(),
                 &product_label,
             );
-            let cups_ready =
-                installed_debs.contains("cups") || Path::new("/usr/sbin/cupsd").is_file();
+            let cups_ready = installed_debs.contains("cups") || env.has_cupsd;
             let ready = cups_ready && (has_queue || missing_pkgs.is_empty());
             let mut rec = missing_pkgs;
             if !cups_ready && !rec.iter().any(|p| p == "cups") {
@@ -4366,7 +4456,7 @@ fn detect_usb_peripherals(
                     .unwrap_or(false);
             if is_bt_dev || is_bt_iface {
                 bt_found = true;
-                let hci_ok = has_any_entry_starting_with("/sys/class/bluetooth", "hci");
+                let hci_ok = env.has_hci_bluetooth;
                 let bt_fw_err = has_firmware_error_matching(
                     firmware_errors,
                     &["bluetooth", "rtl_bt", "intel/ibt"],
@@ -4414,7 +4504,7 @@ fn detect_usb_peripherals(
                 .unwrap_or(false);
             if is_video {
                 cam_found = true;
-                let video_dev_ok = has_any_entry_starting_with("/dev", "video");
+                let video_dev_ok = env.has_video_dev;
                 findings.push(HardwareFinding {
                     category: HardwareCategory::Webcam,
                     device_name: product_label,

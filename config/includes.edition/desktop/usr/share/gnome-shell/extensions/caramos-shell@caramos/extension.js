@@ -18,7 +18,18 @@ const RIGHT_PILL_CLASSES = [
     'caramos-right-only',
 ];
 
+const LEFT_PILL_CLASS = 'caramos-left-pill';
 const ARCMENU_SCHEMA_DIR = '/usr/share/gnome-shell/extensions/arcmenu@arcmenu.com/schemas';
+const DING_SCHEMA_DIR = '/usr/share/gnome-shell/extensions/ding@rastersoft.com/schemas';
+const DTP_SCHEMA_DIR = '/usr/share/gnome-shell/extensions/dash-to-panel@jderose9.github.com/schemas';
+
+function settingsHasKey(settings, key) {
+    try {
+        return Boolean(settings?.settings_schema?.has_key(key));
+    } catch {
+        return false;
+    }
+}
 
 function loadOptionalSettings(schemaId, fallbackDir = null) {
     try {
@@ -88,8 +99,8 @@ class CaramHelpIndicator extends PanelMenu.Button {
         this.add_style_class_name('caramos-help-btn');
 
         const icon = new St.Icon({
-            icon_name: 'help-browser-symbolic',
-            fallback_icon_name: 'dialog-question-symbolic',
+            icon_name: 'dialog-question-symbolic',
+            fallback_icon_name: 'help-about-symbolic',
             style_class: 'system-status-icon caramos-help-icon',
         });
         this.add_child(icon);
@@ -189,17 +200,23 @@ class CaramQuickSettingsIndicator extends QuickSettings.SystemIndicator {
     }
 });
 
+function isIndicatorChildVisible(child) {
+    if (!child || !child.visible) return false;
+    try {
+        const inner = typeof child.get_child === 'function' ? child.get_child() : null;
+        if (inner && !inner.visible) return false;
+        const target = inner || child;
+        const [, natW] = target.get_preferred_width(-1);
+        if (natW > 1) return true;
+        return Boolean(target.mapped && target.width > 1);
+    } catch {
+        return true;
+    }
+}
+
 function hasVisibleContent(box) {
     if (!box || !box.visible) return false;
-    return box.get_children().some(child => {
-        if (!child.visible) return false;
-        try {
-            const [, natW] = child.get_preferred_width(-1);
-            return natW > 0;
-        } catch {
-            return true;
-        }
-    });
+    return box.get_children().some(isIndicatorChildVisible);
 }
 
 export default class CaramOSShellExtension extends Extension {
@@ -209,23 +226,71 @@ export default class CaramOSShellExtension extends Extension {
         this._signals.push([obj, id]);
     }
 
-    _scheduleRightIslandSync() {
+    _scheduleIslandSync() {
         if (this._idleSyncId) return;
         this._idleSyncId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
             this._idleSyncId = 0;
+            this._syncLeftIslandClasses();
             this._updateRightIslandClasses();
-            this._centerArcMenuButton();
             return GLib.SOURCE_REMOVE;
         });
     }
 
-    _centerArcMenuButton() {
-        const arcBtn = Main.panel?.statusArea?.ArcMenu;
-        if (!arcBtn) return;
-        const box = arcBtn.get_first_child?.();
-        if (box) {
-            box.x_align = Clutter.ActorAlign.CENTER;
-            box.y_align = Clutter.ActorAlign.CENTER;
+    _collectLeftPillButtons() {
+        const buttons = new Set();
+        const leftBox = Main.panel?._leftBox;
+        if (leftBox) {
+            for (const child of leftBox.get_children()) {
+                const inner = typeof child.get_child === 'function' ? child.get_child() : child;
+                if (inner && inner.visible) {
+                    buttons.add(inner);
+                }
+            }
+        }
+        const statusArea = Main.panel?.statusArea || {};
+        for (const [key, actor] of Object.entries(statusArea)) {
+            if (/arcmenu/i.test(key) && actor && actor.visible) {
+                buttons.add(actor);
+            }
+        }
+        return buttons;
+    }
+
+    _syncLeftIslandClasses() {
+        const buttons = this._collectLeftPillButtons();
+        for (const prev of this._leftPillActors) {
+            if (!buttons.has(prev)) {
+                try {
+                    prev.remove_style_class_name(LEFT_PILL_CLASS);
+                } catch {
+                    // Actor đã bị hủy
+                }
+                this._leftPillActors.delete(prev);
+            }
+        }
+        for (const btn of buttons) {
+            btn.add_style_class_name(LEFT_PILL_CLASS);
+            this._leftPillActors.add(btn);
+            const child = btn.get_first_child?.();
+            if (child) {
+                child.x_align = Clutter.ActorAlign.CENTER;
+                child.y_align = Clutter.ActorAlign.CENTER;
+                child.x_expand = true;
+                child.y_expand = true;
+            }
+        }
+    }
+
+    _clearLeftIslandClasses() {
+        for (const actor of this._leftPillActors || []) {
+            try {
+                actor.remove_style_class_name(LEFT_PILL_CLASS);
+            } catch {
+                // Actor đã bị hủy
+            }
+        }
+        if (this._leftPillActors) {
+            this._leftPillActors.clear();
         }
     }
 
@@ -234,15 +299,21 @@ export default class CaramOSShellExtension extends Extension {
         const watchChild = child => {
             if (!child || this._watchedChildren.has(child)) return;
             this._watchedChildren.add(child);
-            this._connect(child, 'notify::visible', () => this._scheduleRightIslandSync());
+            this._connect(child, 'notify::visible', () => this._scheduleIslandSync());
+            this._connect(child, 'notify::width', () => this._scheduleIslandSync());
+            const inner = typeof child.get_child === 'function' ? child.get_child() : null;
+            if (inner && !this._watchedChildren.has(inner)) {
+                this._watchedChildren.add(inner);
+                this._connect(inner, 'notify::visible', () => this._scheduleIslandSync());
+            }
         };
         box.get_children().forEach(watchChild);
         this._connect(box, 'child-added', (_container, child) => {
             watchChild(child);
-            this._scheduleRightIslandSync();
+            this._scheduleIslandSync();
         });
-        this._connect(box, 'child-removed', () => this._scheduleRightIslandSync());
-        this._connect(box, 'notify::visible', () => this._scheduleRightIslandSync());
+        this._connect(box, 'child-removed', () => this._scheduleIslandSync());
+        this._connect(box, 'notify::visible', () => this._scheduleIslandSync());
     }
 
     _getRightIslandActors() {
@@ -273,7 +344,8 @@ export default class CaramOSShellExtension extends Extension {
             for (const cls of RIGHT_PILL_CLASSES) {
                 actor.remove_style_class_name(cls);
             }
-            const shown = isContainer ? hasVisibleContent(actor) : Boolean(actor.visible);
+            const isHelpBox = actor === Main.panel?._centerBox && Boolean(this._helpIndicator?.visible);
+            const shown = isHelpBox || (isContainer ? hasVisibleContent(actor) : Boolean(actor.visible));
             if (shown) {
                 active.push(actor);
             }
@@ -297,43 +369,61 @@ export default class CaramOSShellExtension extends Extension {
     }
 
     _syncExtensionThemes(isDark) {
-        if (this._dingSettings) {
+        if (this._dingSettings && settingsHasKey(this._dingSettings, 'dark-text-in-labels')) {
             try {
                 if (this._dingSettings.get_boolean('dark-text-in-labels') === isDark) {
                     this._dingSettings.set_boolean('dark-text-in-labels', !isDark);
                 }
             } catch {
-                // Bỏ qua nếu DING không có khóa tương ứng
+                // Bỏ qua nếu DING không ghi được khóa
+            }
+        }
+        if (this._dtpSettings) {
+            try {
+                const hoverBg = isDark ? 'rgba(245, 158, 33, 0.24)' : 'rgba(31, 79, 50, 0.14)';
+                const pressBg = isDark ? 'rgba(245, 158, 33, 0.36)' : 'rgba(31, 79, 50, 0.24)';
+                if (settingsHasKey(this._dtpSettings, 'highlight-appicon-hover-background-color') &&
+                    this._dtpSettings.get_string('highlight-appicon-hover-background-color') !== hoverBg) {
+                    this._dtpSettings.set_string('highlight-appicon-hover-background-color', hoverBg);
+                }
+                if (settingsHasKey(this._dtpSettings, 'highlight-appicon-pressed-background-color') &&
+                    this._dtpSettings.get_string('highlight-appicon-pressed-background-color') !== pressBg) {
+                    this._dtpSettings.set_string('highlight-appicon-pressed-background-color', pressBg);
+                }
+            } catch {
+                // Bỏ qua nếu Dash-to-Panel thay đổi khóa
             }
         }
         if (this._arcSettings) {
             try {
                 const target = isDark
                     ? {
-                        'menu-background-color': 'rgba(41, 31, 37, 0.96)',
-                        'menu-foreground-color': 'rgb(242, 239, 233)',
-                        'menu-border-color': 'rgba(255, 255, 255, 0.14)',
-                        'menu-separator-color': 'rgba(255, 255, 255, 0.10)',
-                        'menu-item-hover-bg-color': 'rgba(245, 158, 33, 0.24)',
+                        'menu-background-color': 'rgba(34, 28, 36, 0.96)',
+                        'menu-foreground-color': 'rgb(242, 240, 235)',
+                        'menu-border-color': 'rgba(255, 255, 255, 0.12)',
+                        'menu-separator-color': 'rgba(255, 255, 255, 0.08)',
+                        'menu-item-hover-bg-color': 'rgba(245, 158, 33, 0.18)',
                         'menu-item-hover-fg-color': 'rgb(255, 255, 255)',
                         'menu-item-active-bg-color': 'rgb(245, 158, 33)',
-                        'menu-item-active-fg-color': 'rgb(31, 24, 18)',
+                        'menu-item-active-fg-color': 'rgb(28, 22, 18)',
                     }
                     : {
-                        'menu-background-color': 'rgba(244, 241, 234, 0.96)',
-                        'menu-foreground-color': 'rgb(35, 38, 30)',
+                        'menu-background-color': 'rgba(248, 245, 238, 0.96)',
+                        'menu-foreground-color': 'rgb(31, 38, 30)',
                         'menu-border-color': 'rgba(31, 79, 50, 0.16)',
-                        'menu-separator-color': 'rgba(31, 79, 50, 0.12)',
-                        'menu-item-hover-bg-color': 'rgba(245, 158, 33, 0.24)',
-                        'menu-item-hover-fg-color': 'rgb(31, 55, 38)',
-                        'menu-item-active-bg-color': 'rgb(245, 158, 33)',
+                        'menu-separator-color': 'rgba(31, 79, 50, 0.10)',
+                        'menu-item-hover-bg-color': 'rgba(31, 79, 50, 0.10)',
+                        'menu-item-hover-fg-color': 'rgb(21, 55, 35)',
+                        'menu-item-active-bg-color': 'rgb(31, 79, 50)',
                         'menu-item-active-fg-color': 'rgb(255, 255, 255)',
                     };
-                if (!this._arcSettings.get_boolean('override-menu-theme')) {
+                if (settingsHasKey(this._arcSettings, 'override-menu-theme') &&
+                    !this._arcSettings.get_boolean('override-menu-theme')) {
                     this._arcSettings.set_boolean('override-menu-theme', true);
                 }
                 for (const [key, val] of Object.entries(target)) {
-                    if (this._arcSettings.get_string(key) !== val) {
+                    if (settingsHasKey(this._arcSettings, key) &&
+                        this._arcSettings.get_string(key) !== val) {
                         this._arcSettings.set_string(key, val);
                     }
                 }
@@ -358,6 +448,8 @@ export default class CaramOSShellExtension extends Extension {
         this._signals = [];
         this._timeouts = [];
         this._watchedChildren = new WeakSet();
+        this._leftPillActors = new Set();
+        this._lastDtpActive = false;
         this._idleSyncId = 0;
 
         // Đặt nút (?) vào centerBox (được Dash-to-Panel xếp ở ngoài cùng bên phải trong đảo phải, chuẩn CaramOS gốc)
@@ -371,22 +463,31 @@ export default class CaramOSShellExtension extends Extension {
 
         if (Main.panel) {
             Main.panel.add_style_class_name('caramos-island-shell');
+            this._lastDtpActive = Main.panel.has_style_class_name('dashtopanelMainPanel');
             this._watchBoxChildren(Main.panel._rightBox);
             this._watchBoxChildren(Main.panel._centerBox);
             this._watchBoxChildren(Main.panel._leftBox);
             this._connect(Main.panel.statusArea?.dateMenu?.container, 'notify::visible', () =>
-                this._scheduleRightIslandSync()
+                this._scheduleIslandSync()
             );
             this._connect(Main.panel.statusArea?.quickSettings?.container, 'notify::visible', () =>
-                this._scheduleRightIslandSync()
+                this._scheduleIslandSync()
             );
-            this._connect(Main.panel, 'child-added', () => this._scheduleRightIslandSync());
-            this._connect(Main.panel, 'child-removed', () => this._scheduleRightIslandSync());
+            this._connect(Main.panel, 'child-added', () => this._scheduleIslandSync());
+            this._connect(Main.panel, 'child-removed', () => this._scheduleIslandSync());
+            this._connect(Main.panel, 'style-changed', () => {
+                const nowDtp = Main.panel.has_style_class_name('dashtopanelMainPanel');
+                if (nowDtp !== this._lastDtpActive) {
+                    this._lastDtpActive = nowDtp;
+                    this._scheduleIslandSync();
+                }
+            });
         }
 
         this._ifaceSettings = loadOptionalSettings('org.gnome.desktop.interface');
         this._arcSettings = loadOptionalSettings('org.gnome.shell.extensions.arcmenu', ARCMENU_SCHEMA_DIR);
-        this._dingSettings = loadOptionalSettings('org.gnome.shell.extensions.ding');
+        this._dingSettings = loadOptionalSettings('org.gnome.shell.extensions.ding', DING_SCHEMA_DIR);
+        this._dtpSettings = loadOptionalSettings('org.gnome.shell.extensions.dash-to-panel', DTP_SCHEMA_DIR);
 
         if (this._ifaceSettings) {
             this._connect(this._ifaceSettings, 'changed::color-scheme', () => {
@@ -394,13 +495,18 @@ export default class CaramOSShellExtension extends Extension {
             });
             this._syncPanelTheme();
         }
+        if (this._dtpSettings && settingsHasKey(this._dtpSettings, 'panel-element-positions')) {
+            this._connect(this._dtpSettings, 'changed::panel-element-positions', () => {
+                this._scheduleIslandSync();
+            });
+        }
 
-        this._scheduleRightIslandSync();
-        for (const delayMs of [600, 2000]) {
+        this._scheduleIslandSync();
+        for (const delayMs of [400, 1200, 3000, 5500]) {
             const tid = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delayMs, () => {
                 this._timeouts = this._timeouts.filter(id => id !== tid);
+                this._syncLeftIslandClasses();
                 this._updateRightIslandClasses();
-                this._centerArcMenuButton();
                 return GLib.SOURCE_REMOVE;
             });
             this._timeouts.push(tid);
@@ -430,7 +536,10 @@ export default class CaramOSShellExtension extends Extension {
         this._ifaceSettings = null;
         this._arcSettings = null;
         this._dingSettings = null;
+        this._dtpSettings = null;
 
+        this._clearLeftIslandClasses();
+        this._leftPillActors = null;
         this._clearRightIslandClasses();
 
         if (Main.panel) {

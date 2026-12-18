@@ -916,6 +916,8 @@ pub fn run_restore_look() -> Result<(), CaramUiError> {
         let _ = run_quiet("xfce4-panel", &["--restart"]);
     }
     let _ = fs::remove_file(home.join(".config/caramos/panel-align"));
+    let _ = fs::remove_file(home.join(".config/caramos/accent.hex"));
+    let _ = run_quiet("dconf", &["reset", "/org/gnome/shell/enabled-extensions"]);
     for dconf_path in [
         "/org/gnome/shell/extensions/dash-to-panel/",
         "/org/gnome/shell/extensions/arcmenu/",
@@ -923,6 +925,7 @@ pub fn run_restore_look() -> Result<(), CaramUiError> {
     ] {
         let _ = run_quiet("dconf", &["reset", "-f", dconf_path]);
     }
+    gset("org.gnome.desktop.interface", "color-scheme", "default");
     crate::theme_apply::run_apply_theme(true)
 }
 

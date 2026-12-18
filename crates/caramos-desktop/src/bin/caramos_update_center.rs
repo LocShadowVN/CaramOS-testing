@@ -573,6 +573,7 @@ const OTA_ALLOWED_PREFIXES: &[&str] = &[
     "usr/share/gnome-background-properties/caramos.xml",
     "usr/share/pixmaps/caramos-",
     "usr/share/icons/hicolor/",
+    "usr/share/icons/Tela-circle/",
     "usr/share/applications/caramos-",
     "usr/share/cinnamon/applets/caramos-",
     "usr/share/cinnamon/styles.d/",
@@ -615,6 +616,7 @@ const OTA_ALLOWED_PREFIXES: &[&str] = &[
     "etc/caramos-bootloader",
     "etc/caramos-report-url",
     "etc/caramos-freeze.conf",
+    "etc/skel/.face",
     "etc/initramfs-tools/hooks/caramos-freeze",
     "etc/initramfs-tools/scripts/init-bottom/caramos-freeze",
     "usr/share/xfce4/helpers/caramos-terminal.desktop",
@@ -1792,8 +1794,8 @@ fn build_window(app: &adw::Application) {
                 .unwrap_or_else(read_current_channel);
             let target = current.flipped();
             let body = match target {
-                UpdateChannel::Testing => "Kênh Thử nghiệm nhận tính năng mới sớm hơn nhưng có thể còn lỗi. Phù hợp với người muốn góp ý cho CaramOS.",
-                UpdateChannel::Stable => "Kênh Ổn định chỉ nhận các bản đã kiểm tra kỹ. Khuyên dùng cho máy học tập và làm việc.",
+                UpdateChannel::Testing => "Kênh Thử nghiệm nhận bản vá và tính năng mới sớm (đang là kênh hoạt động chính trong giai đoạn Testing). Có thể còn lỗi phát sinh.",
+                UpdateChannel::Stable => "Kênh Ổn định chỉ nhận các bản không gắn nhãn Pre-release. Trong giai đoạn Testing hiện tại, hãy chọn kênh Thử nghiệm để nhận bản sửa lỗi.",
             };
             let dlg = adw::MessageDialog::new(
                 Some(&window),
@@ -2080,6 +2082,10 @@ mod tests {
         assert!(validate_ota_entry_path("etc/X11/Xsession.d/61caramos-xfce"));
         assert!(validate_ota_entry_path(
             "etc/ssh/sshd_config.d/60-caramos-server.conf"
+        ));
+        assert!(validate_ota_entry_path("etc/skel/.face"));
+        assert!(validate_ota_entry_path(
+            "usr/share/icons/Tela-circle/scalable/apps/distributor-logo.svg"
         ));
 
         assert!(should_allow_background_auto_update(
