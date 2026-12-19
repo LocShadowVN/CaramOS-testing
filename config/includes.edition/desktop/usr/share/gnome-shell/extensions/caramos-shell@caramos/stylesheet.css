@@ -257,3 +257,42 @@
   font-size: 9pt;
   color: rgba(242, 240, 235, 0.78);
 }
+
+/* Khôi phục CSS cốt lõi của ArcMenu (gói Debian 13 65-2 đóng gói thiếu stylesheet.css)
+ * Giúp lưới Eleven 6 cột căn giữa đều, không lệch/cắt cạnh trái và căn giữa nhãn tiếng Việt.
+ */
+.arcmenu-margin-box {
+  margin: 0px 6px;
+}
+
+.arcmenu-menu .ArcMenuIconGrid {
+  text-align: center;
+  border-radius: 10px;
+  padding: 5px;
+  spacing: 2px;
+  margin: 0px;
+}
+
+.arcmenu-menu .ArcMenuIconGrid StLabel {
+  text-align: center;
+}
+
+.arcmenu-menu .arcmenu-menu-item {
+  border-radius: 10px;
+  padding: 6px 10px;
+  spacing: 8px;
+}
+
+.arcmenu-menu .arcmenu-button {
+  border-radius: 10px;
+  padding: 6px 10px;
+}
+
+.arcmenu-menu .arcmenu-small-button {
+  border-radius: 999px;
+  padding: 7px;
+}
+
+.arcmenu-menu .user-avatar {
+  border-radius: 999px;
+}

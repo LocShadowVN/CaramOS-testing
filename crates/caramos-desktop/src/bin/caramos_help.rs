@@ -1043,6 +1043,41 @@ fn shortcut_row(keys: &str, title: &str, detail: &str) -> gtk4::Box {
     row
 }
 
+fn resolve_guide_illustration_path(step_slug: &str, edition: &str) -> Option<PathBuf> {
+    let base = Path::new("/usr/share/caramos/guide");
+    let candidates = [
+        format!("{}-{}.webp", step_slug, edition),
+        format!("{}-{}.png", step_slug, edition),
+        format!("{}-{}.jpg", step_slug, edition),
+        format!("{}.webp", step_slug),
+        format!("{}.png", step_slug),
+        format!("{}.jpg", step_slug),
+    ];
+    for name in candidates {
+        let p = base.join(name);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn build_guide_illustration(step_slug: &str, edition: &str, caption: &str) -> Option<gtk4::Box> {
+    let path = resolve_guide_illustration_path(step_slug, edition)?;
+    let frame = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+    frame.add_css_class("hw-card");
+    let pic = gtk4::Picture::for_filename(&path);
+    pic.set_can_shrink(true);
+    pic.set_content_fit(gtk4::ContentFit::Contain);
+    pic.set_hexpand(true);
+    pic.set_size_request(-1, 210);
+    frame.append(&pic);
+    let cap = text_label(caption, &["dim-label", "secondary"]);
+    cap.set_halign(gtk4::Align::Center);
+    frame.append(&cap);
+    Some(frame)
+}
+
 fn build_guide_window(app: &adw::Application) {
     let ver = read_caramos_version();
     let window = adw::ApplicationWindow::builder()
@@ -1148,6 +1183,13 @@ fn build_guide_window(app: &adw::Application) {
     hero1_txt.append(&text_label(edition_subtitle, &["dim-label", "secondary"]));
     hero1.append(&hero1_txt);
     p1.append(&hero1);
+    if let Some(illus) = build_guide_illustration(
+        "step1-welcome",
+        &edition,
+        "Giao diện 3 cụm đảo nổi và Start Menu quả khế của CaramOS",
+    ) {
+        p1.append(&illus);
+    }
 
     let theme_card = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
     theme_card.add_css_class("hw-card");
@@ -1207,7 +1249,19 @@ fn build_guide_window(app: &adw::Application) {
         &["dim-label", "secondary"],
     ));
     p2.append(&hero2);
+    if let Some(illus) = build_guide_illustration(
+        "step2-shortcuts",
+        &edition,
+        "Phím tắt quen thuộc Windows & Trình quản lý tác vụ thuần Rust (Ctrl+Shift+Esc)",
+    ) {
+        p2.append(&illus);
+    }
 
+    p2.append(&shortcut_row(
+        "Ctrl + Shift + Esc",
+        "Mở Trình quản lý tác vụ CaramOS (thuần Rust)",
+        "Theo dõi biểu đồ CPU, RAM/ZRAM, Ổ đĩa, Mạng, GPU, quản lý ứng dụng khởi động cùng máy và dồn RAM 1 chạm.",
+    ));
     p2.append(&shortcut_row(
         "Ctrl + Shift",
         "Bật / tắt gõ Tiếng Việt (Fcitx5 Lotus Telex)",
@@ -1240,6 +1294,13 @@ fn build_guide_window(app: &adw::Application) {
         &["dim-label", "secondary"],
     ));
     p3.append(&hero3);
+    if let Some(illus) = build_guide_illustration(
+        "step3-drivers",
+        &edition,
+        "Trình kiểm tra Driver tự động rà soát Wi-Fi, GPU, âm thanh và máy in Canon CAPT",
+    ) {
+        p3.append(&illus);
+    }
 
     let drv_card = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
     drv_card.add_css_class("hw-card");
@@ -1274,6 +1335,13 @@ fn build_guide_window(app: &adw::Application) {
         &["dim-label", "secondary"],
     ));
     p4.append(&hero4);
+    if let Some(illus) = build_guide_illustration(
+        "step4-apps",
+        &edition,
+        "App Center 1 chạm, Trung tâm cập nhật OTA và Cổng báo lỗi CaramOS",
+    ) {
+        p4.append(&illus);
+    }
 
     let make_action_card = |title: &str, desc: &str, btn_label: &str, suggested: bool| {
         let card = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
@@ -1312,6 +1380,15 @@ fn build_guide_window(app: &adw::Application) {
     );
     upd_btn.connect_clicked(|_| spawn_local_tool("caramos-update-center", &[]));
     p4.append(&upd_card);
+
+    let (tm_card, tm_btn) = make_action_card(
+        "Trình quản lý tác vụ CaramOS (Ctrl+Shift+Esc)",
+        "Theo dõi CPU, RAM/ZRAM, ổ đĩa, mạng, GPU theo thời gian thực kiểu Windows 10/11 và dồn RAM chỉ với 1 chạm.",
+        "Mở Task Manager",
+        false,
+    );
+    tm_btn.connect_clicked(|_| spawn_local_tool("caramos-task-manager", &[]));
+    p4.append(&tm_card);
 
     let (iss_card, iss_btn) = make_action_card(
         "Báo lỗi & Góp ý trực tiếp tới nhà phát triển",

@@ -115,7 +115,7 @@ jobs:
               cargo test --workspace --verbose
               cargo build --workspace --release
 
-              for bin in caramos-ctl caramos-ui caramos-server-install caramos-server caramos-netboot caramos-app-center caramos-driver-check caramos-update-center caramos-help caramos-freeze caramos-netboot-gui; do
+              for bin in caramos-ctl caramos-ui caramos-server-install caramos-server caramos-netboot caramos-app-center caramos-driver-check caramos-update-center caramos-help caramos-task-manager caramos-freeze caramos-netboot-gui; do
                 cp "/work/target-trixie/release/${bin}" "/work/dist/trixie/${bin}"
                 strip "/work/dist/trixie/${bin}"
                 "/work/dist/trixie/${bin}" --help >/dev/null
@@ -137,7 +137,7 @@ jobs:
               /work/dist/trixie/caramos-ui branding \
                 --output-root /tmp/caramos-ci-branding \
                 --wallpaper-dir config/includes.chroot/usr/share/backgrounds \
-                --assets-dir assets --version-str "0.1.2-testing.1" --width 1280 --height 720
+                --assets-dir assets --version-str "0.1.2-testing.2" --width 1280 --height 720
               test -f /tmp/caramos-ci-branding/boot/grub/themes/caramos/background.png
               test -f /tmp/caramos-ci-branding/boot/grub/themes/caramos/select_c.png
               test -f /tmp/caramos-ci-branding/boot/limine/background.png
@@ -281,6 +281,7 @@ jobs:
             cp dist/trixie/caramos-ctl dist/trixie/caramos-ui \
                dist/trixie/caramos-app-center dist/trixie/caramos-driver-check \
                dist/trixie/caramos-update-center dist/trixie/caramos-help \
+               dist/trixie/caramos-task-manager \
                work/ota-stage/usr/local/bin/
             if [ "${EDITION}" = "education" ]; then
               cp dist/trixie/caramos-freeze dist/trixie/caramos-netboot dist/trixie/caramos-netboot-gui \
@@ -383,6 +384,7 @@ jobs:
               --stage-bin ./dist/trixie/caramos-driver-check
               --stage-bin ./dist/trixie/caramos-update-center
               --stage-bin ./dist/trixie/caramos-help
+              --stage-bin ./dist/trixie/caramos-task-manager
             )
             if [ "${EDITION}" = "education" ]; then
               STAGE_FLAGS+=(

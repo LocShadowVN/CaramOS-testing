@@ -54,7 +54,7 @@ arcmenu-hotkey=['Super_L']
 dash-to-panel-standalone=false
 multi-monitor=false
 menu-height=540
-menu-width-adjustment=0
+menu-width-adjustment=20
 menu-border-radius=20
 menu-border-width=1
 menu-font-size=10
@@ -72,7 +72,7 @@ menu-item-hover-bg-color='rgba(31, 79, 50, 0.10)'
 menu-item-hover-fg-color='rgb(21, 55, 35)'
 menu-item-active-bg-color='rgb(31, 79, 50)'
 menu-item-active-fg-color='rgb(255, 255, 255)'
-pinned-apps=[{'id': 'firefox-esr.desktop'}, {'id': 'org.gnome.Nautilus.desktop'}, {'id': 'caramos-app-center.desktop'}, {'id': 'caramos-driver-check.desktop'}, {'id': 'caramos-update-center.desktop'}, {'id': 'com.mitchellh.ghostty.desktop'}, {'id': 'org.gnome.TextEditor.desktop'}, {'id': 'org.gnome.Calculator.desktop'}, {'id': 'org.gnome.SystemMonitor.desktop'}, {'id': 'org.gnome.Settings.desktop'}, {'id': 'caramos-help.desktop'}, {'id': 'caramos-guide.desktop'}]
+pinned-apps=[{'id': 'firefox-esr.desktop'}, {'id': 'org.gnome.Nautilus.desktop'}, {'id': 'caramos-app-center.desktop'}, {'id': 'caramos-driver-check.desktop'}, {'id': 'caramos-update-center.desktop'}, {'id': 'com.mitchellh.ghostty.desktop'}, {'id': 'org.gnome.TextEditor.desktop'}, {'id': 'org.gnome.Calculator.desktop'}, {'id': 'caramos-task-manager.desktop'}, {'id': 'org.gnome.Settings.desktop'}, {'id': 'caramos-help.desktop'}, {'id': 'caramos-guide.desktop'}]
 
 [org/gnome/shell/extensions/ding]
 icon-size='standard'

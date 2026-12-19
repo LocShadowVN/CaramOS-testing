@@ -83,7 +83,9 @@ papirus-icon-theme
 breeze-cursor-theme
 gnome-disk-utility
 gnome-calculator
-gnome-system-monitor
+# Giám sát phần cứng cho Trình quản lý tác vụ thuần Rust (caramos-task-manager thay gnome-system-monitor)
+lm-sensors
+smartmontools
 mousepad
 celluloid
 eog

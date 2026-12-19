@@ -76,6 +76,57 @@ fn zero_python_files_and_no_python_invocations_in_captdriver_or_site() {
         );
     }
 
+    let desktop_pkgs = fs::read_to_string(root.join("config/packages/desktop.txt")).unwrap();
+    let desktop_lines: Vec<&str> = desktop_pkgs
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .collect();
+    for bloat in [
+        "gnome-core",
+        "gnome-software",
+        "packagekit",
+        "evolution-data-server",
+        "orca",
+    ] {
+        assert!(
+            !desktop_lines.contains(&bloat),
+            "desktop.txt không được kéo gói nền nặng '{}'",
+            bloat
+        );
+    }
+    for req in [
+        "gnome-session",
+        "gnome-shell",
+        "gnome-control-center",
+        "gnome-settings-daemon",
+        "gnome-menus",
+        "nautilus",
+        "loupe",
+    ] {
+        assert!(
+            desktop_lines.contains(&req),
+            "desktop.txt thiếu gói GNOME tối giản '{}'",
+            req
+        );
+    }
+
+    let sysctl_mem =
+        fs::read_to_string(root.join("config/includes.chroot/etc/sysctl.d/60-caramos-memory.conf"))
+            .unwrap();
+    assert!(sysctl_mem.contains("vm.swappiness = 133"));
+    assert!(sysctl_mem.contains("vm.page-cluster = 0"));
+
+    let journal_ram = fs::read_to_string(
+        root.join("config/includes.chroot/etc/systemd/journald.conf.d/60-caramos-ram.conf"),
+    )
+    .unwrap();
+    assert!(journal_ram.contains("RuntimeMaxUse=24M"));
+
+    let earlyoom =
+        fs::read_to_string(root.join("config/includes.chroot/etc/default/earlyoom")).unwrap();
+    assert!(earlyoom.contains("gnome-shell"));
+
     let server_pkgs = fs::read_to_string(root.join("config/packages/server.txt")).unwrap();
     for bad_prefix in [
         "gnome-",

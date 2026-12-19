@@ -23,8 +23,20 @@ qml6-module-qtquick-layouts
 x11-xserver-utils
 xwayland
 
-# --- Môi trường GNOME Wayland & Tiện ích mở rộng đảo nổi CaramOS ---
-gnome-core
+# --- Môi trường GNOME Wayland tối giản (bỏ gnome-core để loại gnome-software/packagekit/evolution/orca ăn RAM) ---
+gnome-session
+gnome-shell
+gnome-control-center
+gnome-settings-daemon
+gnome-menus
+gnome-bluetooth-sendto
+nautilus
+loupe
+glib-networking
+gsettings-desktop-schemas
+gstreamer1.0-plugins-base
+zenity
+cups-pk-helper
 gdm3
 gnome-console
 gnome-tweaks
@@ -65,7 +77,9 @@ papirus-icon-theme
 breeze-cursor-theme
 gnome-disk-utility
 gnome-calculator
-gnome-system-monitor
+# Giám sát phần cứng cho Trình quản lý tác vụ thuần Rust (caramos-task-manager thay gnome-system-monitor)
+lm-sensors
+smartmontools
 gnome-text-editor
 baobab
 simple-scan

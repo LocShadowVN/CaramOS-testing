@@ -9,6 +9,7 @@
       <property name="&lt;Shift&gt;&lt;Super&gt;s" type="string" value="xfce4-screenshooter -r"/>
       <property name="&lt;Primary&gt;&lt;Alt&gt;Delete" type="string" value="xfce4-session-logout"/>
       <property name="&lt;Primary&gt;&lt;Alt&gt;t" type="string" value="/usr/local/bin/caramos-terminal"/>
+      <property name="&lt;Primary&gt;&lt;Shift&gt;Escape" type="string" value="/usr/local/bin/caramos-task-manager"/>
       <property name="override" type="bool" value="true"/>
     </property>
   </property>

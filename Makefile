@@ -1,6 +1,6 @@
 # CaramOS — Unified Pure-Rust Workspace Makefile (Debian 13 Trixie — Desktop GNOME / Education XFCE / Server)
 CARGO ?= cargo
-VERSION ?= 0.1.2-testing.1
+VERSION ?= 0.1.2-testing.2
 EDITION ?= desktop
 BOOTLOADER ?= grub
 
@@ -13,6 +13,7 @@ APP_CENTER_BIN := target/release/caramos-app-center
 DRIVER_CHECK_BIN := target/release/caramos-driver-check
 UPDATE_CENTER_BIN := target/release/caramos-update-center
 HELP_BIN := target/release/caramos-help
+TASK_MANAGER_BIN := target/release/caramos-task-manager
 FREEZE_BIN := target/release/caramos-freeze
 NETBOOT_GUI_BIN := target/release/caramos-netboot-gui
 
@@ -31,6 +32,7 @@ STAGE_BINS := \
 	--stage-bin $(DRIVER_CHECK_BIN) \
 	--stage-bin $(UPDATE_CENTER_BIN) \
 	--stage-bin $(HELP_BIN) \
+	--stage-bin $(TASK_MANAGER_BIN) \
 	--stage-bin $(FREEZE_BIN) \
 	--stage-bin $(NETBOOT_BIN) \
 	--stage-bin $(NETBOOT_GUI_BIN)
@@ -41,7 +43,8 @@ STAGE_BINS := \
 	--stage-bin $(APP_CENTER_BIN) \
 	--stage-bin $(DRIVER_CHECK_BIN) \
 	--stage-bin $(UPDATE_CENTER_BIN) \
-	--stage-bin $(HELP_BIN)
+	--stage-bin $(HELP_BIN) \
+	--stage-bin $(TASK_MANAGER_BIN)
 endif
 
 WORK_DIR ?= ./build

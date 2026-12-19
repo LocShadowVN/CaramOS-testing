@@ -1,4 +1,4 @@
-favorites=firefox-esr.desktop,nemo.desktop,caramos-app-center.desktop,caramos-driver-check.desktop,caramos-update-center.desktop,veyon-master.desktop,caramos-restore-look.desktop
+favorites=firefox-esr.desktop,nemo.desktop,caramos-app-center.desktop,caramos-task-manager.desktop,caramos-driver-check.desktop,caramos-update-center.desktop,veyon-master.desktop,caramos-restore-look.desktop
 recent=
 button-icon=/usr/share/pixmaps/caramos-logo.png
 button-single-row=false

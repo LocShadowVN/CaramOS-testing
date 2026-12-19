@@ -1,0 +1,178 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 680" width="1120" height="680">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f3e6ca"/>
+      <stop offset="52%" stop-color="#f8f3e9"/>
+      <stop offset="100%" stop-color="#e2e4d6"/>
+    </linearGradient>
+    <linearGradient id="cpuArea" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#2f7148" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#2f7148" stop-opacity="0.03"/>
+    </linearGradient>
+    <linearGradient id="memArea" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#6c5ce7" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#6c5ce7" stop-opacity="0.03"/>
+    </linearGradient>
+    <filter id="winShadow" x="-8%" y="-8%" width="116%" height="118%">
+      <feDropShadow dx="0" dy="16" stdDeviation="20" flood-color="#143220" flood-opacity="0.22"/>
+    </filter>
+  </defs>
+
+  <!-- Desktop backdrop -->
+  <rect width="1120" height="680" fill="#dfe8dd"/>
+  <circle cx="960" cy="110" r="180" fill="#f59e21" opacity="0.14"/>
+  <circle cx="140" cy="590" r="220" fill="#1f4f32" opacity="0.12"/>
+
+  <!-- Main Window -->
+  <g filter="url(#winShadow)">
+    <rect x="44" y="28" width="1032" height="624" rx="18" fill="url(#bgGrad)" stroke="#d7d5c8" stroke-width="1.5"/>
+    <!-- Headerbar -->
+    <path d="M62 28 H1058 A18 18 0 0 1 1076 46 V80 H44 V46 A18 18 0 0 1 62 28 Z" fill="#1f4f32"/>
+    <!-- Starfruit logo mark -->
+    <circle cx="72" cy="54" r="12" fill="#f59e21"/>
+    <path d="M72 45 L74.6 50.6 L80.8 51.3 L76.2 55.4 L77.4 61.5 L72 58.4 L66.6 61.5 L67.8 55.4 L63.2 51.3 L69.4 50.6 Z" fill="#fefdf7"/>
+    <!-- Title -->
+    <text x="560" y="51" text-anchor="middle" font-family="Be Vietnam Pro, Noto Sans, sans-serif" font-size="14.5" font-weight="700" fill="#ffffff">Trình quản lý tác vụ</text>
+    <text x="560" y="69" text-anchor="middle" font-family="Be Vietnam Pro, Noto Sans, sans-serif" font-size="11.5" fill="#ffffff" fill-opacity="0.86">CaramOS · Giám sát phần cứng thuần Rust</text>
+    <!-- Header pills -->
+    <rect x="826" y="42" width="76" height="24" rx="12" fill="#ffffff" fill-opacity="0.16"/>
+    <text x="864" y="58" text-anchor="middle" font-family="Be Vietnam Pro, sans-serif" font-size="11.5" font-weight="700" fill="#ffffff">CPU 14%</text>
+    <rect x="910" y="42" width="104" height="24" rx="12" fill="#ffffff" fill-opacity="0.16"/>
+    <text x="962" y="58" text-anchor="middle" font-family="Be Vietnam Pro, sans-serif" font-size="11.5" font-weight="700" fill="#ffffff">RAM 1.1 GiB</text>
+    <circle cx="1048" cy="54" r="11" fill="#ffffff" fill-opacity="0.18"/>
+    <text x="1048" y="58" text-anchor="middle" font-family="sans-serif" font-size="13" fill="#ffffff">×</text>
+
+    <!-- Left Sidebar -->
+    <path d="M44 80 H238 V634 A18 18 0 0 1 220 652 H62 A18 18 0 0 1 44 634 Z" fill="#fefdf7"/>
+    <line x1="238" y1="80" x2="238" y2="652" stroke="#dfddd0" stroke-width="1"/>
+
+    <!-- Nav buttons -->
+    <g font-family="Be Vietnam Pro, Noto Sans, sans-serif" font-size="13" font-weight="600" fill="#23261e">
+      <rect x="56" y="96" width="170" height="38" rx="10" fill="transparent"/>
+      <text x="74" y="120">Tiến trình</text>
+      <rect x="56" y="140" width="170" height="38" rx="10" fill="#f3f5eb" stroke="#38684a" stroke-width="1.5"/>
+      <text x="74" y="164" font-weight="700" fill="#1f4a30">Hiệu năng</text>
+      <rect x="56" y="184" width="170" height="38" rx="10" fill="transparent"/>
+      <text x="74" y="208">Khởi động cùng máy</text>
+      <rect x="56" y="228" width="170" height="38" rx="10" fill="transparent"/>
+      <text x="74" y="252">Dịch vụ &amp; Tối ưu</text>
+    </g>
+
+    <!-- Sidebar quick summary box -->
+    <rect x="56" y="534" width="170" height="102" rx="12" fill="#f3f5eb" stroke="#dfddd0"/>
+    <text x="68" y="555" font-family="Be Vietnam Pro, sans-serif" font-size="11" font-weight="600" fill="#676c63">Tổng quan nhanh</text>
+    <text x="68" y="576" font-family="Be Vietnam Pro, sans-serif" font-size="13" font-weight="700" fill="#1f4a30">CPU: 14.2% (4 luồng)</text>
+    <text x="68" y="596" font-family="Be Vietnam Pro, sans-serif" font-size="12" fill="#23261e">RAM: 1.08 / 4.00 GiB</text>
+    <text x="68" y="614" font-family="Be Vietnam Pro, sans-serif" font-size="12" fill="#23261e">Nhiệt độ: 46 °C</text>
+    <text x="68" y="629" font-family="Be Vietnam Pro, sans-serif" font-size="10.5" fill="#676c63">Hoạt động: 02:18:45</text>
+
+    <!-- Performance Left Metric Selector Rail -->
+    <g font-family="Be Vietnam Pro, Noto Sans, sans-serif">
+      <!-- CPU Selected -->
+      <rect x="254" y="96" width="212" height="72" rx="12" fill="#f3f5eb" stroke="#38684a" stroke-width="2"/>
+      <rect x="266" y="114" width="48" height="36" rx="6" fill="#f8f6ee" stroke="#2f7148" stroke-opacity="0.45"/>
+      <polyline points="268,144 276,138 284,141 292,132 300,135 308,128 312,131" fill="none" stroke="#2f7148" stroke-width="1.8"/>
+      <text x="324" y="118" font-size="13.5" font-weight="700" fill="#23261e">CPU</text>
+      <text x="324" y="136" font-size="12" fill="#23261e">14% · 2.40 GHz</text>
+      <text x="324" y="153" font-size="11" fill="#676c63">46 °C · 4 luồng</text>
+
+      <!-- Memory -->
+      <rect x="254" y="176" width="212" height="72" rx="12" fill="#fefdf7" stroke="#dfddd0"/>
+      <rect x="266" y="194" width="48" height="36" rx="6" fill="#f8f6ee" stroke="#6c5ce7" stroke-opacity="0.45"/>
+      <polygon points="268,228 268,215 280,214 296,216 312,215 312,228" fill="url(#memArea)"/>
+      <polyline points="268,215 280,214 296,216 312,215" fill="none" stroke="#6c5ce7" stroke-width="1.8"/>
+      <text x="324" y="198" font-size="13.5" font-weight="700" fill="#23261e">Bộ nhớ &amp; ZRAM</text>
+      <text x="324" y="216" font-size="12" fill="#23261e">1.08 / 4.00 GiB</text>
+      <text x="324" y="233" font-size="11" fill="#676c63">27% · ZRAM zstd</text>
+
+      <!-- Disk -->
+      <rect x="254" y="256" width="212" height="72" rx="12" fill="#fefdf7" stroke="#dfddd0"/>
+      <rect x="266" y="274" width="48" height="36" rx="6" fill="#f8f6ee" stroke="#0d9488" stroke-opacity="0.45"/>
+      <polyline points="268,307 282,307 290,296 298,307 312,305" fill="none" stroke="#0d9488" stroke-width="1.8"/>
+      <text x="324" y="278" font-size="13.5" font-weight="700" fill="#23261e">Ổ đĩa</text>
+      <text x="324" y="296" font-size="12" fill="#23261e">Hoạt động 2%</text>
+      <text x="324" y="313" font-size="11" fill="#676c63">R 180 KB/s · W 42 KB/s</text>
+
+      <!-- Network -->
+      <rect x="254" y="336" width="212" height="72" rx="12" fill="#fefdf7" stroke="#dfddd0"/>
+      <rect x="266" y="354" width="48" height="36" rx="6" fill="#f8f6ee" stroke="#269cd6" stroke-opacity="0.45"/>
+      <polyline points="268,386 278,378 288,372 298,382 312,374" fill="none" stroke="#269cd6" stroke-width="1.8"/>
+      <text x="324" y="358" font-size="13.5" font-weight="700" fill="#23261e">Mạng</text>
+      <text x="324" y="376" font-size="12" fill="#23261e">↓ 1.4 MB/s</text>
+      <text x="324" y="393" font-size="11" fill="#676c63">↑ 128 KB/s · ens3</text>
+
+      <!-- GPU -->
+      <rect x="254" y="416" width="212" height="72" rx="12" fill="#fefdf7" stroke="#dfddd0"/>
+      <rect x="266" y="434" width="48" height="36" rx="6" fill="#f8f6ee" stroke="#f59e21" stroke-opacity="0.45"/>
+      <polyline points="268,465 282,460 296,462 312,456" fill="none" stroke="#f59e21" stroke-width="1.8"/>
+      <text x="324" y="438" font-size="13.5" font-weight="700" fill="#23261e">GPU</text>
+      <text x="324" y="456" font-size="12" fill="#23261e">11% · amdgpu</text>
+      <text x="324" y="473" font-size="11" fill="#676c63">44 °C · Đồ họa</text>
+    </g>
+
+    <!-- Right Detail Pane -->
+    <g font-family="Be Vietnam Pro, Noto Sans, sans-serif">
+      <text x="484" y="122" font-size="24" font-weight="700" fill="#1f4a30">CPU</text>
+      <text x="484" y="143" font-size="12.5" fill="#676c63">Intel(R) Core(TM) i5 · Debian 13 Trixie · Linux 6.12</text>
+      <rect x="930" y="104" width="128" height="34" rx="17" fill="#fefdf7" stroke="#dfddd0"/>
+      <text x="994" y="125" text-anchor="middle" font-size="12.5" font-weight="600" fill="#23261e">Xem từng nhân</text>
+
+      <!-- Main 60s Graph Card -->
+      <rect x="484" y="158" width="574" height="236" rx="14" fill="#fefdf7" stroke="#dfddd0"/>
+      <text x="500" y="178" font-size="11" fill="#676c63">% Mức sử dụng CPU (100%)</text>
+      <rect x="498" y="186" width="546" height="184" rx="8" fill="#fbf9f3" stroke="#2f7148" stroke-opacity="0.42" stroke-width="1.2"/>
+      <!-- Grid lines -->
+      <g stroke="#2f7148" stroke-opacity="0.14" stroke-width="0.9">
+        <line x1="498" y1="232" x2="1044" y2="232"/>
+        <line x1="498" y1="278" x2="1044" y2="278"/>
+        <line x1="498" y1="324" x2="1044" y2="324"/>
+        <line x1="553" y1="186" x2="553" y2="370"/>
+        <line x1="607" y1="186" x2="607" y2="370"/>
+        <line x1="662" y1="186" x2="662" y2="370"/>
+        <line x1="716" y1="186" x2="716" y2="370"/>
+        <line x1="771" y1="186" x2="771" y2="370"/>
+        <line x1="826" y1="186" x2="826" y2="370"/>
+        <line x1="880" y1="186" x2="880" y2="370"/>
+        <line x1="935" y1="186" x2="935" y2="370"/>
+        <line x1="989" y1="186" x2="989" y2="370"/>
+      </g>
+      <!-- Area + line -->
+      <polygon points="499,369 499,344 540,336 585,342 630,318 675,328 720,295 765,314 810,330 855,308 900,322 945,334 990,326 1043,340 1043,369" fill="url(#cpuArea)"/>
+      <polyline points="499,344 540,336 585,342 630,318 675,328 720,295 765,314 810,330 855,308 900,322 945,334 990,326 1043,340" fill="none" stroke="#2f7148" stroke-width="2.4"/>
+      <text x="500" y="386" font-size="11" fill="#676c63">60 giây</text>
+      <text x="1034" y="386" font-size="11" fill="#676c63">0</text>
+
+      <!-- KPI Cards Row 1 -->
+      <rect x="484" y="408" width="184" height="68" rx="14" fill="#fefdf7" stroke="#dfddd0"/>
+      <text x="500" y="429" font-size="11.5" font-weight="600" fill="#676c63">Mức sử dụng</text>
+      <text x="500" y="458" font-size="22" font-weight="800" fill="#1f4a30">14.2%</text>
+
+      <rect x="679" y="408" width="184" height="68" rx="14" fill="#fefdf7" stroke="#dfddd0"/>
+      <text x="695" y="429" font-size="11.5" font-weight="600" fill="#676c63">Xung nhịp trung bình</text>
+      <text x="695" y="458" font-size="22" font-weight="800" fill="#1f4a30">2.40 GHz</text>
+
+      <rect x="874" y="408" width="184" height="68" rx="14" fill="#fefdf7" stroke="#dfddd0"/>
+      <text x="890" y="429" font-size="11.5" font-weight="600" fill="#676c63">Nhiệt độ CPU</text>
+      <text x="890" y="458" font-size="22" font-weight="800" fill="#1f4a30">46 °C</text>
+
+      <!-- KPI Cards Row 2 -->
+      <rect x="484" y="486" width="184" height="68" rx="14" fill="#fefdf7" stroke="#dfddd0"/>
+      <text x="500" y="507" font-size="11.5" font-weight="600" fill="#676c63">Nhân logic</text>
+      <text x="500" y="536" font-size="20" font-weight="800" fill="#1f4a30">4 luồng</text>
+
+      <rect x="679" y="486" width="184" height="68" rx="14" fill="#fefdf7" stroke="#dfddd0"/>
+      <text x="695" y="507" font-size="11.5" font-weight="600" fill="#676c63">Tiến trình / Luồng</text>
+      <text x="695" y="536" font-size="20" font-weight="800" fill="#1f4a30">148 / 512</text>
+
+      <rect x="874" y="486" width="184" height="68" rx="14" fill="#fefdf7" stroke="#dfddd0"/>
+      <text x="890" y="507" font-size="11.5" font-weight="600" fill="#676c63">Thời gian chạy</text>
+      <text x="890" y="536" font-size="20" font-weight="800" fill="#1f4a30">02:18:45</text>
+
+      <!-- Bottom Info Card -->
+      <rect x="484" y="564" width="574" height="72" rx="14" fill="#fefdf7" stroke="#dfddd0"/>
+      <text x="500" y="586" font-size="13.5" font-weight="700" fill="#23261e">Tải hệ thống &amp; từng nhân logic</text>
+      <text x="500" y="607" font-size="12" fill="#676c63">Tải trung bình (1 / 5 / 15 phút): 0.42 / 0.38 / 0.31</text>
+      <text x="500" y="625" font-size="12" fill="#23261e">CPU0: 12%   ·   CPU1: 18%   ·   CPU2: 14%   ·   CPU3: 13%</text>
+    </g>
+  </g>
+</svg>

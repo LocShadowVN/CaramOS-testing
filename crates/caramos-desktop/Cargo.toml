@@ -41,3 +41,7 @@ path = "src/bin/caramos_freeze.rs"
 [[bin]]
 name = "caramos-netboot-gui"
 path = "src/bin/caramos_netboot_gui.rs"
+
+[[bin]]
+name = "caramos-task-manager"
+path = "src/bin/caramos_task_manager.rs"

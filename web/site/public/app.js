@@ -88,6 +88,17 @@
         "Xác thực mật khẩu quản trị đúng 1 lần cho toàn bộ hàng đợi cài đặt",
       ],
     },
+    "task-manager": {
+      img: "/assets/screenshots/task-manager.svg",
+      alt: "Trình quản lý tác vụ thuần Rust CaramOS kiểu Windows 10/11",
+      title: "Trình quản lý tác vụ CaramOS (Ctrl+Shift+Esc) — 100% Rust",
+      desc: "Giao diện trực quan kiểu Windows 10/11 với biểu đồ 60 giây thời gian thực cho CPU (hỗ trợ từng nhân), Bộ nhớ & ZRAM, Ổ đĩa (SMART/nhiệt độ), Mạng và GPU.",
+      bullets: [
+        "Gom nhóm tiến trình thông minh theo ứng dụng (Firefox ESR, GNOME Shell...), đo RAM thực (PSS) và kết thúc tác vụ an toàn",
+        "Quản lý ứng dụng khởi động cùng máy (Autostart) và kiểm tra dịch vụ nền ZRAM / earlyoom / PipeWire / CUPS",
+        "Nút Dồn RAM ngay 1 chạm cùng gói cảm biến lm-sensors & smartmontools tích hợp sẵn",
+      ],
+    },
     "driver-check": {
       img: "/assets/screenshots/driver-check.webp",
       alt: "Giao diện Kiểm tra Driver CaramOS",

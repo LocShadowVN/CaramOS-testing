@@ -155,6 +155,19 @@ fn audits_gnome_shell_extension_css_specificity_js_and_dconf() {
         );
     }
     assert!(css.contains("height: 44px;"));
+    for arc_rule in [
+        ".arcmenu-margin-box",
+        ".arcmenu-menu .ArcMenuIconGrid",
+        ".arcmenu-menu .ArcMenuIconGrid StLabel",
+        ".arcmenu-menu .arcmenu-small-button",
+        "text-align: center;",
+    ] {
+        assert!(
+            css.contains(arc_rule),
+            "stylesheet.css thiếu quy tắc khôi phục ArcMenu '{}'",
+            arc_rule
+        );
+    }
 
     let js_path = ext_dir.join("extension.js");
     let js = fs::read_to_string(&js_path).unwrap();
@@ -225,11 +238,15 @@ fn audits_gnome_shell_extension_css_specificity_js_and_dconf() {
             assert!(raw.contains("accent-color='green'"));
             assert!(raw.contains("font-hinting='slight'"));
             assert!(raw.contains("font-antialiasing='grayscale'"));
+            assert!(raw.contains("binding='<Control><Shift>Escape'"));
+            assert!(raw.contains("command='/usr/local/bin/caramos-task-manager'"));
         } else {
             assert!(raw.contains("panel-size=44"));
             assert!(raw.contains("menu-layout='Eleven'"));
+            assert!(raw.contains("menu-width-adjustment=20"));
             assert!(raw.contains("menu-arrow-rise=(true, 10)"));
             assert!(raw.contains("custom-menu-button-icon-size=26.0"));
+            assert!(raw.contains("caramos-task-manager.desktop"));
         }
     }
     for req in [

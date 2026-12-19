@@ -187,7 +187,7 @@
             <div class="card-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M15 2v2M9 2v2M15 20v2M9 20v2M2 15h2M2 9h2M20 15h2M20 9h2"/></svg></div>
             <h3>100% Hạ tầng Rust — An toàn bộ nhớ</h3>
             <p>
-              Toàn bộ 11 công cụ hệ thống (từ trình dựng ISO, trình cài Server, App Center, Driver Check, OTA đến Đóng băng &amp; LAN PXE)
+              Toàn bộ 12 công cụ hệ thống (từ trình dựng ISO, trình cài Server, App Center, Trình quản lý tác vụ <code>Ctrl+Shift+Esc</code>, Driver Check, OTA đến Đóng băng &amp; LAN PXE)
               được viết thuần Rust với <code>#![forbid(unsafe_code)]</code>, nhẹ RAM và khởi chạy tức thì.
             </p>
           </article>
@@ -229,6 +229,7 @@
         <!-- Trình xem tương tác các ứng dụng bản địa -->
         <div class="gallery-tabs" role="tablist" aria-label="Khám phá ứng dụng bản địa CaramOS">
           <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-gallery="app-center">App Center</button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" data-gallery="task-manager">Trình quản lý tác vụ</button>
           <button type="button" class="tab-btn" role="tab" aria-selected="false" data-gallery="driver-check">Kiểm tra Driver</button>
           <button type="button" class="tab-btn" role="tab" aria-selected="false" data-gallery="update-center">Trung tâm Cập nhật</button>
           <button type="button" class="tab-btn" role="tab" aria-selected="false" data-gallery="control-center">Control Center</button>
@@ -534,6 +535,13 @@
               <li>Khởi động lại máy, bấm phím Boot Menu (<strong>F12, F8, Esc hoặc F2</strong>) và chọn USB.</li>
               <li>Chạy thử ngay trên Live USB để kiểm tra Wi-Fi, âm thanh, gõ tiếng Việt rồi bấm biểu tượng <strong>Cài đặt CaramOS</strong> trên màn hình nền (hoặc chạy <code>sudo caramos-server-install</code> trên bản Server).</li>
             </ol>
+            <p class="muted-foot">
+              Tài liệu cài đặt chi tiết từng bước:
+              <a href="https://github.com/LocShadowVN/CaramOS-testing/blob/main/docs/wiki/Huong-dan-cai-dat-Desktop.md" target="_blank" rel="noopener">Desktop</a> ·
+              <a href="https://github.com/LocShadowVN/CaramOS-testing/blob/main/docs/wiki/Huong-dan-cai-dat-Education.md" target="_blank" rel="noopener">Education &amp; Phòng máy</a> ·
+              <a href="https://github.com/LocShadowVN/CaramOS-testing/blob/main/docs/wiki/Huong-dan-cai-dat-Server.md" target="_blank" rel="noopener">Server</a> ·
+              <a href="https://github.com/LocShadowVN/CaramOS-testing/blob/main/docs/wiki/QEMU-KVM-Testing-Guide.md" target="_blank" rel="noopener">Thử trên QEMU/KVM</a>
+            </p>
           </div>
 
           <div id="install-panel-lan" hidden>
@@ -714,6 +722,7 @@
           <ul>
             <li><a href="https://github.com/LocShadowVN/CaramOS-testing" target="_blank" rel="noopener">Kho mã nguồn GitHub</a></li>
             <li><a href="https://github.com/LocShadowVN/CaramOS-testing/releases" target="_blank" rel="noopener">Các bản phát hành (Releases)</a></li>
+            <li><a href="https://github.com/LocShadowVN/CaramOS-testing/blob/main/docs/wiki/Home.md" target="_blank" rel="noopener">Tài liệu hướng dẫn (Wiki)</a></li>
             <li><a href="https://caramos-report.pages.dev" target="_blank" rel="noopener">Cổng Báo lỗi &amp; Góp ý</a></li>
             <li><a href="#hoi-dap">Câu hỏi thường gặp (FAQ)</a></li>
           </ul>

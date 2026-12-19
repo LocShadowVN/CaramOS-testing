@@ -107,4 +107,19 @@
     </defaults>
     <annotate key="org.freedesktop.policykit.exec.path">/usr/local/bin/caramos-netboot</annotate>
   </action>
+
+  <action id="org.caramos.memory.compact">
+    <description>Compact RAM and vacuum systemd journal via CaramOS Task Manager</description>
+    <description xml:lang="vi">Dồn bộ nhớ RAM và thu gọn nhật ký hệ thống bằng Trình quản lý tác vụ CaramOS</description>
+    <message>Administrator password is required to optimize system memory</message>
+    <message xml:lang="vi">Cần xác thực mật khẩu quản trị để tối ưu bộ nhớ RAM trên CaramOS</message>
+    <icon_name>utilities-system-monitor</icon_name>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/bin/caramos-ui</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">memory</annotate>
+  </action>
 </policyconfig>

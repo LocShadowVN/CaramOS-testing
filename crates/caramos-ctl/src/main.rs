@@ -2816,6 +2816,27 @@ After=live-config.service caramos-live-setup.service systemd-user-sessions.servi
                         .join("etc/dconf/db/local.d/99-caramos-gnome-defaults"),
                     dconf_gnome.as_bytes(),
                 )?;
+                // Tắt các dịch vụ lập chỉ mục tệp & tài khoản trực tuyến chạy nền tốn RAM trên GNOME Desktop
+                // (Nautilus vẫn tìm tệp trực tiếp bình thường, Online Accounts vẫn hoạt động khi người dùng mở).
+                let user_systemd_dir = self.rootfs_dir.join("etc/systemd/user");
+                fs::create_dir_all(&user_systemd_dir).map_err(|e| CaramCtlError::Io {
+                    context: format!("Tạo '{}'", user_systemd_dir.display()),
+                    source: e,
+                })?;
+                for masked_unit in [
+                    "localsearch-3.service",
+                    "localsearch-control-3.service",
+                    "localsearch-writeback-3.service",
+                    "gvfs-goa-volume-monitor.service",
+                ] {
+                    let link_path = user_systemd_dir.join(masked_unit);
+                    let _ = fs::remove_file(&link_path);
+                    #[cfg(unix)]
+                    symlink("/dev/null", &link_path).map_err(|e| CaramCtlError::Io {
+                        context: format!("Che dịch vụ nền '{}'", link_path.display()),
+                        source: e,
+                    })?;
+                }
             }
             Edition::Education => {
                 // Nhúng trực tiếp nội dung CSS 3 cụm đảo nổi vào cuối gtk-3.0/gtk.css (GTK3 bỏ qua @import sau ruleset)
@@ -3363,6 +3384,15 @@ mod tests {
         assert!(work
             .join("rootfs/etc/skel/.config/fcitx5/conf/lotus.conf")
             .is_file());
+        assert_eq!(
+            fs::read_link(work.join("rootfs/etc/systemd/user/localsearch-3.service")).unwrap(),
+            PathBuf::from("/dev/null")
+        );
+        assert_eq!(
+            fs::read_link(work.join("rootfs/etc/systemd/user/gvfs-goa-volume-monitor.service"))
+                .unwrap(),
+            PathBuf::from("/dev/null")
+        );
         let ff_cfg = fs::read_to_string(work.join("rootfs/etc/fastfetch/config.jsonc")).unwrap();
         assert!(ff_cfg.contains("\"disableLinewrap\": true"));
         assert!(ff_cfg.contains("\"modules\""));

@@ -11,6 +11,7 @@
 )]
 
 mod control;
+mod memory;
 mod system_guards;
 mod theme_apply;
 
@@ -130,6 +131,15 @@ enum Commands {
     EducationLang {
         #[arg(long, default_value = "vi")]
         mode: String,
+    },
+    /// Phân tích RAM, Live tmpfs, ZRAM và top tiến trình (thuần Rust, không tốn RAM nền)
+    Memory {
+        #[arg(long)]
+        json: bool,
+        #[arg(long, default_value_t = 10)]
+        top: usize,
+        #[arg(long)]
+        compact: bool,
     },
     /// Kiểm tra nhanh bản phát hành OTA dạng ANSI trên terminal
     #[command(visible_alias = "updater")]
@@ -1045,6 +1055,23 @@ StartupWMClass=org.caramos.UpdateCenter
 "##,
         ),
         (
+            "caramos-task-manager.desktop",
+            r##"[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Trình quản lý tác vụ
+GenericName=Task Manager CaramOS
+Comment=Theo dõi CPU, RAM, ZRAM, ổ đĩa, mạng, GPU, ứng dụng khởi động và kết thúc tiến trình (Ctrl+Shift+Esc)
+Exec=/usr/local/bin/caramos-task-manager
+Icon=utilities-system-monitor
+Terminal=false
+Categories=System;Monitor;
+Keywords=task;manager;system;monitor;cpu;ram;memory;process;tac vu;hieu nang;
+StartupNotify=true
+StartupWMClass=org.caramos.TaskManager
+"##,
+        ),
+        (
             "caramos-help.desktop",
             r##"[Desktop Entry]
 Type=Application
@@ -1311,6 +1338,7 @@ fn main() -> ExitCode {
         } => system_guards::run_daily_wallpaper(enable, disable, dry_run),
         Commands::RestoreLook => system_guards::run_restore_look(),
         Commands::EducationLang { mode } => system_guards::run_education_lang(&mode),
+        Commands::Memory { json, top, compact } => memory::run_memory_command(json, top, compact),
         Commands::Ota { endpoint, dry_run } => run_ota_tui(&endpoint, dry_run),
     };
 

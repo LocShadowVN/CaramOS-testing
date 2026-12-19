@@ -10,9 +10,11 @@
     unused_must_use
 )]
 
-//! Thư viện lõi Rust cho bộ ứng dụng Desktop của CaramOS (App Center, Driver Check, Update Center & Help)
+//! Thư viện lõi Rust cho bộ ứng dụng Desktop của CaramOS (App Center, Driver Check, Update Center, Help & Task Manager)
 //! với bảng màu chuẩn Vietnam Linux Family (xanh rừng `#1f4f32`, giấy kem `#f7f3e9`, cam khế `#f59f22`)
 //! và phông chữ Be Vietnam Pro.
+
+pub mod task_monitor;
 
 use libadwaita as adw;
 use serde::Deserialize;
@@ -112,8 +114,10 @@ headerbar .title {
     font-weight: 700;
 }
 
-headerbar .subtitle {
-    color: rgba(255, 255, 255, 0.72);
+headerbar .subtitle,
+headerbar windowtitle .subtitle {
+    color: rgba(255, 255, 255, 0.86);
+    opacity: 1;
     font-size: 12px;
 }
 
