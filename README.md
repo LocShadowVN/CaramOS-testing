@@ -16,7 +16,7 @@
   <img src="https://img.shields.io/badge/License-GPLv3-2F7148?style=for-the-badge" alt="GPLv3" />
 </p>
 
-> [!WARNING]
+> [!NOTE]
 > **Trạng thái hiện tại: Đang trong giai đoạn thử nghiệm (Testing / Pre-release).**
 > Giao diện **GNOME 48 Wayland** và các công cụ hệ thống vẫn đang được rà soát, sửa lỗi và hoàn thiện (các bản phát hành `v0.1.0` và `v0.1.1` đã được chuyển về kênh **Testing / Pre-release**, không gắn nhãn ổn định). Khuyên dùng trên **máy ảo (QEMU/VirtualBox)** hoặc **Live USB**; chưa khuyến nghị cài làm hệ điều hành chính. Nếu cần bản ổn định để dùng hằng ngày, hãy chọn **CaramOS gốc (VNLF)**.
 
