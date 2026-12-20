@@ -39,14 +39,3 @@ Chào mừng bạn đến với tài liệu hướng dẫn chính thức của *
 | `Chuột phải → Tạo mới` | Tạo nhanh tài liệu Word (`.docx`), Excel (`.xlsx`), PowerPoint (`.pptx`) |
 | Nút **?** góc phải thanh tác vụ | Mở nhanh Báo lỗi/Góp ý, Kiểm tra Driver, Trình quản lý tác vụ và Hướng dẫn làm quen |
 
----
-
-## Đồng bộ tài liệu này lên GitHub Wiki
-
-Sau khi bật tab **Wiki** trên kho `LocShadowVN/CaramOS-testing` (bấm **Create the first page** một lần trên giao diện GitHub), có thể đẩy toàn bộ các trang trong `docs/wiki/` lên GitHub Wiki bằng 3 lệnh:
-
-```bash
-git clone https://github.com/LocShadowVN/CaramOS-testing.wiki.git /tmp/caramos-wiki
-cp docs/wiki/*.md /tmp/caramos-wiki/
-cd /tmp/caramos-wiki && git add . && git commit -m "docs(wiki): add Vietnamese install guides for Desktop, Education, Server" && git push
-```
