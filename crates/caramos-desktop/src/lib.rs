@@ -14,6 +14,7 @@
 //! với bảng màu chuẩn Vietnam Linux Family (xanh rừng `#1f4f32`, giấy kem `#f7f3e9`, cam khế `#f59f22`)
 //! và phông chữ Be Vietnam Pro.
 
+pub mod de_settings;
 pub mod deb_pkg;
 pub mod task_monitor;
 

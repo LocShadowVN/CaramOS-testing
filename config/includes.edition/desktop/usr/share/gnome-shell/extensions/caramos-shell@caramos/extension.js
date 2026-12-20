@@ -152,6 +152,8 @@ class CaramHelpIndicator extends PanelMenu.Button {
 
         this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
         this._addEntry('App Center CaramOS', ['/usr/local/bin/caramos-app-center']);
+        this._addEntry('Tùy biến & Điều khiển CaramOS', ['/usr/local/bin/caramos-settings']);
+        this._addEntry('Phân tích ổ đĩa & Dọn dẹp', ['/usr/local/bin/caramos-settings', '--page', 'storage']);
         this._addEntry('Trình quản lý tác vụ (Ctrl+Shift+Esc)', ['/usr/local/bin/caramos-task-manager']);
         this._addEntry('Trung tâm cập nhật CaramOS', ['/usr/local/bin/caramos-update-center']);
         this._addEntry('Hướng dẫn làm quen CaramOS', ['/usr/local/bin/caramos-help', '--guide']);

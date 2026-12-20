@@ -850,6 +850,15 @@ fn apply_ota_bundle(bundle_path: &str, new_version: &str) -> Result<(), CaramDes
         }
     }
 
+    // Đồng bộ nguyên tử các tệp cấu hình hệ thống đặt trong /usr/share/caramos/ota-sys/
+    if Path::new("/usr/local/bin/caramos-ui").is_file() {
+        let _ = Command::new("/usr/local/bin/caramos-ui")
+            .arg("sync-ota-sys")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+
     for (bin, args) in [
         ("/usr/bin/dconf", &["update"][..]),
         (
@@ -2102,6 +2111,13 @@ mod tests {
         assert!(validate_ota_entry_path("etc/skel/.face"));
         assert!(validate_ota_entry_path(
             "usr/share/icons/Tela-circle/scalable/apps/distributor-logo.svg"
+        ));
+        assert!(validate_ota_entry_path(
+            "usr/share/caramos/ota-sys/etc/default/earlyoom"
+        ));
+        assert!(validate_ota_tar_entry(
+            "./usr/local/bin/caramos-terminal",
+            "lrwxrwxrwx root/root 0 2026-01-01 00:00 ./usr/local/bin/caramos-terminal -> caramos-ui"
         ));
 
         assert!(should_allow_background_auto_update(

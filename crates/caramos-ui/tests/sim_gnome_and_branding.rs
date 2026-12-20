@@ -250,6 +250,7 @@ fn audits_gnome_shell_extension_css_specificity_js_and_dconf() {
             assert!(raw.contains("menu-arrow-rise=(true, 10)"));
             assert!(raw.contains("custom-menu-button-icon-size=26.0"));
             assert!(raw.contains("caramos-task-manager.desktop"));
+            assert!(raw.contains("caramos-settings.desktop"));
         }
     }
     for req in [

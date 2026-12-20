@@ -147,6 +147,10 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Đồng bộ nguyên tử các tệp cấu hình hệ thống OTA từ `/usr/share/caramos/ota-sys/` ra đúng đích
+    SyncOtaSys,
+    /// Kiểm định một gói `.tar.gz` OTA có tương thích ngược với trình cập nhật CaramOS v0.1.0+
+    VerifyOtaBundle { bundle: PathBuf },
     /// Kiểm tra nhanh bản phát hành OTA dạng ANSI trên terminal
     #[command(visible_alias = "updater")]
     Ota {
@@ -1096,6 +1100,40 @@ StartupWMClass=org.caramos.TaskManager
 "##,
         ),
         (
+            "caramos-settings.desktop",
+            r##"[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Tùy biến CaramOS
+GenericName=Trung tâm Tùy biến & Điều khiển CaramOS
+Comment=Tùy chỉnh giao diện Sáng/Tối, màu nhấn, hình nền, phông chữ, thanh tác vụ 3 đảo, đồ họa GTK4, khởi động và dọn ổ đĩa
+Exec=/usr/local/bin/caramos-settings
+Icon=preferences-desktop-theme
+Terminal=false
+Categories=Settings;DesktopSettings;GTK;
+Keywords=tweaks;settings;theme;accent;font;panel;wallpaper;graphics;tuy bien;giao dien;
+StartupNotify=true
+StartupWMClass=org.caramos.Settings
+"##,
+        ),
+        (
+            "caramos-disk-analyzer.desktop",
+            r##"[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Phân tích ổ đĩa CaramOS
+GenericName=Phân tích dung lượng & Dọn dẹp ổ đĩa
+Comment=Xem dung lượng phân vùng, thư mục chiếm nhiều không gian nhất và dọn Thùng rác / bộ đệm (thuần Rust)
+Exec=/usr/local/bin/caramos-settings --page storage
+Icon=drive-harddisk
+Terminal=false
+Categories=System;Utility;Filesystem;
+Keywords=disk;storage;baobab;usage;cleaner;o dia;dung luong;don dep;
+StartupNotify=true
+StartupWMClass=org.caramos.Settings
+"##,
+        ),
+        (
             "caramos-help.desktop",
             r##"[Desktop Entry]
 Type=Application
@@ -1389,6 +1427,8 @@ fn main() -> ExitCode {
         Commands::EducationLang { mode } => system_guards::run_education_lang(&mode),
         Commands::Memory { json, top, compact } => memory::run_memory_command(json, top, compact),
         Commands::GraphicsEnv { json } => graphics_env::run_graphics_env_command(json),
+        Commands::SyncOtaSys => system_guards::run_sync_ota_sys(),
+        Commands::VerifyOtaBundle { bundle } => system_guards::run_verify_ota_bundle(&bundle),
         Commands::Ota { endpoint, dry_run } => run_ota_tui(&endpoint, dry_run),
     };
 
@@ -1499,6 +1539,14 @@ mod tests {
         assert!(dir
             .path()
             .join("usr/share/applications/caramos-accent-picker.desktop")
+            .is_file());
+        assert!(dir
+            .path()
+            .join("usr/share/applications/caramos-settings.desktop")
+            .is_file());
+        assert!(dir
+            .path()
+            .join("usr/share/applications/caramos-disk-analyzer.desktop")
             .is_file());
         let ldm = fs::read_to_string(
             dir.path()

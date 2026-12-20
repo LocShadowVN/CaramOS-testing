@@ -733,6 +733,8 @@ fn run_whitelisted_action(name: &str) -> Result<(), CaramUiError> {
         "help" => spawn_detached("/usr/local/bin/caramos-help", &[]),
         "guide" => spawn_detached("/usr/local/bin/caramos-help", &["--guide"]),
         "accent" => spawn_detached("/usr/local/bin/caramos-help", &["--accent-picker"]),
+        "tweaks" => spawn_detached("/usr/local/bin/caramos-settings", &[]),
+        "storage" => spawn_detached("/usr/local/bin/caramos-settings", &["--page", "storage"]),
         "restore-look" => spawn_detached("/usr/local/bin/caramos-ui", &["restore-look"]),
         "settings" => match de {
             DesktopEnv::Gnome => spawn_detached("gnome-control-center", &[]),
@@ -1196,6 +1198,8 @@ session   optional  pam_gnome_keyring.so auto_start
 /// Đảm bảo mọi tài khoản người dùng thật (kể cả tài khoản tạo thêm sau khi cài đặt) đều có quyền `input,lotus`
 /// và bật sẵn `fcitx5-lotus-server@<user>.service` mà không chặn luồng khởi động hoặc hỏi Polkit 2 lần (#64, #65).
 pub fn run_ensure_lotus_users() -> Result<(), CaramUiError> {
+    // Đồng bộ trước cấu hình OTA đã giải nén vào /usr/share/caramos/ota-sys trước khi mở phiên đồ họa
+    crate::system_guards::sync_ota_sys_best_effort();
     let _ = run_quiet("groupadd", &["-f", "lotus"]);
     let passwd = fs::read_to_string("/etc/passwd").map_err(|e| CaramUiError::Io {
         context: "Đọc /etc/passwd".to_string(),

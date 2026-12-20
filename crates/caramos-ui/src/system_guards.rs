@@ -1,5 +1,5 @@
 use crate::control::{cmd_stdout, gset, run_quiet, user_home, SYS_PATH};
-use crate::{atomic_write_bytes, CaramUiError};
+use crate::{atomic_write_bytes, atomic_write_bytes_with_mode, CaramUiError};
 use std::env;
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
@@ -80,6 +80,8 @@ fn read_current_edition() -> String {
 /// người dùng đã vào desktop ≥ 60s (hoặc server chạy ổn định ≥ 60s).
 /// Nếu máy treo màn hình đen trước mốc này, lần bật sau GRUB tự hiện menu cứu hộ 30s.
 pub fn run_boot_success() -> Result<(), CaramUiError> {
+    // Đồng bộ cấu hình hệ thống OTA (staging trong /usr/share/caramos/ota-sys) cho mọi bản (gồm cả Server)
+    sync_ota_sys_best_effort();
     if Path::new(BOOT_SUCCESS_FLAG).exists() {
         return Ok(());
     }
@@ -1030,6 +1032,298 @@ pub fn run_education_lang(mode: &str) -> Result<(), CaramUiError> {
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Đồng bộ cấu hình hệ thống OTA tương thích ngược (v0.1.0 / v0.1.2-testing.2 → mới hơn)
+// ---------------------------------------------------------------------------
+
+/// Danh sách vùng cho phép gốc từ `v0.1.0` của `caramos-update-center`.
+/// Mọi gói `caramos-ota-bundle-*.tar.gz` phát hành từ CI phải nằm gọn trong tập tiền tố này
+/// để các máy đang chạy `v0.1.0`, `v0.1.1`, `v0.1.2-testing.1`, `v0.1.2-testing.2` cập nhật OTA
+/// thành công mà không bị lỗi "Gói OTA chứa mục ngoài vùng cho phép của CaramOS".
+pub const LEGACY_V010_OTA_ALLOWED_PREFIXES: &[&str] = &[
+    "usr/local/bin/caramos-",
+    "usr/share/backgrounds/caramos/",
+    "usr/share/backgrounds/caramos-login.png",
+    "usr/share/cinnamon-background-properties/caramos.xml",
+    "usr/share/gnome-background-properties/caramos.xml",
+    "usr/share/pixmaps/caramos-",
+    "usr/share/icons/hicolor/",
+    "usr/share/applications/caramos-",
+    "usr/share/cinnamon/applets/caramos-",
+    "usr/share/cinnamon/styles.d/",
+    "usr/share/gnome-shell/extensions/caramos-shell@caramos/",
+    "usr/share/themes/CaramOS-",
+    "usr/share/themes/Cinnamon-Delight",
+    "usr/share/glib-2.0/schemas/",
+    "usr/share/locale/vi/LC_MESSAGES/caramos-",
+    "usr/share/caramos/",
+    "usr/share/caramos-app-center/",
+    "usr/share/plymouth/themes/caramos/",
+    "usr/share/polkit-1/actions/org.caramos.policy",
+    "usr/share/cups/usb/caramos-",
+    "usr/lib/udev/rules.d/",
+    "usr/lib/systemd/system/caramos-",
+    "usr/lib/systemd/system/grub-common.service.d/caramos-",
+    "usr/lib/systemd/user/caramos-",
+    "etc/dconf/db/local.d/",
+    "etc/fastfetch/",
+    "etc/xdg/fastfetch/",
+    "etc/xdg/xfce4/",
+    "etc/xdg/caramos-xfce/",
+    "etc/xdg/autostart/caramos-",
+    "etc/calamares/branding/caramos/",
+    "etc/lightdm/",
+    "etc/gdm3/",
+    "etc/environment.d/60-caramos-",
+    "etc/X11/Xsession.d/61caramos-",
+    "etc/ssh/sshd_config.d/60-caramos-",
+    "etc/default/grub.d/",
+    "etc/kernel/postinst.d/99-caramos-limine",
+    "etc/kernel/postrm.d/99-caramos-limine",
+    "etc/systemd/zram-generator.conf",
+    "etc/profile.d/caramos-",
+    "boot/grub/themes/caramos/",
+    "boot/limine/",
+    "etc/caramos-version",
+    "etc/caramos-release",
+    "etc/caramos-edition",
+    "etc/caramos-bootloader",
+    "etc/caramos-report-url",
+    "etc/caramos-freeze.conf",
+    "etc/initramfs-tools/hooks/caramos-freeze",
+    "etc/initramfs-tools/scripts/init-bottom/caramos-freeze",
+    "usr/share/xfce4/helpers/caramos-terminal.desktop",
+];
+
+/// Danh sách trắng các tệp cấu hình hệ thống được đóng gói trong `/usr/share/caramos/ota-sys/`
+/// để tương thích ngược tuyệt đối với `caramos-update-center` phiên bản cũ, sau đó được
+/// `caramos-ui sync-ota-sys` cài đặt nguyên tử vào đúng đích hệ thống.
+const OTA_SYS_SYNC_MAP: &[(&str, u32)] = &[
+    ("etc/default/earlyoom", 0o644),
+    ("etc/modprobe.d/60-caramos-legacy-bios.conf", 0o644),
+    ("etc/sysctl.d/60-caramos-memory.conf", 0o644),
+    ("etc/systemd/journald.conf.d/60-caramos-ram.conf", 0o644),
+    ("etc/xdg/mimeapps.list", 0o644),
+    ("etc/skel/.face", 0o644),
+    (
+        "usr/share/icons/Tela-circle/scalable/apps/caramos-logo.svg",
+        0o644,
+    ),
+    (
+        "usr/share/icons/Tela-circle/scalable/apps/distributor-logo.svg",
+        0o644,
+    ),
+    (
+        "usr/share/icons/Tela-circle/scalable/places/start-here.svg",
+        0o644,
+    ),
+];
+
+fn normalize_ota_path(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim_end_matches(['\n', '\r']);
+    if trimmed.is_empty() || trimmed.contains('\0') || trimmed.contains('\\') {
+        return None;
+    }
+    let rel = trimmed.strip_prefix("./").unwrap_or(trimmed);
+    if rel.starts_with('/') || rel.split('/').any(|seg| seg == "..") {
+        return None;
+    }
+    Some(rel)
+}
+
+pub(crate) fn validate_legacy_ota_path(raw: &str) -> bool {
+    let Some(rel) = normalize_ota_path(raw) else {
+        return false;
+    };
+    if rel.is_empty() || rel == "." {
+        return true;
+    }
+    if let Some(dir) = rel.strip_suffix('/') {
+        let with_slash = format!("{}/", dir);
+        return LEGACY_V010_OTA_ALLOWED_PREFIXES
+            .iter()
+            .any(|p| p.starts_with(&with_slash) || with_slash.starts_with(p));
+    }
+    LEGACY_V010_OTA_ALLOWED_PREFIXES
+        .iter()
+        .any(|p| rel.starts_with(p))
+}
+
+pub(crate) fn validate_legacy_ota_tar_entry(name: &str, verbose_line: &str) -> bool {
+    let kind = verbose_line.chars().next().unwrap_or('?');
+    if !validate_legacy_ota_path(name) {
+        return false;
+    }
+    match kind {
+        '-' | 'd' => true,
+        'l' => {
+            let Some((_, raw_target)) = verbose_line.rsplit_once(" -> ") else {
+                return false;
+            };
+            let target = raw_target.trim();
+            if target.is_empty()
+                || target.starts_with('/')
+                || target.contains('\\')
+                || target.contains('\0')
+                || target.split('/').any(|seg| seg == "..")
+            {
+                return false;
+            }
+            let Some(rel_name) = normalize_ota_path(name) else {
+                return false;
+            };
+            let resolved = match rel_name.rsplit_once('/') {
+                Some((parent, _)) => format!("{}/{}", parent, target),
+                None => target.to_string(),
+            };
+            validate_legacy_ota_path(&resolved)
+        }
+        _ => false,
+    }
+}
+
+fn tar_list_entries(args: &[&str], bundle: &Path) -> Result<Vec<String>, CaramUiError> {
+    let out = Command::new("tar")
+        .arg("--quoting-style=literal")
+        .args(args)
+        .arg(bundle)
+        .env("LC_ALL", "C.UTF-8")
+        .output()
+        .map_err(|e| CaramUiError::Io {
+            context: format!("Chạy tar kiểm tra '{}'", bundle.display()),
+            source: e,
+        })?;
+    if !out.status.success() {
+        return Err(CaramUiError::SystemCommand(format!(
+            "tar thất bại với '{}': {}",
+            bundle.display(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(ToString::to_string)
+        .collect())
+}
+
+/// Kiểm định một gói `caramos-ota-bundle-*.tar.gz` thực tế xem 100% mục bên trong có tương thích
+/// ngược với trình cập nhật `v0.1.0`..`v0.1.2-testing.2` hay không.
+pub fn run_verify_ota_bundle(bundle: &Path) -> Result<(), CaramUiError> {
+    if !bundle.is_file() {
+        return Err(CaramUiError::InvalidArgs(format!(
+            "Không tìm thấy tệp gói OTA '{}'",
+            bundle.display()
+        )));
+    }
+    let names = tar_list_entries(&["-tzf"], bundle)?;
+    let verbose = tar_list_entries(&["-tvzf"], bundle)?;
+    if names.len() != verbose.len() {
+        return Err(CaramUiError::SystemCommand(
+            "Danh sách tệp trong gói OTA không nhất quán giữa -tzf và -tvzf".to_string(),
+        ));
+    }
+    let mut bad: Vec<String> = Vec::new();
+    for (name, line) in names.iter().zip(verbose.iter()) {
+        if !validate_legacy_ota_tar_entry(name, line) {
+            bad.push(format!("{} ({})", name, line));
+        }
+    }
+    if !bad.is_empty() {
+        return Err(CaramUiError::InvalidArgs(format!(
+            "Gói OTA '{}' chứa {} mục nằm ngoài danh sách cho phép v0.1.0..v0.1.2-testing.2 (hãy chuyển vào usr/share/caramos/ota-sys/): {}",
+            bundle.display(),
+            bad.len(),
+            bad.join("; ")
+        )));
+    }
+    println!(
+        "[OK] Gói OTA '{}' ({} mục) tương thích ngược 100% với CaramOS v0.1.0+",
+        bundle.display(),
+        names.len()
+    );
+    Ok(())
+}
+
+/// Đồng bộ nguyên tử các tệp trong `<root>/usr/share/caramos/ota-sys/` ra đúng đích hệ thống
+/// và đảm bảo liên kết bộ sinh môi trường đồ họa `60-caramos-graphics`.
+pub(crate) fn sync_ota_sys_in(root: &Path) -> Result<usize, CaramUiError> {
+    let stage_dir = root.join("usr/share/caramos/ota-sys");
+    let mut updated = 0usize;
+
+    if stage_dir.is_dir() {
+        for &(rel, mode) in OTA_SYS_SYNC_MAP {
+            let src = stage_dir.join(rel);
+            let Ok(meta) = fs::symlink_metadata(&src) else {
+                continue;
+            };
+            if !meta.file_type().is_file() {
+                continue;
+            }
+            let bytes = fs::read(&src).map_err(|e| CaramUiError::Io {
+                context: format!("Đọc tệp staging OTA '{}'", src.display()),
+                source: e,
+            })?;
+            let dst = root.join(rel);
+            let same = fs::read(&dst).map(|cur| cur == bytes).unwrap_or(false);
+            if !same {
+                atomic_write_bytes_with_mode(&dst, &bytes, mode)?;
+                updated += 1;
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    {
+        let edition = fs::read_to_string(root.join("etc/caramos-edition"))
+            .ok()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "desktop".to_string());
+        if edition != "server" && root.join("usr/local/bin/caramos-ui").is_file() {
+            let gen_dir = root.join("usr/lib/systemd/user-environment-generators");
+            let gen_link = gen_dir.join("60-caramos-graphics");
+            let desired = Path::new("/usr/local/bin/caramos-ui");
+            let already_ok = fs::read_link(&gen_link)
+                .map(|cur| cur == desired)
+                .unwrap_or(false);
+            if !already_ok {
+                fs::create_dir_all(&gen_dir).map_err(|e| CaramUiError::Io {
+                    context: format!("Tạo thư mục '{}'", gen_dir.display()),
+                    source: e,
+                })?;
+                let _ = fs::remove_file(&gen_link);
+                std::os::unix::fs::symlink(desired, &gen_link).map_err(|e| CaramUiError::Io {
+                    context: format!("Tạo liên kết '{}'", gen_link.display()),
+                    source: e,
+                })?;
+                updated += 1;
+            }
+        }
+    }
+
+    Ok(updated)
+}
+
+pub fn run_sync_ota_sys() -> Result<(), CaramUiError> {
+    let changed = sync_ota_sys_in(Path::new("/"))?;
+    if changed > 0 {
+        let _ = run_quiet("sysctl", &["--system"]);
+        let _ = run_quiet("systemctl", &["daemon-reload"]);
+        if Path::new("/usr/share/icons/Tela-circle").is_dir() {
+            let _ = run_quiet(
+                "gtk-update-icon-cache",
+                &["-f", "-q", "/usr/share/icons/Tela-circle"],
+            );
+        }
+        let _ = run_quiet("update-desktop-database", &["/usr/share/applications"]);
+    }
+    Ok(())
+}
+
+pub fn sync_ota_sys_best_effort() {
+    let _ = run_sync_ota_sys();
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod tests {
@@ -1146,5 +1440,109 @@ mod tests {
             .unwrap()
             .contains("export LANGUAGE=en_US:en"));
         assert!(render_education_locale("fr").is_err());
+    }
+
+    #[test]
+    fn sync_ota_sys_copies_whitelisted_files_and_installs_graphics_generator_link() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("usr/local/bin")).unwrap();
+        fs::write(root.join("usr/local/bin/caramos-ui"), b"bin").unwrap();
+        fs::create_dir_all(root.join("etc")).unwrap();
+        fs::write(root.join("etc/caramos-edition"), b"desktop\n").unwrap();
+
+        let stage = root.join("usr/share/caramos/ota-sys");
+        fs::create_dir_all(stage.join("etc/default")).unwrap();
+        fs::create_dir_all(stage.join("etc/xdg")).unwrap();
+        fs::create_dir_all(stage.join("etc/modprobe.d")).unwrap();
+        fs::write(
+            stage.join("etc/default/earlyoom"),
+            b"EARLYOOM_ARGS=\"-r 0\"\n",
+        )
+        .unwrap();
+        fs::write(
+            stage.join("etc/xdg/mimeapps.list"),
+            b"[Default Applications]\napplication/x-deb=caramos-deb-installer.desktop;\n",
+        )
+        .unwrap();
+        fs::write(
+            stage.join("etc/modprobe.d/60-caramos-legacy-bios.conf"),
+            b"blacklist floppy\n",
+        )
+        .unwrap();
+        // Tệp ngoài danh sách trắng tuyệt đối không được sao chép ra hệ thống
+        fs::write(stage.join("etc/shadow"), b"nope").unwrap();
+
+        let first = sync_ota_sys_in(root).unwrap();
+        assert_eq!(first, 4); // 3 tệp + 1 symlink 60-caramos-graphics
+        assert!(root.join("etc/default/earlyoom").is_file());
+        assert!(root.join("etc/xdg/mimeapps.list").is_file());
+        assert!(root
+            .join("etc/modprobe.d/60-caramos-legacy-bios.conf")
+            .is_file());
+        assert!(!root.join("etc/shadow").exists());
+        assert_eq!(
+            fs::read_link(
+                root.join("usr/lib/systemd/user-environment-generators/60-caramos-graphics")
+            )
+            .unwrap(),
+            PathBuf::from("/usr/local/bin/caramos-ui")
+        );
+
+        // Chạy lần 2 phải idempotent (0 thay đổi)
+        let second = sync_ota_sys_in(root).unwrap();
+        assert_eq!(second, 0);
+    }
+
+    #[test]
+    fn verify_ota_bundle_accepts_staged_ota_sys_and_rejects_legacy_disallowed_paths() {
+        let dir = tempdir().unwrap();
+        let good_stage = dir.path().join("good");
+        fs::create_dir_all(good_stage.join("usr/local/bin")).unwrap();
+        fs::create_dir_all(good_stage.join("usr/share/caramos/ota-sys/etc/default")).unwrap();
+        fs::write(good_stage.join("usr/local/bin/caramos-ui"), b"ui").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(
+            "caramos-ui",
+            good_stage.join("usr/local/bin/caramos-terminal"),
+        )
+        .unwrap();
+        fs::write(
+            good_stage.join("usr/share/caramos/ota-sys/etc/default/earlyoom"),
+            b"ok\n",
+        )
+        .unwrap();
+        let good_tar = dir.path().join("good.tar.gz");
+        let st = Command::new("tar")
+            .args([
+                "--hard-dereference",
+                "-czf",
+                &good_tar.to_string_lossy(),
+                "-C",
+                &good_stage.to_string_lossy(),
+                ".",
+            ])
+            .status()
+            .unwrap();
+        assert!(st.success());
+        run_verify_ota_bundle(&good_tar).unwrap();
+
+        let bad_stage = dir.path().join("bad");
+        fs::create_dir_all(bad_stage.join("etc/default")).unwrap();
+        fs::write(bad_stage.join("etc/default/earlyoom"), b"bad-at-root\n").unwrap();
+        let bad_tar = dir.path().join("bad.tar.gz");
+        let st2 = Command::new("tar")
+            .args([
+                "--hard-dereference",
+                "-czf",
+                &bad_tar.to_string_lossy(),
+                "-C",
+                &bad_stage.to_string_lossy(),
+                ".",
+            ])
+            .status()
+            .unwrap();
+        assert!(st2.success());
+        assert!(run_verify_ota_bundle(&bad_tar).is_err());
     }
 }

@@ -26,7 +26,7 @@
 
 | Phiên bản (`EDITION`) | Môi trường | Trình cài đặt | Đối tượng & điểm nổi bật |
 |---|---|---|---|
-| `desktop` | **GNOME Wayland** (`gdm3`) | Calamares Qt6 (XWayland) | Máy cá nhân & văn phòng hiện đại: thanh tác vụ 3 đảo nổi thích ứng Sáng/Tối (`dash-to-panel` + `caramos-shell@caramos`), `kimpanel` + Fcitx5 Lotus `text-input-v3`, mẫu tài liệu Office, **Việt Nam mỗi ngày**, `baobab` & `simple-scan`. |
+| `desktop` | **GNOME Wayland** (`gdm3`) | Calamares Qt6 (XWayland) | Máy cá nhân & văn phòng hiện đại: thanh tác vụ 3 đảo nổi thích ứng Sáng/Tối (`dash-to-panel` + `caramos-shell@caramos`), `kimpanel` + Fcitx5 Lotus `text-input-v3`, mẫu tài liệu Office, **Việt Nam mỗi ngày**, **Tùy biến & Phân tích ổ đĩa thuần Rust (`caramos-settings` thay `gnome-tweaks` & `baobab`)**, **Trình quản lý tác vụ (`caramos-task-manager`)** & `simple-scan`. |
 | `education` | **XFCE 3 cụm đảo** (`lightdm`) | Calamares Qt6 | Máy cấu hình thấp (RAM 2 GB) & phòng máy trường học: **Đóng băng ổ đĩa (`caramos-freeze` overlayfs)**, **Cài đặt đồng loạt qua mạng LAN (`caramos-netboot` Proxy-DHCP)**, **Veyon**, *Khôi phục giao diện CaramOS* và chuyển đổi nhanh *Tiếng Việt ↔ Tiếng Anh (SGK Tin học)*. |
 | `server` | **Headless Debian 13** (0 gói GUI) | **`caramos-server-install`** (TUI thuần Rust) | Máy chủ & hạ tầng doanh nghiệp: CLI **`caramos-server`**, OpenSSH hardened (tự sinh khóa riêng), UFW, fail2ban, **Cockpit Web UI (`:9090`) + Podman**, WireGuard, Restic, SMART/NVMe và máy chủ phát cài LAN PXE (`caramos-netboot`). |
 
@@ -53,7 +53,7 @@
 |---|---|---|
 | `crates/caramos-ctl` | `caramos-ctl`<br>`caramos-server-install`<br>`caramos-server`<br>`caramos-netboot` | Điều phối `mmdebstrap` đa phiên bản (`--edition`, `--bootloader grub\|limine`), trình cài TUI Server, CLI quản trị máy chủ `caramos-server` và máy chủ phát cài LAN PXE/iPXE Proxy-DHCP + HTTP thuần Rust. |
 | `crates/caramos-ui` | `caramos-ui` | Dựng overlay thương hiệu GRUB/Limine/Plymouth/Calamares, điều khiển đa DE (GNOME/XFCE/Server), vòng đời Live/Post-Install, `boot-success`, `sound-level-guard`, `sync-limine`, `daily-wallpaper`, `restore-look`, `education-lang` và OTA CLI. |
-| `crates/caramos-desktop` | `caramos-app-center`<br>`caramos-driver-check`<br>`caramos-update-center`<br>`caramos-help`<br>`caramos-freeze`<br>`caramos-netboot-gui` | 6 ứng dụng GTK4 + libadwaita thuần Rust: App Center, Kiểm tra Driver/máy in, Trung tâm cập nhật OTA, Góp ý & Hỗ trợ, Đóng băng ổ đĩa phòng máy (`overlayfs`) và Giao diện phát cài qua mạng LAN. |
+| `crates/caramos-desktop` | `caramos-app-center`<br>`caramos-driver-check`<br>`caramos-update-center`<br>`caramos-help`<br>`caramos-task-manager`<br>`caramos-settings`<br>`caramos-freeze`<br>`caramos-netboot-gui` | 8 ứng dụng GTK4 + libadwaita thuần Rust: App Center (kèm cài `.deb` đồ họa & Quản lý gói APT/Flatpak), Kiểm tra Driver/máy in, Trung tâm cập nhật OTA, Góp ý & Hỗ trợ, Trình quản lý tác vụ, Trung tâm Tùy biến & Phân tích ổ đĩa (`caramos-settings` thay `gnome-tweaks` & `baobab`), Đóng băng ổ đĩa phòng máy (`overlayfs`) và Giao diện phát cài qua mạng LAN. |
 | `crates/caramos-capt` | `caramos-capt` *(công cụ dev/test)* | Thay thế hoàn toàn các script Python cũ cho `printer-driver-captdriver`: giả lập máy in USB/IP Canon LBP2900 (CAPT + Hi-SCoA), khớp PPD IEEE 1284 và theo dõi upstream. |
 
 ---

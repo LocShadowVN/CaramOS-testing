@@ -1870,9 +1870,22 @@ fn configure_fastfetch_caramos_logo(rootfs: &Path, version: &str) -> Result<(), 
         atomic_write_file(&rootfs.join(rel), fastfetch_cfg.as_bytes())?;
     }
 
-    // Tạo lệnh tương thích `neofetch` gọi thẳng `fastfetch` để người dùng quen lệnh cũ vẫn thấy logo khế vàng
-    let neofetch_shim = b"#!/bin/sh\nexec /usr/bin/fastfetch \"$@\"\n";
-    atomic_write_file_mode(&rootfs.join("usr/local/bin/neofetch"), neofetch_shim, 0o755)?;
+    // Tạo symlink `neofetch -> /usr/bin/fastfetch` (không qua /bin/sh) để người dùng quen lệnh cũ vẫn thấy logo khế vàng
+    let neofetch_link = rootfs.join("usr/local/bin/neofetch");
+    if let Some(parent) = neofetch_link.parent() {
+        fs::create_dir_all(parent).map_err(|e| CaramCtlError::Io {
+            context: format!("Tạo thư mục '{}'", parent.display()),
+            source: e,
+        })?;
+    }
+    let _ = fs::remove_file(&neofetch_link);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("/usr/bin/fastfetch", &neofetch_link).map_err(|e| {
+        CaramCtlError::Io {
+            context: format!("Tạo liên kết neofetch '{}'", neofetch_link.display()),
+            source: e,
+        }
+    })?;
     Ok(())
 }
 
@@ -3424,7 +3437,10 @@ mod tests {
         assert!(ff_cfg.contains("\"disableLinewrap\": true"));
         assert!(ff_cfg.contains("\"modules\""));
         assert!(ff_cfg.contains("\"os\""));
-        assert!(work.join("rootfs/usr/local/bin/neofetch").is_file());
+        assert_eq!(
+            fs::read_link(work.join("rootfs/usr/local/bin/neofetch")).unwrap(),
+            PathBuf::from("/usr/bin/fastfetch")
+        );
         let install_entry =
             fs::read_to_string(work.join("rootfs/usr/share/applications/install-caramos.desktop"))
                 .unwrap();

@@ -45,3 +45,7 @@ path = "src/bin/caramos_netboot_gui.rs"
 [[bin]]
 name = "caramos-task-manager"
 path = "src/bin/caramos_task_manager.rs"
+
+[[bin]]
+name = "caramos-settings"
+path = "src/bin/caramos_settings.rs"

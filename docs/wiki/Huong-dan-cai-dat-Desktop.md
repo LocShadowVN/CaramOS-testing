@@ -109,6 +109,11 @@ Khi đăng nhập vào CaramOS vừa cài trên ổ cứng:
    - Thẻ **Hiệu năng**: biểu đồ thời gian thực 60 giây kiểu Windows 10/11 cho CPU (có chế độ xem từng nhân logic), Bộ nhớ & ZRAM (có nút **Dồn RAM ngay**), Ổ đĩa (I/O + SMART + nhiệt độ), Mạng (RX/TX + IPv4), GPU.
    - Thẻ **Khởi động cùng máy**: bật/tắt ứng dụng chạy nền khi đăng nhập.
    - Thẻ **Dịch vụ & Tối ưu**: kiểm tra nhanh `ZRAM`, `earlyoom`, `PipeWire`, `CUPS`, dọn thùng rác và dồn RAM 1 chạm.
+6. **Tùy biến & Điều khiển CaramOS (`caramos-settings` — thay `gnome-tweaks` & `baobab`):**
+   - **Giao diện & Màu sắc:** chuyển nhanh Sáng/Tối, 8 màu nhấn thực vật Việt Nam + mã `#RRGGBB`, bộ hình nền 2K CaramOS & **Việt Nam mỗi ngày**, phông chữ `Be Vietnam Pro` / cỡ chữ / tỷ lệ / khử răng cưa.
+   - **Thanh tác vụ & Cửa sổ:** chuyển 3 cụm đảo Giữa ↔ Trái, cỡ thanh, biểu tượng Màn hình nền (Home/Thùng rác/Ổ đĩa), nút cửa sổ Windows ↔ macOS, khôi phục mặc định 1 chạm.
+   - **Đồ họa & Hiệu năng:** xem phần cứng & tùy chỉnh chế độ kết xuất GTK4 (`Tự động` / `An toàn Cairo` / `Tăng tốc OpenGL`), chế độ nguồn và Ánh sáng đêm.
+   - **Ổ đĩa & Dọn dẹp:** tổng quan dung lượng phân vùng, phân tích thư mục chiếm chỗ nhất (đi sâu từng cấp) và dọn Thùng rác / ảnh thu nhỏ thuần Rust.
 
 ---
 

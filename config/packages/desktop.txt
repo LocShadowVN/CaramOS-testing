@@ -39,7 +39,7 @@ zenity
 cups-pk-helper
 gdm3
 gnome-console
-gnome-tweaks
+# Tùy biến giao diện, phông chữ, cửa sổ & khởi động dùng bản thuần Rust (caramos-settings thay gnome-tweaks Python GTK3)
 gnome-shell-extension-dash-to-panel
 gnome-shell-extension-arc-menu
 gnome-shell-extension-desktop-icons-ng
@@ -81,7 +81,7 @@ gnome-calculator
 lm-sensors
 smartmontools
 gnome-text-editor
-baobab
+# Phân tích dung lượng ổ đĩa & dọn dẹp dùng bản thuần Rust (caramos-settings --page storage thay baobab)
 simple-scan
 celluloid
 evince

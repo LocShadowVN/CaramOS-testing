@@ -88,6 +88,8 @@ fn zero_python_files_and_no_python_invocations_in_captdriver_or_site() {
         "packagekit",
         "evolution-data-server",
         "orca",
+        "gnome-tweaks",
+        "baobab",
     ] {
         assert!(
             !desktop_lines.contains(&bloat),
@@ -146,6 +148,12 @@ fn zero_python_files_and_no_python_invocations_in_captdriver_or_site() {
     )
     .unwrap();
     assert!(server_motd.contains("/usr/local/bin/caramos-server motd"));
+
+    // Đảm bảo quy trình đóng gói OTA trong CI giữ 100% tương thích ngược với v0.1.0..v0.1.2-testing.2
+    let ci_yml = fs::read_to_string(root.join(".github/workflows/ci.yml")).unwrap();
+    assert!(ci_yml.contains("usr/share/caramos/ota-sys/"));
+    assert!(ci_yml.contains("verify-ota-bundle"));
+    assert!(ci_yml.contains("caramos-settings"));
 
     let server_pkgs = fs::read_to_string(root.join("config/packages/server.txt")).unwrap();
     for bad_prefix in [

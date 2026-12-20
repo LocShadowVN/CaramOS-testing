@@ -115,7 +115,7 @@ jobs:
               cargo test --workspace --verbose
               cargo build --workspace --release
 
-              for bin in caramos-ctl caramos-ui caramos-server-install caramos-server caramos-netboot caramos-app-center caramos-driver-check caramos-update-center caramos-help caramos-task-manager caramos-freeze caramos-netboot-gui; do
+              for bin in caramos-ctl caramos-ui caramos-server-install caramos-server caramos-netboot caramos-app-center caramos-driver-check caramos-update-center caramos-help caramos-task-manager caramos-settings caramos-freeze caramos-netboot-gui; do
                 cp "/work/target-trixie/release/${bin}" "/work/dist/trixie/${bin}"
                 strip "/work/dist/trixie/${bin}"
                 "/work/dist/trixie/${bin}" --help >/dev/null
@@ -137,19 +137,21 @@ jobs:
               /work/dist/trixie/caramos-ui branding \
                 --output-root /tmp/caramos-ci-branding \
                 --wallpaper-dir config/includes.chroot/usr/share/backgrounds \
-                --assets-dir assets --version-str "0.1.2-testing.3" --width 1280 --height 720
+                --assets-dir assets --version-str "0.1.2-testing.4" --width 1280 --height 720
               test -f /tmp/caramos-ci-branding/boot/grub/themes/caramos/background.png
               test -f /tmp/caramos-ci-branding/boot/grub/themes/caramos/select_c.png
               test -f /tmp/caramos-ci-branding/boot/limine/background.png
               test -f /tmp/caramos-ci-branding/etc/calamares/branding/caramos/show.qml
               test -f /tmp/caramos-ci-branding/usr/share/applications/caramos-deb-installer.desktop
+              test -f /tmp/caramos-ci-branding/usr/share/applications/caramos-settings.desktop
+              test -f /tmp/caramos-ci-branding/usr/share/applications/caramos-disk-analyzer.desktop
 
               for ed in desktop education server; do
                 WORK="/tmp/caramos-ci-${ed}"
                 mkdir -p "${WORK}"
                 /work/dist/trixie/caramos-ctl build \
                   --edition "${ed}" --bootloader grub \
-                  --arch amd64 --version-str "0.1.2-testing.3" \
+                  --arch amd64 --version-str "0.1.2-testing.4" \
                   --work-dir "${WORK}" \
                   --includes-dir config/includes.chroot \
                   --extra-overlay /tmp/caramos-ci-branding \
@@ -161,7 +163,7 @@ jobs:
 
               /work/dist/trixie/caramos-ctl build \
                 --edition desktop --bootloader limine \
-                --arch amd64 --version-str "0.1.2-testing.3" \
+                --arch amd64 --version-str "0.1.2-testing.4" \
                 --work-dir /tmp/caramos-ci-limine \
                 --includes-dir config/includes.chroot \
                 --extra-overlay /tmp/caramos-ci-branding \
@@ -254,7 +256,7 @@ jobs:
               IS_PRE="false"
             fi
           else
-            VER="0.1.2-testing.3"
+            VER="0.1.2-testing.4"
             CHANNEL="testing"
             IS_PRE="true"
           fi
@@ -282,7 +284,7 @@ jobs:
             cp dist/trixie/caramos-ctl dist/trixie/caramos-ui \
                dist/trixie/caramos-app-center dist/trixie/caramos-driver-check \
                dist/trixie/caramos-update-center dist/trixie/caramos-help \
-               dist/trixie/caramos-task-manager \
+               dist/trixie/caramos-task-manager dist/trixie/caramos-settings \
                work/ota-stage/usr/local/bin/
             if [ "${EDITION}" = "education" ]; then
               cp dist/trixie/caramos-freeze dist/trixie/caramos-netboot dist/trixie/caramos-netboot-gui \
@@ -314,11 +316,6 @@ jobs:
             usr/lib/systemd/system/caramos-apt-refresh.service \
             usr/lib/systemd/system/caramos-apt-refresh.timer \
             etc/default/grub.d/60-caramos.cfg \
-            etc/default/earlyoom \
-            etc/modprobe.d/60-caramos-legacy-bios.conf \
-            etc/sysctl.d/60-caramos-memory.conf \
-            etc/systemd/journald.conf.d/60-caramos-ram.conf \
-            etc/xdg/mimeapps.list \
             etc/kernel/postinst.d/99-caramos-limine \
             etc/kernel/postrm.d/99-caramos-limine \
             etc/caramos-report-url; do
@@ -330,6 +327,30 @@ jobs:
               cp -L "config/includes.chroot/${sub}" "work/ota-stage/${sub}"
             fi
           done
+
+          # Đóng gói các cấu hình hệ thống mới hơn v0.1.0 vào usr/share/caramos/ota-sys/
+          # để 100% tương thích ngược với trình cập nhật OTA từ v0.1.0..v0.1.2-testing.2.
+          for ota_sys_sub in \
+            etc/default/earlyoom \
+            etc/modprobe.d/60-caramos-legacy-bios.conf \
+            etc/sysctl.d/60-caramos-memory.conf \
+            etc/systemd/journald.conf.d/60-caramos-ram.conf \
+            etc/xdg/mimeapps.list; do
+            if [ -e "config/includes.chroot/${ota_sys_sub}" ]; then
+              mkdir -p "work/ota-stage/usr/share/caramos/ota-sys/$(dirname "${ota_sys_sub}")"
+              cp -L "config/includes.chroot/${ota_sys_sub}" "work/ota-stage/usr/share/caramos/ota-sys/${ota_sys_sub}"
+            fi
+          done
+          if [ -e work/ota-stage/etc/skel/.face ]; then
+            mkdir -p work/ota-stage/usr/share/caramos/ota-sys/etc/skel
+            mv work/ota-stage/etc/skel/.face work/ota-stage/usr/share/caramos/ota-sys/etc/skel/.face
+            rm -rf work/ota-stage/etc/skel
+          fi
+          if [ -d work/ota-stage/usr/share/icons/Tela-circle ]; then
+            mkdir -p work/ota-stage/usr/share/caramos/ota-sys/usr/share/icons
+            rm -rf work/ota-stage/usr/share/caramos/ota-sys/usr/share/icons/Tela-circle
+            mv work/ota-stage/usr/share/icons/Tela-circle work/ota-stage/usr/share/caramos/ota-sys/usr/share/icons/Tela-circle
+          fi
 
           if [ "${EDITION}" != "server" ]; then
             for usub in \
@@ -357,6 +378,7 @@ jobs:
 
           OTA_TAR="caramos-ota-bundle-${EDITION}-amd64.tar.gz"
           tar --hard-dereference -czf "work/iso-out/${OTA_TAR}" -C work/ota-stage .
+          ./dist/host/caramos-ui verify-ota-bundle "work/iso-out/${OTA_TAR}"
           (cd work/iso-out && sha256sum "${OTA_TAR}" > "${OTA_TAR}.sha256")
           if [ "${EDITION}" = "desktop" ]; then
             cp "work/iso-out/${OTA_TAR}" "work/iso-out/caramos-ota-bundle-amd64.tar.gz"
@@ -391,6 +413,7 @@ jobs:
               --stage-bin ./dist/trixie/caramos-update-center
               --stage-bin ./dist/trixie/caramos-help
               --stage-bin ./dist/trixie/caramos-task-manager
+              --stage-bin ./dist/trixie/caramos-settings
             )
             if [ "${EDITION}" = "education" ]; then
               STAGE_FLAGS+=(
