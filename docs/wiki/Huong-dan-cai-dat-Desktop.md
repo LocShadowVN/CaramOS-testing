@@ -102,7 +102,7 @@ Khi đăng nhập vào CaramOS vừa cài trên ổ cứng:
 
 1. **Hướng dẫn làm quen CaramOS (`caramos-help --guide`):** Tự mở ở lần đầu giúp chọn giao diện Sáng/Tối và xem nhanh phím tắt.
 2. **Kiểm tra Driver (`caramos-driver-check`):** Tự quét Wi-Fi, GPU NVIDIA/AMD/Intel, âm thanh, Bluetooth và máy in USB (hỗ trợ sẵn 25 dòng **Canon CAPT LBP2900/3000/3300...**, HP, Epson, Brother, Samsung). Nếu có gói khuyến nghị (ví dụ driver NVIDIA hoặc Canon CAPT chính hãng), chỉ cần bấm cài 1 lần.
-3. **App Center CaramOS (`caramos-app-center`):** Chọn cài 1 chạm **ONLYOFFICE / CHITUP Office / LibreOffice**, **Google Chrome / Cốc Cốc**, **Zalo**, **Phông chữ Microsoft** và kích hoạt kho **Flathub**.
+3. **App Center & Quản lý gói CaramOS (`caramos-app-center`):** Chọn cài 1 chạm **ONLYOFFICE / CHITUP Office / LibreOffice**, **Google Chrome / Cốc Cốc**, **Zalo**, **Phông chữ Microsoft** và kích hoạt kho **Flathub**. Hỗ trợ **bấm đúp trực tiếp mọi tệp `.deb`** để mở giao diện cài đặt đồ họa (tự kiểm tra & tải phụ thuộc), cùng tab **Quản lý gói** để tìm/cài/gỡ phần mềm APT & Flatpak và dọn gói thừa mà không cần dùng Terminal.
 4. **Cập nhật hệ thống (`caramos-update-center`):** Kiểm tra và cập nhật đồng bộ bản vá CaramOS OTA (có xác thực SHA-256) và gói bảo mật Debian 13.
 5. **Trình quản lý tác vụ (`Ctrl + Shift + Esc`):**
    - Thẻ **Tiến trình**: xem mức dùng CPU/RAM thực (PSS), gom nhóm ứng dụng (như Firefox ESR), tìm kiếm tiếng Việt không dấu, kết thúc tác vụ an toàn.
@@ -117,4 +117,4 @@ Khi đăng nhập vào CaramOS vừa cài trên ổ cứng:
 - **Máy bật Secure Boot không boot được USB hoặc driver NVIDIA không nạp:** Vào BIOS/UEFI tắt tạm **Secure Boot** (hoặc đăng ký MOK key nếu cài driver NVIDIA DKMS).
 - **Máy laptop Windows không thấy ổ cứng NVMe trong Calamares:** Vào BIOS đổi chế độ lưu trữ từ **Intel RST / RAID / VMD** sang **AHCI** (lưu ý chỉnh Windows về Safe Mode trước nếu giữ dual-boot).
 - **Lỡ chỉnh hỏng thanh tác vụ / giao diện:** Nhấn biểu tượng **?** góc phải thanh tác vụ → chọn **Khôi phục giao diện CaramOS** (hoặc chạy `caramos-ui restore-look`).
-- **Kiểm tra RAM chi tiết từ Terminal:** Chạy `caramos-ui memory --top 10`.
+- **Kiểm tra RAM & cấu hình đồ họa tự động (máy BIOS cũ / RAM 4 GB):** Chạy `caramos-ui memory --top 10` và `caramos-ui graphics-env`. Từ bản `0.1.2-testing.3`, bộ sinh môi trường đồ họa thuần Rust (`60-caramos-graphics`) tự động đặt `GSK_RENDERER=cairo` + `GDK_DISABLE=vulkan` cho toàn bộ phiên `systemd --user` (kể cả Nautilus) trên máy BIOS truyền thống, iGPU/driver đời cũ (`nouveau`/`radeon`/`i915` BIOS) hoặc máy ≤ 8.5 GiB RAM để chống treo phiên Wayland.

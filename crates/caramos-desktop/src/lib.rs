@@ -14,6 +14,7 @@
 //! với bảng màu chuẩn Vietnam Linux Family (xanh rừng `#1f4f32`, giấy kem `#f7f3e9`, cam khế `#f59f22`)
 //! và phông chữ Be Vietnam Pro.
 
+pub mod deb_pkg;
 pub mod task_monitor;
 
 use libadwaita as adw;
@@ -132,6 +133,26 @@ headerbar button.flat {
 headerbar button:hover,
 headerbar button.flat:hover {
     background-color: rgba(255, 255, 255, 0.24);
+}
+
+headerbar togglebutton.caramos-hdr-tab {
+    color: rgba(255, 255, 255, 0.92);
+    background-color: rgba(255, 255, 255, 0.12);
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    padding: 4px 14px;
+    font-weight: 600;
+}
+
+headerbar togglebutton.caramos-hdr-tab:hover {
+    background-color: rgba(255, 255, 255, 0.22);
+}
+
+headerbar togglebutton.caramos-hdr-tab:checked {
+    background-color: #fefdf7;
+    color: #1f4f32;
+    border-color: #fefdf7;
+    font-weight: 700;
 }
 
 headerbar windowcontrols button {
@@ -618,7 +639,8 @@ pub fn read_caramos_edition() -> String {
         .unwrap_or_else(|| "desktop".to_string())
 }
 
-const HARDWARE_GPU_DRIVERS: &[&str] = &["i915", "xe", "amdgpu", "radeon", "nouveau", "nvidia"];
+const HARDWARE_GPU_DRIVERS: &[&str] = &["i915", "xe", "amdgpu", "nvidia"];
+const LEGACY_UNSTABLE_GPU_DRIVERS: &[&str] = &["nouveau", "radeon"];
 const CAIRO_MEMORY_THRESHOLD_KIB: u64 = 8 * 1024 * 1024 + 512 * 1024;
 
 pub fn choose_gtk_renderer(
@@ -628,6 +650,12 @@ pub fn choose_gtk_renderer(
 ) -> Option<&'static str> {
     if existing_renderer.is_some_and(|v| !v.trim().is_empty()) {
         return None;
+    }
+    if drm_drivers
+        .iter()
+        .any(|d| LEGACY_UNSTABLE_GPU_DRIVERS.contains(&d.as_str()))
+    {
+        return Some("cairo");
     }
     let has_hw_gpu = drm_drivers
         .iter()
@@ -673,14 +701,28 @@ fn read_mem_total_kib() -> Option<u64> {
     None
 }
 
-/// Bảo vệ mọi ứng dụng GTK4 của CaramOS trên CPU/iGPU đời cũ hoặc máy ≤ 8 GB RAM:
-/// tự đặt `GSK_RENDERER=cairo` trước khi khởi tạo GTK (giảm ~50% RAM và tránh crash OpenGL).
+/// Bảo vệ mọi ứng dụng GTK4 của CaramOS trên CPU/iGPU đời cũ, BIOS cũ hoặc máy ≤ 8.5 GiB RAM:
+/// tự đặt `GSK_RENDERER=cairo` + `GDK_DISABLE=vulkan` trước khi khởi tạo GTK (giảm ~50% RAM và tránh treo Wayland).
 pub fn apply_gtk_renderer_guard() {
     let existing = env::var("GSK_RENDERER").ok();
     let drivers = detect_drm_drivers();
     let mem = read_mem_total_kib();
-    if let Some(renderer) = choose_gtk_renderer(existing.as_deref(), &drivers, mem) {
+    let is_legacy_bios_intel = !Path::new("/sys/firmware/efi").is_dir() && drivers.contains("i915");
+    let chosen = choose_gtk_renderer(existing.as_deref(), &drivers, mem).or_else(|| {
+        if existing.as_deref().is_none_or(|v| v.trim().is_empty()) && is_legacy_bios_intel {
+            Some("cairo")
+        } else {
+            None
+        }
+    });
+    if let Some(renderer) = chosen {
         env::set_var("GSK_RENDERER", renderer);
+        if env::var("GDK_DISABLE")
+            .ok()
+            .is_none_or(|v| v.trim().is_empty())
+        {
+            env::set_var("GDK_DISABLE", "vulkan");
+        }
     }
 }
 
@@ -2603,6 +2645,61 @@ pub fn run_privileged_apt_remove(packages: &[String]) -> Result<(), CaramDesktop
         Err(CaramDesktopError::CommandFailed {
             action: "apt-get remove".to_string(),
             detail: summarize_stderr(&output.stderr, "Gỡ gói APT thất bại"),
+        })
+    }
+}
+
+pub fn run_privileged_apt_autoremove() -> Result<(), CaramDesktopError> {
+    let output = Command::new("apt-get")
+        .env(
+            "PATH",
+            "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        )
+        .env("DEBIAN_FRONTEND", "noninteractive")
+        .args(["-o", "DPkg::Lock::Timeout=120", "autoremove", "-y"])
+        .output()
+        .map_err(|e| CaramDesktopError::SpawnFailed {
+            binary: "apt-get".to_string(),
+            source: e,
+        })?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(CaramDesktopError::CommandFailed {
+            action: "apt-get autoremove".to_string(),
+            detail: summarize_stderr(&output.stderr, "Dọn gói thừa thất bại"),
+        })
+    }
+}
+
+pub fn run_privileged_apt_fix_broken() -> Result<(), CaramDesktopError> {
+    let _ = Command::new("dpkg")
+        .env(
+            "PATH",
+            "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        )
+        .env("DEBIAN_FRONTEND", "noninteractive")
+        .args(["--configure", "-a"])
+        .output();
+
+    let output = Command::new("apt-get")
+        .env(
+            "PATH",
+            "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        )
+        .env("DEBIAN_FRONTEND", "noninteractive")
+        .args(["-o", "DPkg::Lock::Timeout=120", "install", "-f", "-y"])
+        .output()
+        .map_err(|e| CaramDesktopError::SpawnFailed {
+            binary: "apt-get".to_string(),
+            source: e,
+        })?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(CaramDesktopError::CommandFailed {
+            action: "apt-get install -f".to_string(),
+            detail: summarize_stderr(&output.stderr, "Sửa lỗi gói phụ thuộc thất bại"),
         })
     }
 }

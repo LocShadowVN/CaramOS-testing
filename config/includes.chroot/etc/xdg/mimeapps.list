@@ -5,6 +5,8 @@ x-scheme-handler/https=google-chrome.desktop;firefox-esr.desktop;
 x-scheme-handler/about=google-chrome.desktop;firefox-esr.desktop;
 x-scheme-handler/unknown=google-chrome.desktop;firefox-esr.desktop;
 x-scheme-handler/caramos-app=caramos-app-center-link.desktop;
+application/vnd.debian.binary-package=caramos-deb-installer.desktop;
+application/x-deb=caramos-deb-installer.desktop;
 
 application/pdf=org.gnome.Evince.desktop;
 image/jpeg=org.gnome.Loupe.desktop;org.gnome.eog.desktop;

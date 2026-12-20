@@ -11,7 +11,7 @@ use tempfile::NamedTempFile;
 use walkdir::WalkDir;
 
 #[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{symlink, PermissionsExt};
 
 fn download_archive(url: &str, dir: &Path) -> Result<PathBuf, String> {
     let agent = ureq::AgentBuilder::new()
@@ -584,12 +584,19 @@ installEFIFallback: true
         bootloader_conf.as_bytes(),
     )?;
 
-    // Thay script `bootloader-config` đòi mạng của calamares-settings-debian bằng trình cài GRUB ngoại tuyến Rust
-    if rootfs.join("usr/sbin/bootloader-config").exists() {
-        let offline_bootloader = b"#!/bin/sh\nexec /usr/local/bin/caramos-ui install-bootloader\n";
+    // Thay script `bootloader-config` đòi mạng của calamares-settings-debian bằng liên kết đa-lệnh thuần Rust
+    let bl_cfg_path = rootfs.join("usr/sbin/bootloader-config");
+    if bl_cfg_path.exists() {
+        let _ = fs::remove_file(&bl_cfg_path);
+        #[cfg(unix)]
+        symlink("../local/bin/caramos-ui", &bl_cfg_path).map_err(|e| CaramCtlError::Io {
+            context: format!("Tạo liên kết thuần Rust '{}'", bl_cfg_path.display()),
+            source: e,
+        })?;
+        #[cfg(not(unix))]
         atomic_write_file_mode(
-            &rootfs.join("usr/sbin/bootloader-config"),
-            offline_bootloader,
+            &bl_cfg_path,
+            b"#!/bin/sh\nexec /usr/local/bin/caramos-ui install-bootloader\n",
             0o755,
         )?;
     }

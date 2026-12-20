@@ -126,6 +126,26 @@ fn zero_python_files_and_no_python_invocations_in_captdriver_or_site() {
     let earlyoom =
         fs::read_to_string(root.join("config/includes.chroot/etc/default/earlyoom")).unwrap();
     assert!(earlyoom.contains("gnome-shell"));
+    assert!(earlyoom.contains("dbus-daemon"));
+
+    let legacy_bios_mod = fs::read_to_string(
+        root.join("config/includes.chroot/etc/modprobe.d/60-caramos-legacy-bios.conf"),
+    )
+    .unwrap();
+    assert!(legacy_bios_mod.contains("blacklist floppy"));
+
+    let mimeapps =
+        fs::read_to_string(root.join("config/includes.chroot/etc/xdg/mimeapps.list")).unwrap();
+    assert!(
+        mimeapps.contains("application/vnd.debian.binary-package=caramos-deb-installer.desktop;")
+    );
+    assert!(mimeapps.contains("application/x-deb=caramos-deb-installer.desktop;"));
+
+    let server_motd = fs::read_to_string(
+        root.join("config/includes.edition/server/etc/profile.d/caramos-server-motd.sh"),
+    )
+    .unwrap();
+    assert!(server_motd.contains("/usr/local/bin/caramos-server motd"));
 
     let server_pkgs = fs::read_to_string(root.join("config/packages/server.txt")).unwrap();
     for bad_prefix in [

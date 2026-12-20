@@ -429,6 +429,16 @@ pub fn run_apply_theme(force: bool) -> Result<(), CaramUiError> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
+    let _ = Command::new("xdg-mime")
+        .args([
+            "default",
+            "caramos-deb-installer.desktop",
+            "application/vnd.debian.binary-package",
+            "application/x-deb",
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 
     if Path::new("/usr/bin/flatpak").is_file() {
         // Chạy nền (`.spawn()`) để không bao giờ treo phiên đăng nhập Cinnamon khi chưa có mạng Internet

@@ -15,14 +15,21 @@
 //! hiển thị trực tiếp ưu điểm (`✓`) / lưu ý (`−`), mục `Xem thêm ▸`, tìm kiếm tiếng Việt không dấu,
 //! mở tài liệu văn phòng (`--open-document`), liên kết sâu `caramos-app://install/...` và thanh cài đặt cố định.
 
+use caramos_desktop::deb_pkg::{
+    format_kib_human, inspect_deb_file, is_protected_system_package, list_installed_packages,
+    preview_apt_autoremove, sanitize_apt_search_query, search_apt_repository, simulate_deb_install,
+    stage_deb_for_pkexec, AptSearchResult, AutoremovePreview, DebInstallRelation, DebPackageInfo,
+    DebSimulationResult, InstalledPkgInfo, PkgSource,
+};
 use caramos_desktop::{
     apply_gtk_renderer_guard, build_caramos_logo_image, detect_installed_catalog_ids,
     download_direct_deb_to_tmp, download_github_deb_to_tmp, fetch_flathub_app_meta,
     find_catalog_app_by_flathub_id, format_size_mb, install_caramos_css, install_flatpak_app,
     install_github_appimage, invoke_self_pkexec, invoke_self_pkexec_batch, is_flatpak_installed,
     is_live_environment, launch_caramos_help_bug, matches_vietnamese_query, open_external_url,
-    parse_install_link, remove_flatpak_app, remove_github_appimage, run_privileged_apt_batch,
-    run_privileged_apt_install, run_privileged_apt_remove, split_batch_args, AppCategory, AppEntry,
+    parse_install_link, remove_flatpak_app, remove_github_appimage, run_privileged_apt_autoremove,
+    run_privileged_apt_batch, run_privileged_apt_fix_broken, run_privileged_apt_install,
+    run_privileged_apt_remove, snapshot_installed_debs, split_batch_args, AppCategory, AppEntry,
     CaramDesktopError, FlathubAppMeta, InstallSource, StepSelectionMode, CARAMOS_APP_CATALOG,
     CARAMOS_LINK_PREFIX, VNLF_APPS_URL,
 };
@@ -303,6 +310,38 @@ fn try_open_documents_or_prompt(raw_args: &[String]) -> Option<PendingDocPrompt>
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PkgFilterMode {
+    UserInstalled,
+    FlatpakOnly,
+    AllAptManual,
+    DebianRepoSearch,
+}
+
+fn is_deb_path_arg(arg: &str) -> bool {
+    let low = arg.trim().to_ascii_lowercase();
+    low.ends_with(".deb")
+}
+
+fn parse_deb_path_from_arg(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with("file://") {
+        let gfile = gio::File::for_uri(trimmed);
+        return gfile.path();
+    }
+    Some(PathBuf::from(trimmed))
+}
+
+fn launch_installed_desktop_id(desktop_id: &str) -> bool {
+    if let Some(info) = gio::DesktopAppInfo::new(desktop_id) {
+        return info.launch(&[], gio::AppLaunchContext::NONE).is_ok();
+    }
+    false
+}
+
 fn main() -> ExitCode {
     apply_gtk_renderer_guard();
     let args: Vec<String> = env::args().collect();
@@ -338,9 +377,27 @@ fn main() -> ExitCode {
             }
         };
     }
+    if args.get(1).map(String::as_str) == Some("--pkexec-autoremove") {
+        return match run_privileged_apt_autoremove() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{}", e);
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if args.get(1).map(String::as_str) == Some("--pkexec-fix-broken") {
+        return match run_privileged_apt_fix_broken() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{}", e);
+                ExitCode::FAILURE
+            }
+        };
+    }
     if matches!(args.get(1).map(String::as_str), Some("--help") | Some("-h")) {
         println!(
-            "caramos-app-center [--first-boot] [--open-document TỆP...] [caramos-app://install/ID]"
+            "caramos-app-center [--first-boot] [--install-deb TỆP.deb] [--packages] [--open-document TỆP...] [caramos-app://install/ID]"
         );
         return ExitCode::SUCCESS;
     }
@@ -368,17 +425,30 @@ fn main() -> ExitCode {
 
     let (link_tx, link_rx) = async_channel::unbounded::<String>();
     let (doc_tx, doc_rx) = async_channel::unbounded::<PendingDocPrompt>();
+    let (deb_tx, deb_rx) = async_channel::unbounded::<PathBuf>();
+    let (pkg_tab_tx, pkg_tab_rx) = async_channel::unbounded::<()>();
     let link_rx_slot = Rc::new(RefCell::new(Some(link_rx)));
     let doc_rx_slot = Rc::new(RefCell::new(Some(doc_rx)));
+    let deb_rx_slot = Rc::new(RefCell::new(Some(deb_rx)));
+    let pkg_tab_rx_slot = Rc::new(RefCell::new(Some(pkg_tab_rx)));
     let window_built = Rc::new(Cell::new(false));
 
     {
         let link_tx_open = link_tx.clone();
+        let deb_tx_open = deb_tx.clone();
         app.connect_open(move |application, files, _hint| {
             for file in files {
                 let uri = file.uri().to_string();
                 if uri.starts_with(CARAMOS_LINK_PREFIX) {
                     let _ = link_tx_open.send_blocking(uri);
+                } else if let Some(path) = file.path() {
+                    if path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("deb"))
+                    {
+                        let _ = deb_tx_open.send_blocking(path);
+                    }
                 }
             }
             application.activate();
@@ -388,6 +458,8 @@ fn main() -> ExitCode {
     {
         let link_tx_cmd = link_tx.clone();
         let doc_tx_cmd = doc_tx.clone();
+        let deb_tx_cmd = deb_tx.clone();
+        let pkg_tab_tx_cmd = pkg_tab_tx.clone();
         app.connect_command_line(move |application, cmdline| {
             let cli_args: Vec<String> = cmdline
                 .arguments()
@@ -413,9 +485,25 @@ fn main() -> ExitCode {
                 }
             }
 
+            if let Some(pos) = cli_args.iter().position(|a| a == "--install-deb") {
+                if let Some(raw_path) = cli_args.get(pos.saturating_add(1)) {
+                    if let Some(p) = parse_deb_path_from_arg(raw_path) {
+                        let _ = deb_tx_cmd.send_blocking(p);
+                    }
+                }
+            }
+
+            if cli_args.iter().any(|a| a == "--packages") {
+                let _ = pkg_tab_tx_cmd.send_blocking(());
+            }
+
             for arg in &cli_args {
                 if arg.starts_with(CARAMOS_LINK_PREFIX) {
                     let _ = link_tx_cmd.send_blocking(arg.clone());
+                } else if !arg.starts_with("--") && is_deb_path_arg(arg) {
+                    if let Some(p) = parse_deb_path_from_arg(arg) {
+                        let _ = deb_tx_cmd.send_blocking(p);
+                    }
                 }
             }
 
@@ -434,11 +522,13 @@ fn main() -> ExitCode {
         }
         window_built.set(true);
         install_caramos_css();
-        if let (Some(rx), Some(d_rx)) = (
+        if let (Some(rx), Some(d_rx), Some(deb_r), Some(pt_r)) = (
             link_rx_slot.borrow_mut().take(),
             doc_rx_slot.borrow_mut().take(),
+            deb_rx_slot.borrow_mut().take(),
+            pkg_tab_rx_slot.borrow_mut().take(),
         ) {
-            build_main_window(application, rx, d_rx);
+            build_main_window(application, rx, d_rx, deb_r, pt_r, deb_tx.clone());
         }
     });
 
@@ -626,12 +716,15 @@ fn build_main_window(
     app: &adw::Application,
     link_rx: async_channel::Receiver<String>,
     doc_rx: async_channel::Receiver<PendingDocPrompt>,
+    deb_rx: async_channel::Receiver<PathBuf>,
+    pkg_tab_rx: async_channel::Receiver<()>,
+    deb_tx: async_channel::Sender<PathBuf>,
 ) {
     let state = Rc::new(RefCell::new(AppState::new()));
 
     let window = adw::ApplicationWindow::builder()
         .application(app)
-        .title("Chọn ứng dụng cho máy")
+        .title("App Center & Quản lý gói CaramOS")
         .default_width(980)
         .default_height(740)
         .icon_name("caramos-logo")
@@ -641,14 +734,26 @@ fn build_main_window(
     let root_vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
 
     let header = adw::HeaderBar::new();
-    header.set_title_widget(Some(&adw::WindowTitle::new(
-        "Chọn ứng dụng cho máy",
-        "App Center CaramOS",
-    )));
     header.pack_start(&build_caramos_logo_image(24));
+
+    let hdr_tabs = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    let tab_discover_btn = gtk4::ToggleButton::with_label("Khám phá");
+    tab_discover_btn.add_css_class("caramos-hdr-tab");
+    tab_discover_btn.set_active(true);
+    let tab_packages_btn = gtk4::ToggleButton::with_label("Quản lý gói");
+    tab_packages_btn.add_css_class("caramos-hdr-tab");
+    tab_packages_btn.set_group(Some(&tab_discover_btn));
+    hdr_tabs.append(&tab_discover_btn);
+    hdr_tabs.append(&tab_packages_btn);
+    header.set_title_widget(Some(&hdr_tabs));
+
+    let header_deb_btn = gtk4::Button::with_label("Cài tệp .deb");
+    header_deb_btn.add_css_class("flat");
+    header_deb_btn.set_tooltip_text(Some("Chọn tệp cài đặt Debian (.deb) từ máy tính"));
     let header_later_btn = gtk4::Button::with_label("Để sau");
     header_later_btn.add_css_class("flat");
     header.pack_end(&header_later_btn);
+    header.pack_end(&header_deb_btn);
     root_vbox.append(&header);
 
     let main_stack = gtk4::Stack::new();
@@ -824,12 +929,16 @@ fn build_main_window(
     let done_help_btn = gtk4::Button::with_label("Nhờ giúp đỡ");
     done_help_btn.add_css_class("pill-outline");
     done_help_btn.set_visible(false);
+    let done_launch_btn = gtk4::Button::with_label("Mở ứng dụng ngay");
+    done_launch_btn.add_css_class("pill-outline");
+    done_launch_btn.set_visible(false);
     let back_to_list_btn = gtk4::Button::with_label("Quay lại App Center");
     back_to_list_btn.add_css_class("pill-outline");
     let close_done_btn = gtk4::Button::with_label("Đóng");
     close_done_btn.add_css_class("pill");
     close_done_btn.add_css_class("suggested-action");
     done_actions.append(&done_help_btn);
+    done_actions.append(&done_launch_btn);
     done_actions.append(&back_to_list_btn);
     done_actions.append(&close_done_btn);
     done_page.set_child(Some(&done_actions));
@@ -863,6 +972,203 @@ fn build_main_window(
     link_card.append(&link_btn_box);
     link_clamp.set_child(Some(&link_card));
     main_stack.add_named(&link_clamp, Some("link-confirm"));
+
+    // Trang 6: Trình cài đặt gói `.deb` trực quan (mở ngay khi nhấp đúp tệp `.deb` hoặc bấm "Cài tệp .deb")
+    let deb_scroll = gtk4::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .vexpand(true)
+        .build();
+    let deb_clamp = adw::Clamp::builder()
+        .maximum_size(760)
+        .margin_start(20)
+        .margin_end(20)
+        .margin_top(24)
+        .margin_bottom(28)
+        .build();
+    let deb_vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 16);
+
+    let deb_hero = gtk4::Box::new(gtk4::Orientation::Horizontal, 16);
+    deb_hero.add_css_class("hero-card");
+    let deb_icon = gtk4::Image::from_icon_name("package-x-generic");
+    deb_icon.set_pixel_size(56);
+    deb_icon.set_valign(gtk4::Align::Start);
+    let deb_hero_txt = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+    deb_hero_txt.set_hexpand(true);
+    let deb_title_lbl = text_label("Đang đọc thông tin gói .deb...", &["hero-title"]);
+    let deb_summary_lbl = text_label("", &["secondary", "dim-label"]);
+    let deb_badges_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    deb_hero_txt.append(&deb_title_lbl);
+    deb_hero_txt.append(&deb_summary_lbl);
+    deb_hero_txt.append(&deb_badges_row);
+    deb_hero.append(&deb_icon);
+    deb_hero.append(&deb_hero_txt);
+    deb_vbox.append(&deb_hero);
+
+    let deb_sim_card = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+    deb_sim_card.add_css_class("hw-card");
+    let deb_sim_title = text_label(
+        "Kiểm tra gói phụ thuộc (không cần mật khẩu)",
+        &["row-title"],
+    );
+    let deb_sim_detail = text_label(
+        "Đang kiểm tra khả năng tương thích trên Debian 13...",
+        &["secondary", "dim-label"],
+    );
+    deb_sim_card.append(&deb_sim_title);
+    deb_sim_card.append(&deb_sim_detail);
+    deb_vbox.append(&deb_sim_card);
+
+    let deb_meta_card = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+    deb_meta_card.add_css_class("hw-card");
+    let deb_meta_lbl = text_label("", &["secondary"]);
+    let deb_desc_lbl = text_label("", &["dim-label", "secondary"]);
+    let deb_homepage_btn = gtk4::Button::with_label("Mở trang chủ dự án");
+    deb_homepage_btn.add_css_class("pill-outline");
+    deb_homepage_btn.set_halign(gtk4::Align::Start);
+    deb_homepage_btn.set_visible(false);
+
+    let deb_files_buf = gtk4::TextBuffer::new(None);
+    let deb_files_view = gtk4::TextView::with_buffer(&deb_files_buf);
+    deb_files_view.set_editable(false);
+    deb_files_view.set_monospace(true);
+    let deb_files_scroll = gtk4::ScrolledWindow::builder()
+        .min_content_height(140)
+        .child(&deb_files_view)
+        .build();
+    let deb_files_expander = gtk4::Expander::new(Some("Xem trước các tệp sẽ cài vào hệ thống"));
+    deb_files_expander.set_child(Some(&deb_files_scroll));
+
+    deb_meta_card.append(&deb_meta_lbl);
+    deb_meta_card.append(&deb_desc_lbl);
+    deb_meta_card.append(&deb_homepage_btn);
+    deb_meta_card.append(&deb_files_expander);
+    deb_vbox.append(&deb_meta_card);
+
+    let deb_actions = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+    let deb_back_btn = gtk4::Button::with_label("Quay lại App Center");
+    deb_back_btn.add_css_class("pill-outline");
+    let deb_choose_other_btn = gtk4::Button::with_label("Chọn tệp .deb khác");
+    deb_choose_other_btn.add_css_class("pill-outline");
+    let deb_spacer = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+    deb_spacer.set_hexpand(true);
+    let deb_launch_btn = gtk4::Button::with_label("Mở ứng dụng");
+    deb_launch_btn.add_css_class("pill-outline");
+    deb_launch_btn.set_visible(false);
+    let deb_remove_btn = gtk4::Button::with_label("Gỡ cài đặt");
+    deb_remove_btn.add_css_class("pill");
+    deb_remove_btn.add_css_class("destructive-action");
+    deb_remove_btn.set_visible(false);
+    let deb_install_btn = gtk4::Button::with_label("Cài đặt gói .deb");
+    deb_install_btn.add_css_class("pill");
+    deb_install_btn.add_css_class("suggested-action");
+    deb_install_btn.set_sensitive(false);
+    deb_actions.append(&deb_back_btn);
+    deb_actions.append(&deb_choose_other_btn);
+    deb_actions.append(&deb_spacer);
+    deb_actions.append(&deb_launch_btn);
+    deb_actions.append(&deb_remove_btn);
+    deb_actions.append(&deb_install_btn);
+    deb_vbox.append(&deb_actions);
+
+    deb_clamp.set_child(Some(&deb_vbox));
+    deb_scroll.set_child(Some(&deb_clamp));
+    main_stack.add_named(&deb_scroll, Some("deb-install"));
+
+    // Trang 7: Trình quản lý gói đồ họa APT & Flatpak (thay thế hoàn toàn thao tác dòng lệnh Terminal)
+    let pkg_scroll = gtk4::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .vexpand(true)
+        .build();
+    let pkg_clamp = adw::Clamp::builder()
+        .maximum_size(960)
+        .margin_start(20)
+        .margin_end(20)
+        .margin_top(20)
+        .margin_bottom(28)
+        .build();
+    let pkg_vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 16);
+
+    let pkg_hero = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+    pkg_hero.add_css_class("hero-card");
+    pkg_hero.append(&text_label(
+        "Quản lý gói phần mềm (APT, Flatpak & .deb)",
+        &["hero-title"],
+    ));
+    pkg_hero.append(&text_label(
+        "Cài tệp .deb tải về bằng đồ họa, tìm & cài bất kỳ phần mềm nào từ kho Debian 13, \
+         gỡ ứng dụng an toàn (khóa bảo vệ gói lõi hệ thống) và dọn gói thừa không cần mở Terminal.",
+        &["hero-subtitle", "dim-label"],
+    ));
+    let pkg_tools_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let pkg_open_deb_btn = gtk4::Button::with_label("Cài tệp .deb...");
+    pkg_open_deb_btn.add_css_class("pill");
+    pkg_open_deb_btn.add_css_class("suggested-action");
+    let pkg_autoremove_btn = gtk4::Button::with_label("Dọn gói thừa");
+    pkg_autoremove_btn.add_css_class("pill-outline");
+    let pkg_fix_broken_btn = gtk4::Button::with_label("Sửa gói lỗi (--fix-broken)");
+    pkg_fix_broken_btn.add_css_class("pill-outline");
+    let pkg_refresh_btn = gtk4::Button::with_label("Làm mới");
+    pkg_refresh_btn.add_css_class("pill-outline");
+    pkg_tools_row.append(&pkg_open_deb_btn);
+    pkg_tools_row.append(&pkg_autoremove_btn);
+    pkg_tools_row.append(&pkg_fix_broken_btn);
+    pkg_tools_row.append(&pkg_refresh_btn);
+    pkg_hero.append(&pkg_tools_row);
+
+    let pkg_search_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let pkg_search_entry = gtk4::SearchEntry::new();
+    pkg_search_entry.set_hexpand(true);
+    pkg_search_entry.set_placeholder_text(Some(
+        "Lọc gói đã cài hoặc gõ tên gói rồi bấm Tìm kho Debian (vd: vlc, htop, gimp, audacity...)",
+    ));
+    let pkg_repo_search_btn = gtk4::Button::with_label("Tìm kho Debian");
+    pkg_repo_search_btn.add_css_class("pill-outline");
+    pkg_search_row.append(&pkg_search_entry);
+    pkg_search_row.append(&pkg_repo_search_btn);
+    pkg_hero.append(&pkg_search_row);
+
+    let pkg_filter_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    let flt_user_btn = gtk4::ToggleButton::with_label("Ứng dụng người dùng");
+    flt_user_btn.add_css_class("pill-outline");
+    flt_user_btn.set_active(true);
+    let flt_flatpak_btn = gtk4::ToggleButton::with_label("Flatpak");
+    flt_flatpak_btn.add_css_class("pill-outline");
+    flt_flatpak_btn.set_group(Some(&flt_user_btn));
+    let flt_all_apt_btn = gtk4::ToggleButton::with_label("Tất cả APT thủ công");
+    flt_all_apt_btn.add_css_class("pill-outline");
+    flt_all_apt_btn.set_group(Some(&flt_user_btn));
+    let flt_repo_btn = gtk4::ToggleButton::with_label("Kho Debian 13 (APT)");
+    flt_repo_btn.add_css_class("pill-outline");
+    flt_repo_btn.set_group(Some(&flt_user_btn));
+    pkg_filter_row.append(&flt_user_btn);
+    pkg_filter_row.append(&flt_flatpak_btn);
+    pkg_filter_row.append(&flt_all_apt_btn);
+    pkg_filter_row.append(&flt_repo_btn);
+    pkg_hero.append(&pkg_filter_row);
+    pkg_vbox.append(&pkg_hero);
+
+    let pkg_status_lbl = text_label(
+        "Chọn tab để tải danh sách gói đã cài...",
+        &["dim-label", "secondary"],
+    );
+    pkg_vbox.append(&pkg_status_lbl);
+
+    let pkg_list_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+    pkg_vbox.append(&pkg_list_box);
+
+    pkg_clamp.set_child(Some(&pkg_vbox));
+    pkg_scroll.set_child(Some(&pkg_clamp));
+    main_stack.add_named(&pkg_scroll, Some("packages"));
+
+    let pending_deb_info: Rc<RefCell<Option<DebPackageInfo>>> = Rc::new(RefCell::new(None));
+    let pending_done_desktop_id: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+    let installed_pkgs_cache: Rc<RefCell<Vec<InstalledPkgInfo>>> =
+        Rc::new(RefCell::new(Vec::new()));
+    let repo_search_cache: Rc<RefCell<Vec<AptSearchResult>>> = Rc::new(RefCell::new(Vec::new()));
+    let autoremove_cache: Rc<RefCell<AutoremovePreview>> =
+        Rc::new(RefCell::new(AutoremovePreview::default()));
+    let pkg_filter_mode: Rc<Cell<PkgFilterMode>> = Rc::new(Cell::new(PkgFilterMode::UserInstalled));
+    let pkg_loaded_once: Rc<Cell<bool>> = Rc::new(Cell::new(false));
 
     root_vbox.append(&main_stack);
     toast_overlay.set_child(Some(&root_vbox));
@@ -935,6 +1241,8 @@ fn build_main_window(
         let log_buffer = log_buffer.clone();
         let done_page = done_page.clone();
         let done_help_btn = done_help_btn.clone();
+        let done_launch_btn = done_launch_btn.clone();
+        let pending_done_desktop = Rc::clone(&pending_done_desktop_id);
         let window = window.clone();
         let sync_banner = Rc::clone(&sync_flatpak_banner);
         move |headline: &str, job: WorkerJob| {
@@ -965,6 +1273,8 @@ fn build_main_window(
             let log_buffer_done = log_buffer.clone();
             let done_page_done = done_page.clone();
             let done_help_done = done_help_btn.clone();
+            let done_launch_done = done_launch_btn.clone();
+            let pending_done_desktop_done = Rc::clone(&pending_done_desktop);
             let window_done = window.clone();
             let sync_banner_done = Rc::clone(&sync_banner);
 
@@ -1056,6 +1366,13 @@ fn build_main_window(
                             sync_banner_done();
 
                             done_help_done.set_visible(has_failures);
+                            let can_launch_installed = !has_failures
+                                && action == WorkerActionKind::Install
+                                && pending_done_desktop_done.borrow().is_some();
+                            done_launch_done.set_visible(can_launch_installed);
+                            if !can_launch_installed {
+                                *pending_done_desktop_done.borrow_mut() = None;
+                            }
                             done_page_done.set_icon_name(Some(icon));
                             done_page_done.set_title(&title);
                             done_page_done.set_description(Some(&desc));
@@ -1488,9 +1805,24 @@ fn build_main_window(
     {
         let main_stack_b = main_stack.clone();
         let rebuild_b = Rc::clone(&rebuild_sections);
+        let tab_d = tab_discover_btn.clone();
         back_to_list_btn.connect_clicked(move |_| {
             rebuild_b();
+            tab_d.set_active(true);
             main_stack_b.set_visible_child_name("browse");
+        });
+    }
+    {
+        let pending_done = Rc::clone(&pending_done_desktop_id);
+        let toast_l = toast_overlay.clone();
+        done_launch_btn.connect_clicked(move |_| {
+            if let Some(desktop_id) = pending_done.borrow().clone() {
+                if !launch_installed_desktop_id(&desktop_id) {
+                    toast_l.add_toast(adw::Toast::new(
+                        "Đã cài xong — hãy mở ứng dụng từ Trình đơn CaramOS.",
+                    ));
+                }
+            }
         });
     }
     {
@@ -1615,6 +1947,865 @@ fn build_main_window(
                 rebuild_init();
                 if stack_init.visible_child_name().as_deref() == Some("loading") {
                     stack_init.set_visible_child_name("browse");
+                }
+            }
+        });
+    }
+
+    // Hàm mở hộp thoại chọn tệp `.deb` gốc của GTK4
+    let open_deb_picker: Rc<dyn Fn()> = Rc::new({
+        let win_p = window.clone();
+        let deb_tx_p = deb_tx.clone();
+        move || {
+            let filter = gtk4::FileFilter::new();
+            filter.set_name(Some("Gói cài đặt Debian (*.deb)"));
+            filter.add_pattern("*.deb");
+            filter.add_mime_type("application/vnd.debian.binary-package");
+            let filters = gio::ListStore::new::<gtk4::FileFilter>();
+            filters.append(&filter);
+            let dialog = gtk4::FileDialog::builder()
+                .title("Chọn tệp cài đặt Debian (.deb)")
+                .modal(true)
+                .filters(&filters)
+                .build();
+            let tx_c = deb_tx_p.clone();
+            dialog.open(Some(&win_p), gio::Cancellable::NONE, move |res| {
+                if let Ok(file) = res {
+                    if let Some(path) = file.path() {
+                        let _ = tx_c.send_blocking(path);
+                    }
+                }
+            });
+        }
+    });
+
+    {
+        let picker = Rc::clone(&open_deb_picker);
+        header_deb_btn.connect_clicked(move |_| picker());
+    }
+    {
+        let picker = Rc::clone(&open_deb_picker);
+        deb_choose_other_btn.connect_clicked(move |_| picker());
+    }
+    {
+        let picker = Rc::clone(&open_deb_picker);
+        pkg_open_deb_btn.connect_clicked(move |_| picker());
+    }
+
+    // Dựng lại danh sách gói trong tab "Quản lý gói"
+    let rebuild_pkg_list: Rc<dyn Fn()> = Rc::new({
+        let pkg_list_box = pkg_list_box.clone();
+        let pkg_status_lbl = pkg_status_lbl.clone();
+        let pkg_search_entry = pkg_search_entry.clone();
+        let installed_cache = Rc::clone(&installed_pkgs_cache);
+        let repo_cache = Rc::clone(&repo_search_cache);
+        let filter_mode = Rc::clone(&pkg_filter_mode);
+        let win_p = window.clone();
+        let worker_p = Rc::clone(&start_worker);
+        let pending_done_p = Rc::clone(&pending_done_desktop_id);
+        move || {
+            while let Some(child) = pkg_list_box.first_child() {
+                pkg_list_box.remove(&child);
+            }
+            let mode = filter_mode.get();
+            let query = pkg_search_entry.text().trim().to_string();
+
+            if mode == PkgFilterMode::DebianRepoSearch {
+                let items = repo_cache.borrow().clone();
+                if items.is_empty() {
+                    pkg_status_lbl.set_text(
+                        "Nhập ít nhất 2 ký tự (vd: vlc, htop, gimp, blender) rồi nhấn Enter hoặc bấm \"Tìm kho Debian\".",
+                    );
+                    return;
+                }
+                pkg_status_lbl.set_text(&format!(
+                    "Tìm thấy {} gói trong kho Debian 13 (hiển thị tối đa 60 kết quả phù hợp nhất):",
+                    items.len()
+                ));
+                for item in items {
+                    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+                    row.add_css_class("hw-card");
+                    let info_col = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+                    info_col.set_hexpand(true);
+                    let top_r = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                    top_r.append(&text_label(&item.package, &["row-title"]));
+                    top_r.append(&badge("Debian APT", "badge-src"));
+                    if item.installed {
+                        top_r.append(&badge("Đã cài", "badge-installed"));
+                    }
+                    if item.protected {
+                        top_r.append(&badge("Lõi hệ thống", "badge-absent"));
+                    }
+                    info_col.append(&top_r);
+                    info_col.append(&text_label(&item.summary, &["secondary", "dim-label"]));
+                    row.append(&info_col);
+
+                    if item.installed {
+                        let rm_btn = gtk4::Button::with_label(if item.protected {
+                            "Được bảo vệ"
+                        } else {
+                            "Gỡ bỏ"
+                        });
+                        rm_btn.add_css_class("pill");
+                        if item.protected {
+                            rm_btn.set_sensitive(false);
+                            rm_btn.set_tooltip_text(Some(
+                                "Gói lõi hệ thống được CaramOS bảo vệ để tránh hỏng máy",
+                            ));
+                        } else {
+                            rm_btn.add_css_class("destructive-action");
+                            let pkg_name = item.package.clone();
+                            let win_c = win_p.clone();
+                            let worker_c = Rc::clone(&worker_p);
+                            rm_btn.connect_clicked(move |_| {
+                                confirm_and_remove_pkg(
+                                    &win_c,
+                                    &pkg_name,
+                                    &pkg_name,
+                                    PkgSource::AptManual,
+                                    Rc::clone(&worker_c),
+                                );
+                            });
+                        }
+                        rm_btn.set_valign(gtk4::Align::Center);
+                        row.append(&rm_btn);
+                    } else {
+                        let ins_btn = gtk4::Button::with_label("Cài đặt");
+                        ins_btn.add_css_class("pill");
+                        ins_btn.add_css_class("suggested-action");
+                        ins_btn.set_valign(gtk4::Align::Center);
+                        let pkg_name = item.package.clone();
+                        let worker_c = Rc::clone(&worker_p);
+                        let done_d = Rc::clone(&pending_done_p);
+                        ins_btn.connect_clicked(move |_| {
+                            *done_d.borrow_mut() = None;
+                            let target = pkg_name.clone();
+                            worker_c(
+                                &format!("Đang cài gói {}", target),
+                                Box::new(move |tx| {
+                                    let _ = tx.send_blocking(WorkerEvent::Progress {
+                                        fraction: 0.3,
+                                        headline: format!(
+                                            "Đang tải và cài đặt {} từ kho Debian 13...",
+                                            target
+                                        ),
+                                        log_line: format!("pkexec apt-get install -y {}", target),
+                                    });
+                                    let (ok, err) = match invoke_self_pkexec(
+                                        "--pkexec-install",
+                                        std::slice::from_ref(&target),
+                                    ) {
+                                        Ok(()) => (vec![target], Vec::new()),
+                                        Err(e) => (Vec::new(), vec![(target, e.to_string())]),
+                                    };
+                                    let _ = tx.send_blocking(WorkerEvent::Finished {
+                                        action: WorkerActionKind::Install,
+                                        succeeded: ok,
+                                        failed: err,
+                                        installed_after: detect_installed_catalog_ids(),
+                                        flatpak_status_after: detect_flatpak_status(),
+                                    });
+                                }),
+                            );
+                        });
+                        row.append(&ins_btn);
+                    }
+                    pkg_list_box.append(&row);
+                }
+                return;
+            }
+
+            let all = installed_cache.borrow();
+            let filtered: Vec<&InstalledPkgInfo> = all
+                .iter()
+                .filter(|p| match mode {
+                    PkgFilterMode::UserInstalled => !p.protected,
+                    PkgFilterMode::FlatpakOnly => p.source == PkgSource::Flatpak,
+                    PkgFilterMode::AllAptManual => p.source == PkgSource::AptManual,
+                    PkgFilterMode::DebianRepoSearch => true,
+                })
+                .filter(|p| {
+                    query.is_empty()
+                        || matches_vietnamese_query(&p.display_name, &query)
+                        || matches_vietnamese_query(&p.id, &query)
+                        || matches_vietnamese_query(&p.summary, &query)
+                })
+                .collect();
+
+            let total_matched = filtered.len();
+            if total_matched == 0 {
+                pkg_status_lbl.set_text(if query.is_empty() {
+                    "Chưa có gói nào trong bộ lọc này."
+                } else {
+                    "Không thấy trong gói đã cài — bấm \"Tìm kho Debian\" để tìm và cài mới từ kho chính thức."
+                });
+                return;
+            }
+
+            let shown = total_matched.min(120);
+            pkg_status_lbl.set_text(&format!(
+                "Đang hiển thị {}/{} gói (các gói lõi hệ thống được tự động khóa bảo vệ):",
+                shown, total_matched
+            ));
+            for pkg in filtered.into_iter().take(120) {
+                let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+                row.add_css_class("hw-card");
+                let info_col = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+                info_col.set_hexpand(true);
+                let top_r = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                top_r.append(&text_label(&pkg.display_name, &["row-title"]));
+                if !pkg.version.is_empty() {
+                    top_r.append(&badge(&pkg.version, "badge-absent"));
+                }
+                top_r.append(&badge(
+                    match pkg.source {
+                        PkgSource::AptManual => "APT",
+                        PkgSource::Flatpak => "Flatpak",
+                    },
+                    "badge-src",
+                ));
+                if pkg.size_kib > 0 {
+                    top_r.append(&badge(&format_kib_human(pkg.size_kib), "badge-absent"));
+                }
+                if pkg.protected {
+                    top_r.append(&badge("Lõi hệ thống", "badge-rec"));
+                }
+                info_col.append(&top_r);
+                if !pkg.summary.is_empty() {
+                    info_col.append(&text_label(&pkg.summary, &["secondary", "dim-label"]));
+                }
+                row.append(&info_col);
+
+                let rm_btn = gtk4::Button::with_label(if pkg.protected {
+                    "Được bảo vệ"
+                } else {
+                    "Gỡ bỏ"
+                });
+                rm_btn.add_css_class("pill");
+                rm_btn.set_valign(gtk4::Align::Center);
+                if pkg.protected {
+                    rm_btn.set_sensitive(false);
+                    rm_btn.set_tooltip_text(Some(
+                        "Gói hệ thống cốt lõi được CaramOS khóa bảo vệ khỏi gỡ nhầm",
+                    ));
+                } else {
+                    rm_btn.add_css_class("destructive-action");
+                    let id_c = pkg.id.clone();
+                    let name_c = pkg.display_name.clone();
+                    let src_c = pkg.source;
+                    let win_c = win_p.clone();
+                    let worker_c = Rc::clone(&worker_p);
+                    rm_btn.connect_clicked(move |_| {
+                        confirm_and_remove_pkg(&win_c, &id_c, &name_c, src_c, Rc::clone(&worker_c));
+                    });
+                }
+                row.append(&rm_btn);
+                pkg_list_box.append(&row);
+            }
+        }
+    });
+
+    // Tải lại danh sách gói đã cài + xem trước gói thừa trên luồng nền
+    let reload_pkg_inventory: Rc<dyn Fn()> = Rc::new({
+        let installed_cache = Rc::clone(&installed_pkgs_cache);
+        let auto_cache = Rc::clone(&autoremove_cache);
+        let pkg_status_lbl = pkg_status_lbl.clone();
+        let pkg_autoremove_btn = pkg_autoremove_btn.clone();
+        let rebuild_p = Rc::clone(&rebuild_pkg_list);
+        let loaded_once = Rc::clone(&pkg_loaded_once);
+        move || {
+            loaded_once.set(true);
+            pkg_status_lbl.set_text("Đang quét danh sách gói APT & Flatpak trên máy...");
+            let (tx, rx) = async_channel::bounded::<(Vec<InstalledPkgInfo>, AutoremovePreview)>(1);
+            thread::spawn(move || {
+                let pkgs = list_installed_packages();
+                let auto = preview_apt_autoremove();
+                let _ = tx.send_blocking((pkgs, auto));
+            });
+            let ic = Rc::clone(&installed_cache);
+            let ac = Rc::clone(&auto_cache);
+            let auto_btn = pkg_autoremove_btn.clone();
+            let rb = Rc::clone(&rebuild_p);
+            glib::spawn_future_local(async move {
+                if let Ok((pkgs, auto)) = rx.recv().await {
+                    let count = auto.packages.len();
+                    if count > 0 {
+                        auto_btn.set_label(&format!("Dọn {} gói thừa", count));
+                        auto_btn.set_sensitive(true);
+                    } else {
+                        auto_btn.set_label("Không có gói thừa");
+                        auto_btn.set_sensitive(false);
+                    }
+                    *ic.borrow_mut() = pkgs;
+                    *ac.borrow_mut() = auto;
+                    rb();
+                }
+            });
+        }
+    });
+
+    // Chuyển tab HeaderBar giữa Khám phá ↔ Quản lý gói
+    {
+        let stack_t = main_stack.clone();
+        let rebuild_s = Rc::clone(&rebuild_sections);
+        tab_discover_btn.connect_toggled(move |btn| {
+            if btn.is_active() {
+                rebuild_s();
+                stack_t.set_visible_child_name("browse");
+            }
+        });
+    }
+    {
+        let stack_t = main_stack.clone();
+        let reload_t = Rc::clone(&reload_pkg_inventory);
+        let loaded_t = Rc::clone(&pkg_loaded_once);
+        tab_packages_btn.connect_toggled(move |btn| {
+            if btn.is_active() {
+                stack_t.set_visible_child_name("packages");
+                if !loaded_t.get() {
+                    reload_t();
+                }
+            }
+        });
+    }
+    {
+        let reload_r = Rc::clone(&reload_pkg_inventory);
+        pkg_refresh_btn.connect_clicked(move |_| reload_r());
+    }
+
+    // Các nút lọc trong Quản lý gói
+    for (btn, mode) in [
+        (&flt_user_btn, PkgFilterMode::UserInstalled),
+        (&flt_flatpak_btn, PkgFilterMode::FlatpakOnly),
+        (&flt_all_apt_btn, PkgFilterMode::AllAptManual),
+        (&flt_repo_btn, PkgFilterMode::DebianRepoSearch),
+    ] {
+        let fm = Rc::clone(&pkg_filter_mode);
+        let rb = Rc::clone(&rebuild_pkg_list);
+        btn.connect_toggled(move |b| {
+            if b.is_active() {
+                fm.set(mode);
+                rb();
+            }
+        });
+    }
+
+    // Chạy tìm kiếm kho Debian 13 (APT)
+    let trigger_repo_search: Rc<dyn Fn()> = Rc::new({
+        let search_e = pkg_search_entry.clone();
+        let flt_repo = flt_repo_btn.clone();
+        let fm = Rc::clone(&pkg_filter_mode);
+        let status_l = pkg_status_lbl.clone();
+        let repo_c = Rc::clone(&repo_search_cache);
+        let rb = Rc::clone(&rebuild_pkg_list);
+        move || {
+            let raw = search_e.text().to_string();
+            let Some(clean_q) = sanitize_apt_search_query(&raw) else {
+                status_l
+                    .set_text("Vui lòng nhập ít nhất 2 ký tự hợp lệ để tìm trong kho Debian 13.");
+                return;
+            };
+            fm.set(PkgFilterMode::DebianRepoSearch);
+            flt_repo.set_active(true);
+            status_l.set_text(&format!("Đang tìm \"{}\" trong kho Debian 13...", clean_q));
+            let (tx, rx) = async_channel::bounded::<Vec<AptSearchResult>>(1);
+            thread::spawn(move || {
+                let installed = snapshot_installed_debs();
+                let found = search_apt_repository(&clean_q, &installed);
+                let _ = tx.send_blocking(found);
+            });
+            let rc = Rc::clone(&repo_c);
+            let rb_c = Rc::clone(&rb);
+            glib::spawn_future_local(async move {
+                if let Ok(found) = rx.recv().await {
+                    *rc.borrow_mut() = found;
+                    rb_c();
+                }
+            });
+        }
+    });
+    {
+        let ts = Rc::clone(&trigger_repo_search);
+        pkg_repo_search_btn.connect_clicked(move |_| ts());
+    }
+    {
+        let ts = Rc::clone(&trigger_repo_search);
+        pkg_search_entry.connect_activate(move |_| ts());
+    }
+    {
+        let fm = Rc::clone(&pkg_filter_mode);
+        let rb = Rc::clone(&rebuild_pkg_list);
+        pkg_search_entry.connect_search_changed(move |_| {
+            if fm.get() != PkgFilterMode::DebianRepoSearch {
+                rb();
+            }
+        });
+    }
+
+    // Dọn gói thừa (autoremove) & Sửa gói lỗi (--fix-broken)
+    {
+        let auto_c = Rc::clone(&autoremove_cache);
+        let win_a = window.clone();
+        let worker_a = Rc::clone(&start_worker);
+        let loaded_a = Rc::clone(&pkg_loaded_once);
+        pkg_autoremove_btn.connect_clicked(move |_| {
+            let preview = auto_c.borrow().clone();
+            if preview.packages.is_empty() {
+                return;
+            }
+            let sample: Vec<String> = preview.packages.iter().take(12).cloned().collect();
+            let body = format!(
+                "Sẽ gỡ {} gói thư viện không còn phần mềm nào sử dụng:\n{}{}",
+                preview.packages.len(),
+                sample.join(", "),
+                if preview.packages.len() > 12 {
+                    "..."
+                } else {
+                    ""
+                }
+            );
+            let dlg = adw::MessageDialog::new(
+                Some(&win_a),
+                Some("Dọn các gói thừa không còn dùng?"),
+                Some(&body),
+            );
+            dlg.add_response("cancel", "Hủy");
+            dlg.add_response("clean", "Dọn ngay");
+            dlg.set_response_appearance("clean", adw::ResponseAppearance::Suggested);
+            dlg.set_close_response("cancel");
+            let w_c = Rc::clone(&worker_a);
+            let l_c = Rc::clone(&loaded_a);
+            dlg.connect_response(None, move |_, resp| {
+                if resp != "clean" {
+                    return;
+                }
+                l_c.set(false);
+                w_c(
+                    "Đang dọn các gói thư viện thừa",
+                    Box::new(move |tx| {
+                        let _ = tx.send_blocking(WorkerEvent::Progress {
+                            fraction: 0.35,
+                            headline: "Đang chạy apt-get autoremove -y...".to_string(),
+                            log_line: "pkexec apt-get autoremove -y".to_string(),
+                        });
+                        let (ok, err) = match invoke_self_pkexec("--pkexec-autoremove", &[]) {
+                            Ok(()) => (vec!["Đã dọn sạch gói thừa".to_string()], Vec::new()),
+                            Err(e) => (
+                                Vec::new(),
+                                vec![("Dọn gói thừa".to_string(), e.to_string())],
+                            ),
+                        };
+                        let _ = tx.send_blocking(WorkerEvent::Finished {
+                            action: WorkerActionKind::Remove,
+                            succeeded: ok,
+                            failed: err,
+                            installed_after: detect_installed_catalog_ids(),
+                            flatpak_status_after: detect_flatpak_status(),
+                        });
+                    }),
+                );
+            });
+            dlg.present();
+        });
+    }
+    {
+        let worker_f = Rc::clone(&start_worker);
+        let loaded_f = Rc::clone(&pkg_loaded_once);
+        pkg_fix_broken_btn.connect_clicked(move |_| {
+            loaded_f.set(false);
+            worker_f(
+                "Đang sửa lỗi phụ thuộc & cấu hình gói",
+                Box::new(move |tx| {
+                    let _ = tx.send_blocking(WorkerEvent::Progress {
+                        fraction: 0.35,
+                        headline: "Đang chạy dpkg --configure -a và apt-get install -f..."
+                            .to_string(),
+                        log_line: "pkexec caramos-app-center --pkexec-fix-broken".to_string(),
+                    });
+                    let (ok, err) = match invoke_self_pkexec("--pkexec-fix-broken", &[]) {
+                        Ok(()) => (vec!["Hệ thống gói APT đã ổn định".to_string()], Vec::new()),
+                        Err(e) => (Vec::new(), vec![("Sửa gói lỗi".to_string(), e.to_string())]),
+                    };
+                    let _ = tx.send_blocking(WorkerEvent::Finished {
+                        action: WorkerActionKind::Install,
+                        succeeded: ok,
+                        failed: err,
+                        installed_after: detect_installed_catalog_ids(),
+                        flatpak_status_after: detect_flatpak_status(),
+                    });
+                }),
+            );
+        });
+    }
+
+    // Các nút trên trang Trình cài đặt `.deb`
+    {
+        let stack_db = main_stack.clone();
+        let rebuild_db = Rc::clone(&rebuild_sections);
+        let tab_d = tab_discover_btn.clone();
+        deb_back_btn.connect_clicked(move |_| {
+            rebuild_db();
+            tab_d.set_active(true);
+            stack_db.set_visible_child_name("browse");
+        });
+    }
+    {
+        let info_hp = Rc::clone(&pending_deb_info);
+        deb_homepage_btn.connect_clicked(move |_| {
+            if let Some(ref hp) = info_hp.borrow().as_ref().and_then(|d| d.homepage.clone()) {
+                open_external_url(hp);
+            }
+        });
+    }
+    {
+        let info_ln = Rc::clone(&pending_deb_info);
+        let toast_ln = toast_overlay.clone();
+        deb_launch_btn.connect_clicked(move |_| {
+            if let Some(desktop_id) = info_ln
+                .borrow()
+                .as_ref()
+                .and_then(|d| d.desktop_ids.first().cloned())
+            {
+                if !launch_installed_desktop_id(&desktop_id) {
+                    toast_ln.add_toast(adw::Toast::new(
+                        "Không mở trực tiếp được — hãy mở từ Trình đơn ứng dụng CaramOS.",
+                    ));
+                }
+            }
+        });
+    }
+    {
+        let info_rm = Rc::clone(&pending_deb_info);
+        let win_rm = window.clone();
+        let worker_rm = Rc::clone(&start_worker);
+        deb_remove_btn.connect_clicked(move |_| {
+            let Some(info) = info_rm.borrow().clone() else {
+                return;
+            };
+            confirm_and_remove_pkg(
+                &win_rm,
+                &info.package,
+                &info.package,
+                PkgSource::AptManual,
+                Rc::clone(&worker_rm),
+            );
+        });
+    }
+    {
+        let info_ins = Rc::clone(&pending_deb_info);
+        let worker_ins = Rc::clone(&start_worker);
+        let done_desk = Rc::clone(&pending_done_desktop_id);
+        let loaded_ins = Rc::clone(&pkg_loaded_once);
+        deb_install_btn.connect_clicked(move |_| {
+            let Some(info) = info_ins.borrow().clone() else {
+                return;
+            };
+            *done_desk.borrow_mut() = info.desktop_ids.first().cloned();
+            loaded_ins.set(false);
+            let pkg_title = format!("{} ({})", info.package, info.version);
+            let src_path = info.source_path.clone();
+            worker_ins(
+                &format!("Đang cài đặt gói {}", pkg_title),
+                Box::new(move |tx| {
+                    let _ = tx.send_blocking(WorkerEvent::Progress {
+                        fraction: 0.18,
+                        headline: format!(
+                            "Đang kiểm tra & sao chép {} vào vùng đệm an toàn...",
+                            pkg_title
+                        ),
+                        log_line: format!("Tệp nguồn: {}", src_path.display()),
+                    });
+                    let staged = match stage_deb_for_pkexec(&src_path) {
+                        Ok(s) => s,
+                        Err(e) => {
+                            let _ = tx.send_blocking(WorkerEvent::Finished {
+                                action: WorkerActionKind::Install,
+                                succeeded: Vec::new(),
+                                failed: vec![(pkg_title, e)],
+                                installed_after: detect_installed_catalog_ids(),
+                                flatpak_status_after: detect_flatpak_status(),
+                            });
+                            return;
+                        }
+                    };
+                    let staged_str = staged.path().to_string_lossy().to_string();
+                    let _ = tx.send_blocking(WorkerEvent::Progress {
+                        fraction: 0.45,
+                        headline: format!(
+                            "Đang cài đặt {} và các gói phụ thuộc qua APT...",
+                            pkg_title
+                        ),
+                        log_line: format!("pkexec apt-get install -y {}", staged_str),
+                    });
+                    let (ok, err) = match invoke_self_pkexec("--pkexec-install", &[staged_str]) {
+                        Ok(()) => (vec![pkg_title], Vec::new()),
+                        Err(e) => (Vec::new(), vec![(pkg_title, e.to_string())]),
+                    };
+                    drop(staged);
+                    let _ = tx.send_blocking(WorkerEvent::Finished {
+                        action: WorkerActionKind::Install,
+                        succeeded: ok,
+                        failed: err,
+                        installed_after: detect_installed_catalog_ids(),
+                        flatpak_status_after: detect_flatpak_status(),
+                    });
+                }),
+            );
+        });
+    }
+
+    // Lắng nghe yêu cầu mở tab Quản lý gói (`--packages`)
+    {
+        let tab_p = tab_packages_btn.clone();
+        let win_p = window.clone();
+        glib::spawn_future_local(async move {
+            while pkg_tab_rx.recv().await.is_ok() {
+                win_p.set_visible(true);
+                win_p.present();
+                tab_p.set_active(true);
+            }
+        });
+    }
+
+    // Lắng nghe yêu cầu cài tệp `.deb` (nhấp đúp từ Nautilus/Nemo hoặc chọn từ nút "Cài tệp .deb")
+    {
+        let win_d = window.clone();
+        let stack_d = main_stack.clone();
+        let info_slot = Rc::clone(&pending_deb_info);
+        let title_l = deb_title_lbl.clone();
+        let summary_l = deb_summary_lbl.clone();
+        let badges_r = deb_badges_row.clone();
+        let sim_card = deb_sim_card.clone();
+        let sim_title = deb_sim_title.clone();
+        let sim_detail = deb_sim_detail.clone();
+        let meta_l = deb_meta_lbl.clone();
+        let desc_l = deb_desc_lbl.clone();
+        let hp_btn = deb_homepage_btn.clone();
+        let files_buf = deb_files_buf.clone();
+        let files_exp = deb_files_expander.clone();
+        let launch_btn = deb_launch_btn.clone();
+        let rm_btn = deb_remove_btn.clone();
+        let ins_btn = deb_install_btn.clone();
+
+        glib::spawn_future_local(async move {
+            while let Ok(deb_path) = deb_rx.recv().await {
+                win_d.set_visible(true);
+                win_d.present();
+                stack_d.set_visible_child_name("deb-install");
+
+                *info_slot.borrow_mut() = None;
+                title_l.set_text("Đang phân tích gói .deb...");
+                summary_l.set_text(&deb_path.display().to_string());
+                while let Some(ch) = badges_r.first_child() {
+                    badges_r.remove(&ch);
+                }
+                sim_card.remove_css_class("hero-card-warning");
+                sim_card.remove_css_class("hero-card-critical");
+                sim_title.set_text("Đang kiểm tra gói phụ thuộc...");
+                sim_detail
+                    .set_text("Đang đọc siêu dữ liệu và chạy mô phỏng APT không cần mật khẩu...");
+                meta_l.set_text("");
+                desc_l.set_text("");
+                hp_btn.set_visible(false);
+                files_buf.set_text("");
+                files_exp.set_expanded(false);
+                launch_btn.set_visible(false);
+                rm_btn.set_visible(false);
+                ins_btn.set_sensitive(false);
+
+                let (tx, rx) = async_channel::bounded::<
+                    Result<(DebPackageInfo, DebSimulationResult), String>,
+                >(1);
+                let path_bg = deb_path.clone();
+                thread::spawn(move || {
+                    let res = inspect_deb_file(&path_bg).map(|info| {
+                        let sim = if info.arch_compatible {
+                            simulate_deb_install(&path_bg, &info.package)
+                        } else {
+                            DebSimulationResult {
+                                ok: false,
+                                extra_install_packages: Vec::new(),
+                                upgraded_packages: Vec::new(),
+                                removed_packages: Vec::new(),
+                                error_detail: Some(format!(
+                                    "Kiến trúc gói ({}) không khớp với máy tính này ({}). Hãy tải đúng bản {}.",
+                                    info.architecture, info.host_architecture, info.host_architecture
+                                )),
+                            }
+                        };
+                        (info, sim)
+                    });
+                    let _ = tx.send_blocking(res);
+                });
+
+                if let Ok(result) = rx.recv().await {
+                    match result {
+                        Err(err_msg) => {
+                            title_l.set_text("Không thể đọc tệp .deb");
+                            summary_l.set_text(&deb_path.display().to_string());
+                            sim_card.add_css_class("hero-card-critical");
+                            sim_title.set_text("Tệp cài đặt không hợp lệ");
+                            sim_detail.set_text(&err_msg);
+                            ins_btn.set_label("Không thể cài");
+                            ins_btn.set_sensitive(false);
+                        }
+                        Ok((info, sim)) => {
+                            title_l.set_text(&info.package);
+                            summary_l.set_text(if info.summary.is_empty() {
+                                "Gói phần mềm Debian (.deb)"
+                            } else {
+                                &info.summary
+                            });
+                            badges_r.append(&badge(&format!("v{}", info.version), "badge-src"));
+                            badges_r.append(&badge(
+                                &info.architecture,
+                                if info.arch_compatible {
+                                    "badge-absent"
+                                } else {
+                                    "badge-rec"
+                                },
+                            ));
+                            if info.installed_size_kib > 0 {
+                                badges_r.append(&badge(
+                                    &format!(
+                                        "Cài đặt ~{}",
+                                        format_kib_human(info.installed_size_kib)
+                                    ),
+                                    "badge-absent",
+                                ));
+                            }
+                            let (status_badge_txt, status_badge_cls, cta_label, is_installed_now) =
+                                match &info.relation {
+                                    DebInstallRelation::NotInstalled => {
+                                        ("Chưa cài", "badge-absent", "Cài đặt gói .deb", false)
+                                    }
+                                    DebInstallRelation::SameVersion => (
+                                        "Đã cài đúng phiên bản này",
+                                        "badge-installed",
+                                        "Cài đặt lại",
+                                        true,
+                                    ),
+                                    DebInstallRelation::Upgrade { installed_version } => (
+                                        if installed_version.is_empty() {
+                                            "Bản nâng cấp"
+                                        } else {
+                                            "Có thể nâng cấp"
+                                        },
+                                        "badge-rec",
+                                        "Cập nhật lên bản mới",
+                                        true,
+                                    ),
+                                    DebInstallRelation::Downgrade { .. } => (
+                                        "Phiên bản cũ hơn máy",
+                                        "badge-rec",
+                                        "Hạ cấp phiên bản",
+                                        true,
+                                    ),
+                                };
+                            badges_r.append(&badge(status_badge_txt, status_badge_cls));
+
+                            let mut meta_lines = vec![format!(
+                                "Tệp nguồn: {} ({})",
+                                info.source_path.display(),
+                                format_kib_human(info.file_size_bytes / 1024)
+                            )];
+                            match &info.relation {
+                                DebInstallRelation::Upgrade { installed_version }
+                                | DebInstallRelation::Downgrade { installed_version } => {
+                                    meta_lines.push(format!(
+                                        "Phiên bản đang cài trên máy: {}",
+                                        installed_version
+                                    ));
+                                }
+                                _ => {}
+                            }
+                            if !info.maintainer.is_empty() {
+                                meta_lines.push(format!("Nhà phát triển: {}", info.maintainer));
+                            }
+                            if !info.section.is_empty() {
+                                meta_lines.push(format!("Nhóm phần mềm: {}", info.section));
+                            }
+                            meta_l.set_text(&meta_lines.join("\n"));
+                            desc_l.set_text(&info.long_description);
+                            desc_l.set_visible(!info.long_description.is_empty());
+                            hp_btn.set_visible(info.homepage.is_some());
+
+                            files_exp.set_label(Some(&format!(
+                                "Xem trước {} tệp tin sẽ cài vào hệ thống",
+                                info.total_files
+                            )));
+                            let mut files_txt = info.files.join("\n");
+                            if info.total_files > info.files.len() {
+                                files_txt.push_str(&format!(
+                                    "\n... (+{} tệp khác)",
+                                    info.total_files.saturating_sub(info.files.len())
+                                ));
+                            }
+                            files_buf.set_text(&files_txt);
+
+                            if sim.ok {
+                                if !sim.removed_packages.is_empty() {
+                                    sim_card.add_css_class("hero-card-warning");
+                                    sim_title.set_text(
+                                        "Cảnh báo: gói này yêu cầu gỡ một số gói đang cài",
+                                    );
+                                    sim_detail.set_text(&format!(
+                                        "Gói sẽ bị gỡ: {}. Phụ thuộc cài thêm: {}.",
+                                        sim.removed_packages.join(", "),
+                                        if sim.extra_install_packages.is_empty() {
+                                            "không có".to_string()
+                                        } else {
+                                            sim.extra_install_packages.join(", ")
+                                        }
+                                    ));
+                                } else if sim.extra_install_packages.is_empty()
+                                    && sim.upgraded_packages.is_empty()
+                                {
+                                    sim_title.set_text("✓ Sẵn sàng cài đặt ngay");
+                                    sim_detail.set_text(
+                                        "Đầy đủ gói phụ thuộc trên máy — không cần tải thêm thư viện phụ trợ.",
+                                    );
+                                } else {
+                                    sim_title.set_text(&format!(
+                                        "✓ Sẵn sàng cài đặt (tự động tải thêm {} gói phụ thuộc)",
+                                        sim.extra_install_packages.len()
+                                    ));
+                                    let sample: Vec<String> = sim
+                                        .extra_install_packages
+                                        .iter()
+                                        .take(10)
+                                        .cloned()
+                                        .collect();
+                                    sim_detail.set_text(&format!(
+                                        "APT sẽ tự động giải quyết phụ thuộc: {}{}",
+                                        sample.join(", "),
+                                        if sim.extra_install_packages.len() > 10 {
+                                            "..."
+                                        } else {
+                                            ""
+                                        }
+                                    ));
+                                }
+                                ins_btn.set_sensitive(info.arch_compatible);
+                            } else {
+                                sim_card.add_css_class("hero-card-critical");
+                                sim_title.set_text("Không thỏa mãn điều kiện cài đặt");
+                                sim_detail.set_text(
+                                    sim.error_detail
+                                        .as_deref()
+                                        .unwrap_or("Gói có xung đột phụ thuộc với Debian 13."),
+                                );
+                                ins_btn.set_sensitive(false);
+                            }
+
+                            ins_btn.set_label(cta_label);
+                            launch_btn
+                                .set_visible(is_installed_now && !info.desktop_ids.is_empty());
+                            let protected = is_protected_system_package(&info.package);
+                            rm_btn.set_visible(is_installed_now && !protected);
+                            *info_slot.borrow_mut() = Some(info);
+                        }
+                    }
                 }
             }
         });
@@ -2043,6 +3234,69 @@ fn show_app_info_dialog(parent: &adw::ApplicationWindow, entry: &'static AppEntr
     vbox.append(&body);
     dialog.set_content(Some(&vbox));
     dialog.present();
+}
+
+fn confirm_and_remove_pkg(
+    parent: &adw::ApplicationWindow,
+    pkg_id: &str,
+    display_name: &str,
+    source: PkgSource,
+    start_worker: WorkerLauncher,
+) {
+    if source == PkgSource::AptManual && is_protected_system_package(pkg_id) {
+        return;
+    }
+    let body = format!(
+        "Gói {} sẽ được gỡ khỏi hệ thống. Tệp tài liệu cá nhân trong thư mục Home vẫn được giữ nguyên.",
+        display_name
+    );
+    let dlg = adw::MessageDialog::new(
+        Some(parent),
+        Some(&format!("Gỡ {}?", display_name)),
+        Some(&body),
+    );
+    dlg.add_response("cancel", "Hủy");
+    dlg.add_response("remove", "Gỡ cài đặt");
+    dlg.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
+    dlg.set_close_response("cancel");
+
+    let id_owned = pkg_id.to_string();
+    let name_owned = display_name.to_string();
+    dlg.connect_response(None, move |_, resp| {
+        if resp != "remove" {
+            return;
+        }
+        let id_bg = id_owned.clone();
+        let name_bg = name_owned.clone();
+        start_worker(
+            &format!("Đang gỡ {}", name_bg),
+            Box::new(move |tx| {
+                let _ = tx.send_blocking(WorkerEvent::Progress {
+                    fraction: 0.35,
+                    headline: format!("Đang gỡ cài đặt {}...", name_bg),
+                    log_line: format!("Gỡ gói {}", id_bg),
+                });
+                let result = match source {
+                    PkgSource::Flatpak => remove_flatpak_app(&id_bg),
+                    PkgSource::AptManual => {
+                        invoke_self_pkexec("--pkexec-remove", std::slice::from_ref(&id_bg))
+                    }
+                };
+                let (ok, err) = match result {
+                    Ok(()) => (vec![name_bg], Vec::new()),
+                    Err(e) => (Vec::new(), vec![(name_bg, e.to_string())]),
+                };
+                let _ = tx.send_blocking(WorkerEvent::Finished {
+                    action: WorkerActionKind::Remove,
+                    succeeded: ok,
+                    failed: err,
+                    installed_after: detect_installed_catalog_ids(),
+                    flatpak_status_after: detect_flatpak_status(),
+                });
+            }),
+        );
+    });
+    dlg.present();
 }
 
 fn show_confirm_uninstall_dialog(

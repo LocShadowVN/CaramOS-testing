@@ -591,7 +591,13 @@ const OTA_ALLOWED_PREFIXES: &[&str] = &[
     "usr/lib/systemd/system/caramos-",
     "usr/lib/systemd/system/grub-common.service.d/caramos-",
     "usr/lib/systemd/user/caramos-",
+    "usr/lib/systemd/user-environment-generators/60-caramos-",
     "etc/dconf/db/local.d/",
+    "etc/default/earlyoom",
+    "etc/modprobe.d/60-caramos-",
+    "etc/sysctl.d/60-caramos-",
+    "etc/systemd/journald.conf.d/60-caramos-",
+    "etc/xdg/mimeapps.list",
     "etc/fastfetch/",
     "etc/xdg/fastfetch/",
     "etc/xdg/xfce4/",
@@ -871,6 +877,16 @@ fn apply_ota_bundle(bundle_path: &str, new_version: &str) -> Result<(), CaramDes
     }
     let _ = fs::remove_file(bundle_path);
     let edition = read_caramos_edition();
+    // Bảo đảm bộ sinh biến môi trường đồ họa thuần Rust (60-caramos-graphics) luôn gắn sẵn sau cập nhật OTA
+    #[cfg(unix)]
+    if edition != "server" && Path::new("/usr/local/bin/caramos-ui").is_file() {
+        let gen_dir = Path::new("/usr/lib/systemd/user-environment-generators");
+        if fs::create_dir_all(gen_dir).is_ok() {
+            let gen_link = gen_dir.join("60-caramos-graphics");
+            let _ = fs::remove_file(&gen_link);
+            let _ = std::os::unix::fs::symlink("/usr/local/bin/caramos-ui", &gen_link);
+        }
+    }
     let bootloader = fs::read_to_string("/etc/caramos-bootloader")
         .ok()
         .map(|s| s.trim().to_string())

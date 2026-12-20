@@ -240,6 +240,9 @@ fn audits_gnome_shell_extension_css_specificity_js_and_dconf() {
             assert!(raw.contains("font-antialiasing='grayscale'"));
             assert!(raw.contains("binding='<Control><Shift>Escape'"));
             assert!(raw.contains("command='/usr/local/bin/caramos-task-manager'"));
+            assert!(raw.contains("show-directory-item-counts='never'"));
+            assert!(raw.contains("thumbnail-limit=uint64 5"));
+            assert!(raw.contains("fts-enabled=false"));
         } else {
             assert!(raw.contains("panel-size=44"));
             assert!(raw.contains("menu-layout='Eleven'"));

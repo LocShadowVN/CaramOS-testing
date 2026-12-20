@@ -58,3 +58,9 @@ disabled=['org.gnome.Software.desktop', 'org.gnome.Contacts.desktop', 'org.gnome
 [org/freedesktop/Tracker3/Miner/Files]
 crawling-interval=-2
 enable-monitors=false
+
+[org/gnome/nautilus/preferences]
+show-directory-item-counts='never'
+show-image-thumbnails='local-only'
+thumbnail-limit=uint64 5
+fts-enabled=false

@@ -11,6 +11,7 @@
 )]
 
 mod control;
+mod graphics_env;
 mod memory;
 mod system_guards;
 mod theme_apply;
@@ -140,6 +141,11 @@ enum Commands {
         top: usize,
         #[arg(long)]
         compact: bool,
+    },
+    /// Tính biến môi trường đồ họa GTK4/Wayland (GSK_RENDERER / GDK_DISABLE) theo phần cứng thực tế
+    GraphicsEnv {
+        #[arg(long)]
+        json: bool,
     },
     /// Kiểm tra nhanh bản phát hành OTA dạng ANSI trên terminal
     #[command(visible_alias = "updater")]
@@ -1009,6 +1015,24 @@ MimeType=x-scheme-handler/caramos-app;
 "##,
         ),
         (
+            "caramos-deb-installer.desktop",
+            r##"[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Trình cài đặt gói .deb CaramOS
+GenericName=Cài đặt gói Debian (.deb)
+Comment=Mở và cài đặt trực quan tệp .deb kèm tự động tải gói phụ thuộc bằng App Center CaramOS
+Exec=/usr/local/bin/caramos-app-center --install-deb %f
+Icon=package-x-generic
+Terminal=false
+NoDisplay=true
+MimeType=application/vnd.debian.binary-package;application/x-deb;
+Categories=System;PackageManager;
+StartupNotify=true
+StartupWMClass=org.caramos.AppCenter
+"##,
+        ),
+        (
             "caramos-open-document.desktop",
             r##"[Desktop Entry]
 Type=Application
@@ -1294,7 +1318,32 @@ fn run_ota_tui(endpoint: &str, dry_run: bool) -> Result<(), CaramUiError> {
     Ok(())
 }
 
+fn dispatch_multicall_argv0() -> Option<Result<(), CaramUiError>> {
+    let raw_args: Vec<String> = env::args().collect();
+    let argv0 = raw_args.first()?;
+    let bin_name = Path::new(argv0).file_name()?.to_str()?;
+    match bin_name {
+        "60-caramos-graphics" => Some(graphics_env::run_systemd_env_generator()),
+        "caramos-terminal" => {
+            let forwarded: Vec<String> = raw_args.into_iter().skip(1).collect();
+            Some(control::run_launch_terminal(&forwarded))
+        }
+        "bootloader-config" => Some(control::run_install_bootloader()),
+        _ => None,
+    }
+}
+
 fn main() -> ExitCode {
+    if let Some(mc_result) = dispatch_multicall_argv0() {
+        return match mc_result {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("[caramos-ui] Lỗi: {}", e);
+                ExitCode::FAILURE
+            }
+        };
+    }
+
     let cli = Cli::parse();
     let result = match cli.command {
         Commands::Branding {
@@ -1339,6 +1388,7 @@ fn main() -> ExitCode {
         Commands::RestoreLook => system_guards::run_restore_look(),
         Commands::EducationLang { mode } => system_guards::run_education_lang(&mode),
         Commands::Memory { json, top, compact } => memory::run_memory_command(json, top, compact),
+        Commands::GraphicsEnv { json } => graphics_env::run_graphics_env_command(json),
         Commands::Ota { endpoint, dry_run } => run_ota_tui(&endpoint, dry_run),
     };
 

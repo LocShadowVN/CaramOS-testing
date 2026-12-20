@@ -1,2 +1,2 @@
-# CaramOS — Bảo vệ GNOME Shell / Xwayland / GDM, ưu tiên giải phóng tab trình duyệt khi thiếu RAM
-EARLYOOM_ARGS="-m 5 -s 10 -r 60 --avoid '(^|/)(systemd|gnome-shell|Xwayland|gdm3|xfwm4|xfce4-panel|sshd)$' --prefer '(^|/)(firefox|firefox-esr|chrome|chromium|Web Content|Isolated Web Co)$'"
+# CaramOS — Bảo vệ GNOME Shell / Xwayland / D-Bus / GDM, ưu tiên giải phóng tab trình duyệt khi thiếu RAM
+EARLYOOM_ARGS="-m 5 -s 10 -r 60 --avoid '(^|/)(systemd|dbus-daemon|dbus-broker|gnome-shell|Xwayland|gdm3|xfwm4|xfce4-panel|sshd)$' --prefer '(^|/)(firefox|firefox-esr|chrome|chromium|Web Content|Isolated Web Co)$'"

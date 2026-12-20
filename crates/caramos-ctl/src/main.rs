@@ -1462,10 +1462,24 @@ ColorUseTheme=FALSE
         atomic_write_file(&rootfs.join(rel), xfce_term_cfg.as_bytes())?;
     }
 
-    let wrapper = b"#!/bin/sh\nexec /usr/local/bin/caramos-ui launch-terminal \"$@\"\n";
+    // Thay wrapper shell cũ bằng symlink đa-lệnh thuần Rust (`caramos-terminal -> caramos-ui`)
+    let term_link = rootfs.join("usr/local/bin/caramos-terminal");
+    if let Some(parent) = term_link.parent() {
+        fs::create_dir_all(parent).map_err(|e| CaramCtlError::Io {
+            context: format!("Tạo '{}'", parent.display()),
+            source: e,
+        })?;
+    }
+    let _ = fs::remove_file(&term_link);
+    #[cfg(unix)]
+    symlink("caramos-ui", &term_link).map_err(|e| CaramCtlError::Io {
+        context: format!("Tạo liên kết thuần Rust '{}'", term_link.display()),
+        source: e,
+    })?;
+    #[cfg(not(unix))]
     atomic_write_file_mode(
-        &rootfs.join("usr/local/bin/caramos-terminal"),
-        wrapper,
+        &term_link,
+        b"#!/bin/sh\nexec /usr/local/bin/caramos-ui launch-terminal \"$@\"\n",
         0o755,
     )?;
 
@@ -2826,7 +2840,10 @@ After=live-config.service caramos-live-setup.service systemd-user-sessions.servi
                 for masked_unit in [
                     "localsearch-3.service",
                     "localsearch-control-3.service",
+                    "localsearch-extract-3.service",
                     "localsearch-writeback-3.service",
+                    "tracker-miner-fs-3.service",
+                    "tracker-extract-3.service",
                     "gvfs-goa-volume-monitor.service",
                 ] {
                     let link_path = user_systemd_dir.join(masked_unit);
@@ -2898,6 +2915,16 @@ After=live-config.service caramos-live-setup.service systemd-user-sessions.servi
                 let _ = fs::remove_file(&dst);
                 let _ = symlink(unit_path, &dst);
             }
+
+            // Cài bộ sinh biến môi trường đồ họa thuần Rust cho `systemd --user`
+            // (chạy trước dbus/gnome-shell/nautilus để đặt GSK_RENDERER=cairo + GDK_DISABLE=vulkan trên BIOS/iGPU cũ/≤8.5GB RAM)
+            let env_gen_dir = self
+                .rootfs_dir
+                .join("usr/lib/systemd/user-environment-generators");
+            let _ = fs::create_dir_all(&env_gen_dir);
+            let env_gen_link = env_gen_dir.join("60-caramos-graphics");
+            let _ = fs::remove_file(&env_gen_link);
+            let _ = symlink("/usr/local/bin/caramos-ui", &env_gen_link);
         }
         Ok(())
     }
@@ -3410,7 +3437,21 @@ mod tests {
         let fcitx_cfg =
             fs::read_to_string(work.join("rootfs/etc/skel/.config/fcitx5/config")).unwrap();
         assert!(fcitx_cfg.contains("ShareInputState=Program"));
-        assert!(work.join("rootfs/usr/local/bin/caramos-terminal").is_file());
+        assert_eq!(
+            fs::read_link(work.join("rootfs/usr/local/bin/caramos-terminal")).unwrap(),
+            PathBuf::from("caramos-ui")
+        );
+        assert_eq!(
+            fs::read_link(
+                work.join("rootfs/usr/lib/systemd/user-environment-generators/60-caramos-graphics")
+            )
+            .unwrap(),
+            PathBuf::from("/usr/local/bin/caramos-ui")
+        );
+        assert_eq!(
+            fs::read_link(work.join("rootfs/etc/systemd/user/tracker-miner-fs-3.service")).unwrap(),
+            PathBuf::from("/dev/null")
+        );
         let ghostty_cfg =
             fs::read_to_string(work.join("rootfs/etc/skel/.config/ghostty/config")).unwrap();
         assert!(ghostty_cfg.contains("window-width = 110"));

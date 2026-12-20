@@ -137,18 +137,19 @@ jobs:
               /work/dist/trixie/caramos-ui branding \
                 --output-root /tmp/caramos-ci-branding \
                 --wallpaper-dir config/includes.chroot/usr/share/backgrounds \
-                --assets-dir assets --version-str "0.1.2-testing.2" --width 1280 --height 720
+                --assets-dir assets --version-str "0.1.2-testing.3" --width 1280 --height 720
               test -f /tmp/caramos-ci-branding/boot/grub/themes/caramos/background.png
               test -f /tmp/caramos-ci-branding/boot/grub/themes/caramos/select_c.png
               test -f /tmp/caramos-ci-branding/boot/limine/background.png
               test -f /tmp/caramos-ci-branding/etc/calamares/branding/caramos/show.qml
+              test -f /tmp/caramos-ci-branding/usr/share/applications/caramos-deb-installer.desktop
 
               for ed in desktop education server; do
                 WORK="/tmp/caramos-ci-${ed}"
                 mkdir -p "${WORK}"
                 /work/dist/trixie/caramos-ctl build \
                   --edition "${ed}" --bootloader grub \
-                  --arch amd64 --version-str "0.1.2-testing.1" \
+                  --arch amd64 --version-str "0.1.2-testing.3" \
                   --work-dir "${WORK}" \
                   --includes-dir config/includes.chroot \
                   --extra-overlay /tmp/caramos-ci-branding \
@@ -160,7 +161,7 @@ jobs:
 
               /work/dist/trixie/caramos-ctl build \
                 --edition desktop --bootloader limine \
-                --arch amd64 --version-str "0.1.2-testing.1" \
+                --arch amd64 --version-str "0.1.2-testing.3" \
                 --work-dir /tmp/caramos-ci-limine \
                 --includes-dir config/includes.chroot \
                 --extra-overlay /tmp/caramos-ci-branding \
@@ -253,7 +254,7 @@ jobs:
               IS_PRE="false"
             fi
           else
-            VER="0.1.2-testing.1"
+            VER="0.1.2-testing.3"
             CHANNEL="testing"
             IS_PRE="true"
           fi
@@ -287,7 +288,7 @@ jobs:
               cp dist/trixie/caramos-freeze dist/trixie/caramos-netboot dist/trixie/caramos-netboot-gui \
                  work/ota-stage/usr/local/bin/
             fi
-            printf '#!/bin/sh\nexec /usr/local/bin/caramos-ui launch-terminal "$@"\n' > work/ota-stage/usr/local/bin/caramos-terminal
+            ln -sf caramos-ui work/ota-stage/usr/local/bin/caramos-terminal
           else
             mkdir -p work/ota-stage/etc work/ota-stage/boot
             echo "${VER}" > work/ota-stage/etc/caramos-version
@@ -313,6 +314,11 @@ jobs:
             usr/lib/systemd/system/caramos-apt-refresh.service \
             usr/lib/systemd/system/caramos-apt-refresh.timer \
             etc/default/grub.d/60-caramos.cfg \
+            etc/default/earlyoom \
+            etc/modprobe.d/60-caramos-legacy-bios.conf \
+            etc/sysctl.d/60-caramos-memory.conf \
+            etc/systemd/journald.conf.d/60-caramos-ram.conf \
+            etc/xdg/mimeapps.list \
             etc/kernel/postinst.d/99-caramos-limine \
             etc/kernel/postrm.d/99-caramos-limine \
             etc/caramos-report-url; do

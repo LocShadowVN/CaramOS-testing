@@ -65,6 +65,8 @@ enum Commands {
     },
     /// Kiểm tra bản cập nhật OTA cho CaramOS Server
     Ota,
+    /// In bảng chào đăng nhập SSH/Console thuần Rust (thay thế logic shell trong profile.d)
+    Motd,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -345,6 +347,71 @@ fn run_backup(action: BackupAction, repo: &str, paths: &[String]) -> ExitCode {
     run_inherit("restic", &refs)
 }
 
+fn render_server_motd(
+    version: &str,
+    user: &str,
+    ip: Option<&str>,
+    is_live: bool,
+    mem_used_mib: u64,
+    mem_total_mib: u64,
+    uptime_secs: u64,
+) -> String {
+    let mut out = String::new();
+    out.push_str(&format!(
+        "\n\x1b[1;33m  CaramOS {} — Server (Debian 13 Trixie · 100% Rust)\x1b[0m\n",
+        version
+    ));
+    if let Some(addr) = ip.filter(|s| !s.trim().is_empty()) {
+        out.push_str(&format!(
+            "  • Địa chỉ IP:       \x1b[1;32m{}\x1b[0m\n",
+            addr
+        ));
+        out.push_str(&format!("  • SSH:              ssh {}@{}\n", user, addr));
+        out.push_str(&format!(
+            "  • Cockpit Web UI:   https://{}:9090 (Storage · Network · Podman)\n",
+            addr
+        ));
+    }
+    if mem_total_mib > 0 {
+        out.push_str(&format!(
+            "  • RAM & Hoạt động:  {} / {} MiB · Uptime {}\n",
+            mem_used_mib,
+            mem_total_mib,
+            format_uptime(uptime_secs)
+        ));
+    }
+    if is_live {
+        out.push_str("  • Cài lên ổ cứng:   \x1b[1;36msudo caramos-server-install\x1b[0m\n");
+    } else {
+        out.push_str("  • Quản trị nhanh:   caramos-server status | firewall | storage | backup\n");
+        out.push_str("  • Phát cài qua LAN: sudo caramos-netboot serve --iso <file.iso>\n");
+        out.push_str("  • Kiểm tra OTA:     caramos-server ota\n");
+    }
+    out
+}
+
+fn run_motd() -> ExitCode {
+    let rep = collect_status();
+    let user = std::env::var("USER")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "user".to_string());
+    let is_live = fs::read_to_string("/proc/cmdline")
+        .map(|s| s.split_whitespace().any(|tok| tok == "boot=live"))
+        .unwrap_or(false);
+    let rendered = render_server_motd(
+        &rep.version,
+        &user,
+        rep.ipv4_addrs.first().map(String::as_str),
+        is_live,
+        rep.mem_used_mib,
+        rep.mem_total_mib,
+        rep.uptime_secs,
+    );
+    println!("{}", rendered);
+    ExitCode::SUCCESS
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
@@ -391,6 +458,7 @@ fn main() -> ExitCode {
             paths,
         } => run_backup(action, &repo, &paths),
         Commands::Ota => run_inherit("/usr/local/bin/caramos-ui", &["ota"]),
+        Commands::Motd => run_motd(),
     }
 }
 
@@ -417,5 +485,20 @@ mod tests {
 
         assert!(validate_repo_arg("/mnt/backup/caramos"));
         assert!(!validate_repo_arg("--evil"));
+
+        let motd = render_server_motd(
+            "0.1.2-testing.3",
+            "admin",
+            Some("10.0.0.5"),
+            false,
+            320,
+            4096,
+            3660,
+        );
+        assert!(motd.contains("10.0.0.5"));
+        assert!(motd.contains("https://10.0.0.5:9090"));
+        assert!(motd.contains("caramos-server status"));
+        let motd_live = render_server_motd("0.1.2-testing.3", "user", None, true, 250, 4096, 60);
+        assert!(motd_live.contains("sudo caramos-server-install"));
     }
 }
