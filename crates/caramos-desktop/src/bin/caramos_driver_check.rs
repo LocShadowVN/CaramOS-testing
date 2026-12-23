@@ -142,6 +142,9 @@ fn main() -> ExitCode {
         }
         Some(report)
     } else if autostart {
+        if is_live_environment() {
+            return ExitCode::SUCCESS;
+        }
         let first_boot = consume_first_boot_driver_scan();
         let report = run_full_hardware_scan();
         let fp = report.fingerprint();
@@ -885,8 +888,11 @@ fn build_window(app: &adw::Application, initial_report: Option<DriverScanReport>
             if let (Some(rep), Some(display)) =
                 (latest.borrow().as_ref(), gtk4::gdk::Display::default())
             {
-                display.clipboard().set_text(&rep.format_text_report());
-                toast.add_toast(adw::Toast::new("Đã sao chép báo cáo phần cứng"));
+                let safe = caramos_desktop::redact_sensitive_log(&rep.format_text_report());
+                display.clipboard().set_text(&safe);
+                toast.add_toast(adw::Toast::new(
+                    "Đã sao chép báo cáo phần cứng (đã ẩn danh)",
+                ));
             }
         });
     }
@@ -897,7 +903,7 @@ fn build_window(app: &adw::Application, initial_report: Option<DriverScanReport>
             let Some(text) = latest
                 .borrow()
                 .as_ref()
-                .map(DriverScanReport::format_text_report)
+                .map(|r| caramos_desktop::redact_sensitive_log(&r.format_text_report()))
             else {
                 return;
             };

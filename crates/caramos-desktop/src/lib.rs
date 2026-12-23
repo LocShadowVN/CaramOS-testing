@@ -971,8 +971,8 @@ pub fn build_caramos_logo_image(pixel_size: i32) -> gtk4::Image {
 // 4. DANH MỤC ỨNG DỤNG CARAMOS APP CENTER (6 NHÓM CHUẨN CARAMOS GỐC — GIAO DIỆN 1 TRANG)
 // ============================================================================
 
-pub const CARAMOS_REPO_URL: &str = "https://github.com/LocShadowVN/CaramOS-testing";
-pub const CARAMOS_ISSUES_URL: &str = "https://github.com/LocShadowVN/CaramOS-testing/issues";
+pub const CARAMOS_REPO_URL: &str = "https://github.com/LocShadowVN/CaramOS-debian";
+pub const CARAMOS_ISSUES_URL: &str = "https://github.com/LocShadowVN/CaramOS-debian/issues";
 pub const CARAMOS_REPORT_PORTAL_URL: &str = "https://caramos-report.pages.dev";
 pub const VNLF_APPS_URL: &str = "https://apps.vietnamlinuxfamily.net/?from=caramos";
 pub const CARAMOS_LINK_PREFIX: &str = "caramos-app://install/";
@@ -2232,16 +2232,27 @@ pub fn validate_apt_target(arg: &str) -> Result<(), CaramDesktopError> {
         };
     }
 
-    let valid_pkg = arg
+    // Cho phép tùy chọn hậu tố kiến trúc multiarch như `pkg:i386`, `pkg:amd64`
+    let (pkg_part, arch_part) = match arg.split_once(':') {
+        Some((p, a)) => (p, Some(a)),
+        None => (arg, None),
+    };
+    let valid_pkg_name = pkg_part
         .chars()
         .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '.' | '+'))
-        && arg
+        && pkg_part
             .chars()
             .next()
             .map(|c| c.is_ascii_alphanumeric())
             .unwrap_or(false);
+    let valid_arch = arch_part.is_none_or(|a| {
+        !a.is_empty()
+            && a.len() <= 16
+            && a.chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    });
 
-    if valid_pkg {
+    if valid_pkg_name && valid_arch {
         Ok(())
     } else {
         Err(CaramDesktopError::InvalidTarget {
@@ -2313,7 +2324,11 @@ pub fn patch_debian_sources_list(raw: &str) -> String {
             out.push('\n');
             continue;
         }
-        let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+        let (code_part, comment_part) = match trimmed.split_once('#') {
+            Some((code, cmt)) => (code.trim_end(), Some(cmt)),
+            None => (trimmed, None),
+        };
+        let tokens: Vec<&str> = code_part.split_whitespace().collect();
         // Bỏ qua khối tùy chọn `[...]` nếu có ngay sau `deb` / `deb-src`
         let mut uri_idx = 1usize;
         if let Some(tok) = tokens.get(uri_idx) {
@@ -2347,6 +2362,10 @@ pub fn patch_debian_sources_list(raw: &str) -> String {
             }
         }
         out.push_str(&merged.join(" "));
+        if let Some(cmt) = comment_part {
+            out.push_str(" #");
+            out.push_str(cmt);
+        }
         out.push('\n');
     }
     out
@@ -2420,6 +2439,13 @@ fn run_apt_get_update_once() {
 }
 
 fn run_apt_get_install_targets(targets: &[String]) -> Result<(), CaramDesktopError> {
+    run_apt_get_install_targets_with_flags(targets, &[])
+}
+
+fn run_apt_get_install_targets_with_flags(
+    targets: &[String],
+    extra_flags: &[&str],
+) -> Result<(), CaramDesktopError> {
     let mut cmd = Command::new("apt-get");
     cmd.env(
         "PATH",
@@ -2433,6 +2459,9 @@ fn run_apt_get_install_targets(targets: &[String]) -> Result<(), CaramDesktopErr
         "-y",
         "--no-install-recommends",
     ]);
+    for fl in extra_flags {
+        cmd.arg(fl);
+    }
     for t in targets {
         cmd.arg(t);
     }
@@ -2499,6 +2528,31 @@ pub fn run_privileged_apt_install(targets: &[String]) -> Result<(), CaramDesktop
 
     run_apt_get_update_once();
     run_apt_get_install_targets(targets)
+}
+
+/// Cài đặt một tệp `.deb` cục bộ qua APT hỗ trợ đúng chế độ cài mới / cài đặt lại (`--reinstall`) / hạ cấp (`--allow-downgrades`).
+pub fn run_privileged_deb_install(mode: &str, deb_path: &str) -> Result<(), CaramDesktopError> {
+    if !deb_path.starts_with('/') {
+        return Err(CaramDesktopError::InvalidTarget {
+            arg: deb_path.to_string(),
+            reason: "Đường dẫn tệp .deb cục bộ phải là đường dẫn tuyệt đối",
+        });
+    }
+    validate_apt_target(deb_path)?;
+    let extra_flags: &[&str] = match mode {
+        "install" => &[],
+        "reinstall" => &["--reinstall"],
+        "downgrade" => &["--allow-downgrades"],
+        other => {
+            return Err(CaramDesktopError::InvalidTarget {
+                arg: other.to_string(),
+                reason: "Chế độ cài đặt .deb không hợp lệ (chỉ nhận install|reinstall|downgrade)",
+            });
+        }
+    };
+    ensure_debian_contrib_nonfree_sources();
+    run_apt_get_update_once();
+    run_apt_get_install_targets_with_flags(&[deb_path.to_string()], extra_flags)
 }
 
 /// Cài đặt nhiều nhóm ứng dụng APT/`.deb` trong MỘT phiên `pkexec` duy nhất:
@@ -3169,12 +3223,25 @@ pub fn remove_flatpak_app(app_id: &str) -> Result<(), CaramDesktopError> {
             binary: "flatpak".to_string(),
             source: e,
         })?;
-    if user_out.status.success() {
+    let user_ok = user_out.status.success();
+
+    // Kiểm tra xem ứng dụng có còn cài ở phạm vi `--system` hay không
+    let still_in_system = Command::new("flatpak")
+        .args(["info", "--system", app_id])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(!user_ok);
+
+    if user_ok && !still_in_system {
         return Ok(());
     }
 
+    // Bỏ `--noninteractive` ở nhánh `--system` để PolicyKit hiển thị hộp thoại xác thực quản trị
     let sys_out = Command::new("flatpak")
-        .args(["uninstall", "-y", "--noninteractive", app_id])
+        .args(["uninstall", "-y", "--system", app_id])
         .output()
         .map_err(|e| CaramDesktopError::SpawnFailed {
             binary: "flatpak".to_string(),
@@ -3190,11 +3257,47 @@ pub fn remove_flatpak_app(app_id: &str) -> Result<(), CaramDesktopError> {
     }
 }
 
-pub fn invoke_self_pkexec(flag: &str, args: &[String]) -> Result<(), CaramDesktopError> {
-    let exe = env::current_exe().map_err(|e| CaramDesktopError::Io {
+/// Giải quyết đường dẫn thực thi ổn định cho `pkexec` kể cả sau khi cập nhật OTA ghi đè tệp nhị phân
+/// (lúc `/proc/self/exe` có hậu tố `" (deleted)"`).
+pub fn resolve_self_exe_for_pkexec() -> Result<PathBuf, CaramDesktopError> {
+    let raw = env::current_exe().map_err(|e| CaramDesktopError::Io {
         context: "Xác định đường dẫn tệp thực thi hiện tại".to_string(),
         source: e,
     })?;
+    let raw_s = raw.to_string_lossy();
+    let candidate = if let Some(stripped) = raw_s.strip_suffix(" (deleted)") {
+        PathBuf::from(stripped)
+    } else {
+        raw.clone()
+    };
+    if candidate.is_file() {
+        return Ok(candidate);
+    }
+    if let Some(name) = candidate.file_name() {
+        let usr_local = Path::new("/usr/local/bin").join(name);
+        if usr_local.is_file() {
+            return Ok(usr_local);
+        }
+    }
+    Ok(candidate)
+}
+
+fn is_pkexec_auth_cancelled(code: Option<i32>, stderr: &[u8]) -> bool {
+    match code {
+        Some(126) => true,
+        Some(127) => {
+            let msg = String::from_utf8_lossy(stderr).to_ascii_lowercase();
+            // Exit 127 từ pkexec có thể do hủy xác thực hoặc không tìm thấy binary
+            !(msg.contains("no such file")
+                || msg.contains("not found")
+                || msg.contains("cannot execute"))
+        }
+        _ => false,
+    }
+}
+
+pub fn invoke_self_pkexec(flag: &str, args: &[String]) -> Result<(), CaramDesktopError> {
+    let exe = resolve_self_exe_for_pkexec()?;
     let mut cmd = Command::new("pkexec");
     cmd.arg(exe).arg(flag);
     for a in args {
@@ -3207,7 +3310,7 @@ pub fn invoke_self_pkexec(flag: &str, args: &[String]) -> Result<(), CaramDeskto
     if output.status.success() {
         return Ok(());
     }
-    if matches!(output.status.code(), Some(126) | Some(127)) {
+    if is_pkexec_auth_cancelled(output.status.code(), &output.stderr) {
         return Err(CaramDesktopError::AuthCancelled);
     }
     Err(CaramDesktopError::CommandFailed {
@@ -3219,10 +3322,7 @@ pub fn invoke_self_pkexec(flag: &str, args: &[String]) -> Result<(), CaramDeskto
 pub fn invoke_self_pkexec_batch(
     groups: &[Vec<String>],
 ) -> Result<Vec<Result<(), String>>, CaramDesktopError> {
-    let exe = env::current_exe().map_err(|e| CaramDesktopError::Io {
-        context: "Xác định đường dẫn tệp thực thi hiện tại".to_string(),
-        source: e,
-    })?;
+    let exe = resolve_self_exe_for_pkexec()?;
     let mut cmd = Command::new("pkexec");
     cmd.arg(exe).arg("--pkexec-install-batch");
     for (idx, grp) in groups.iter().enumerate() {
@@ -3237,7 +3337,7 @@ pub fn invoke_self_pkexec_batch(
         binary: "pkexec".to_string(),
         source: e,
     })?;
-    if matches!(output.status.code(), Some(126) | Some(127)) {
+    if is_pkexec_auth_cancelled(output.status.code(), &output.stderr) {
         return Err(CaramDesktopError::AuthCancelled);
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -3686,8 +3786,8 @@ pub fn classify_pci_device(
             0x8086 => (vec!["firmware-iwlwifi"], &["iwlwifi"], &["iwlwifi"]),
             0x10ec => (
                 vec!["firmware-realtek"],
-                &["rtw", "rtlwifi", "rtl_nic"],
-                &["rtw88_pci", "rtw89_pci", "r8169"],
+                &["rtw", "rtlwifi"],
+                &["rtw88_pci", "rtw89_pci"],
             ),
             0x14e4 if brcm_needs_wl => (
                 vec!["broadcom-sta-dkms", "linux-headers-amd64"],
@@ -4964,13 +5064,32 @@ pub fn run_full_hardware_scan() -> DriverScanReport {
 
     let mut findings = Vec::new();
     for dev in read_sysfs_pci_devices() {
-        if let Some(finding) = classify_pci_device(
+        if let Some(mut finding) = classify_pci_device(
             &dev,
             &blacklisted,
             &firmware_errors,
             nomodeset_active,
             is_virtual_machine,
         ) {
+            if finding.status == DriverStatus::MissingFirmware
+                && !finding.recommended_packages.is_empty()
+                && finding
+                    .recommended_packages
+                    .iter()
+                    .all(|p| installed_debs.contains(p))
+            {
+                finding.recommended_packages.clear();
+                if finding.driver_in_use.is_some() {
+                    finding.status = DriverStatus::Working;
+                    finding.explanation =
+                        "Thiết bị đã nhận trình điều khiển và gói firmware sẵn sàng.".to_string();
+                } else {
+                    finding.status = DriverStatus::NeedsReboot;
+                    finding.explanation =
+                        "Gói firmware đã được cài — hãy khởi động lại máy để nạp đầy đủ."
+                            .to_string();
+                }
+            }
             findings.push(finding);
         }
     }

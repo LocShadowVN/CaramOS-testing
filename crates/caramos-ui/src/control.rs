@@ -622,7 +622,12 @@ fn set_power_profile(profile: &str) -> Result<(), CaramUiError> {
             profile
         )));
     }
-    let _ = run_quiet("powerprofilesctl", &["set", profile]);
+    if !run_quiet("powerprofilesctl", &["set", profile]) {
+        return Err(CaramUiError::SystemCommand(format!(
+            "Thiết bị không hỗ trợ hoặc không áp được chế độ nguồn '{}'",
+            profile
+        )));
+    }
     Ok(())
 }
 
@@ -1190,6 +1195,13 @@ session   optional  pam_gnome_keyring.so auto_start
                 let patched_ldm = patch_lightdm_conf_for_live(&raw_ldm, session_name);
                 let _ = atomic_write_bytes(main_lightdm, patched_ldm.as_bytes());
             }
+
+            // Trên Live USB (autologin) tắt tiến trình nền xfce4-screensaver để tiết kiệm 25-45 MiB RAM
+            let live_ss = "[Desktop Entry]\nType=Application\nName=XFCE Screensaver (Live Disabled)\nExec=/bin/true\nHidden=true\n";
+            let _ = atomic_write_bytes(
+                Path::new("/etc/xdg/caramos-xfce/autostart/xfce4-screensaver.desktop"),
+                live_ss.as_bytes(),
+            );
         }
     }
     Ok(())

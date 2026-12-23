@@ -53,7 +53,7 @@ fn query_xdg_user_dir(kind: &str, fallback_rel: &str, home: &Path) -> PathBuf {
     home.join(fallback_rel)
 }
 
-fn is_live_session() -> bool {
+pub(crate) fn is_live_session() -> bool {
     if Path::new("/run/live/medium").exists() || Path::new("/lib/live/mount/medium").exists() {
         return true;
     }
@@ -367,7 +367,11 @@ pub fn run_apply_theme(force: bool) -> Result<(), CaramUiError> {
             gsettings_set("org.nemo.desktop", "network-icon-visible", "false");
             gsettings_set("org.nemo.desktop", "volumes-visible", "true");
             gsettings_set("org.nemo.window-state", "side-pane-view", "tree");
-            gsettings_set("org.nemo.preferences", "show-image-thumbnails", "always");
+            gsettings_set(
+                "org.nemo.preferences",
+                "show-image-thumbnails",
+                "local-only",
+            );
         }
         control::DesktopEnv::Cinnamon => {
             let shell_theme =
@@ -440,8 +444,8 @@ pub fn run_apply_theme(force: bool) -> Result<(), CaramUiError> {
         .stderr(Stdio::null())
         .status();
 
-    if Path::new("/usr/bin/flatpak").is_file() {
-        // Chạy nền (`.spawn()`) để không bao giờ treo phiên đăng nhập Cinnamon khi chưa có mạng Internet
+    if !is_live_session() && Path::new("/usr/bin/flatpak").is_file() {
+        // Chỉ thêm remote --user trên máy đã cài đặt (tránh ghi 20-40 MiB OSTree metadata vào Live tmpfs)
         let _ = Command::new("flatpak")
             .args([
                 "remote-add",

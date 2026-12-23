@@ -19,8 +19,8 @@ use caramos_desktop::de_settings::{
     apply_accent_color, apply_dark_mode, apply_font_settings, apply_graphics_override,
     apply_wallpaper, clean_thumbnails_cache_in, collect_system_summary,
     discover_caramos_wallpapers, is_valid_hex_color, list_local_mounts,
-    measure_reclaimable_space_in, read_appearance_state, read_panel_and_window_state,
-    read_performance_state, run_restore_look, scan_directory_top_entries, set_clock_options,
+    measure_reclaimable_space_in, read_appearance_state, read_panel_and_window_state_for,
+    read_performance_state, run_restore_look, scan_directory_top_entries, set_clock_options_for,
     set_daily_wallpaper, set_ding_options, set_education_lang, set_night_light,
     set_panel_align_left, set_panel_size, set_power_profile, set_window_behavior, spawn_detached,
     user_home, DesktopKind, DirUsageScan, GraphicsOverrideMode, ACCENT_PRESETS, FONT_FAMILIES,
@@ -365,20 +365,28 @@ fn build_appearance_page(
     );
     {
         let t = toast.clone();
-        daily_sw.connect_state_set(move |_, enabled| {
-            let ok = set_daily_wallpaper(enabled);
-            if ok {
-                add_toast(
-                    &t,
-                    if enabled {
-                        "Đã bật Việt Nam mỗi ngày"
-                    } else {
-                        "Đã tắt tự đổi hình nền mỗi ngày"
-                    },
-                );
-            } else {
-                add_toast(&t, "Không thể thay đổi dịch vụ Việt Nam mỗi ngày");
-            }
+        daily_sw.connect_state_set(move |sw, enabled| {
+            sw.set_sensitive(false);
+            let (tx, rx) = async_channel::bounded::<bool>(1);
+            thread::spawn(move || {
+                let _ = tx.send_blocking(set_daily_wallpaper(enabled));
+            });
+            let t_async = t.clone();
+            let sw_async = sw.clone();
+            glib::spawn_future_local(async move {
+                match rx.recv().await {
+                    Ok(true) => add_toast(
+                        &t_async,
+                        if enabled {
+                            "Đã bật Việt Nam mỗi ngày"
+                        } else {
+                            "Đã tắt tự đổi hình nền mỗi ngày"
+                        },
+                    ),
+                    _ => add_toast(&t_async, "Không thể thay đổi dịch vụ Việt Nam mỗi ngày"),
+                }
+                sw_async.set_sensitive(true);
+            });
             glib::Propagation::Proceed
         });
     }
@@ -579,7 +587,7 @@ fn build_appearance_page(
 }
 
 fn build_panel_page(toast: &adw::ToastOverlay, de: DesktopKind) -> gtk4::ScrolledWindow {
-    let state = read_panel_and_window_state();
+    let state = read_panel_and_window_state_for(de);
     let root = gtk4::Box::new(gtk4::Orientation::Vertical, 16);
     root.set_margin_top(18);
     root.set_margin_bottom(24);
@@ -656,14 +664,14 @@ fn build_panel_page(toast: &adw::ToastOverlay, de: DesktopKind) -> gtk4::Scrolle
     {
         let sec_ref = sec_sw.clone();
         wk_sw.connect_state_set(move |_, active| {
-            set_clock_options(active, sec_ref.is_active());
+            set_clock_options_for(de, active, sec_ref.is_active());
             glib::Propagation::Proceed
         });
     }
     {
         let wk_ref = wk_sw.clone();
         sec_sw.connect_state_set(move |_, active| {
-            set_clock_options(wk_ref.is_active(), active);
+            set_clock_options_for(de, wk_ref.is_active(), active);
             glib::Propagation::Proceed
         });
     }
@@ -803,7 +811,9 @@ fn build_panel_page(toast: &adw::ToastOverlay, de: DesktopKind) -> gtk4::Scrolle
 
     win_body.append(&btn_left_row);
     win_body.append(&center_row);
-    win_body.append(&corner_row);
+    if de == DesktopKind::Gnome {
+        win_body.append(&corner_row);
+    }
     root.append(&win_card);
 
     // 4. Tiện ích riêng cho Education XFCE (nếu đang chạy XFCE)
@@ -875,7 +885,7 @@ fn build_panel_page(toast: &adw::ToastOverlay, de: DesktopKind) -> gtk4::Scrolle
         .build()
 }
 
-fn build_performance_page(toast: &adw::ToastOverlay) -> gtk4::ScrolledWindow {
+fn build_performance_page(toast: &adw::ToastOverlay, de: DesktopKind) -> gtk4::ScrolledWindow {
     let state = read_performance_state();
     let root = gtk4::Box::new(gtk4::Orientation::Vertical, 16);
     root.set_margin_top(18);
@@ -1021,7 +1031,9 @@ fn build_performance_page(toast: &adw::ToastOverlay) -> gtk4::ScrolledWindow {
         });
     }
     pwr_body.append(&nl_row);
-    pwr_body.append(&temp_row);
+    if de == DesktopKind::Gnome {
+        pwr_body.append(&temp_row);
+    }
     root.append(&pwr_card);
 
     // 3. Tối ưu RAM & Quản lý tác vụ
@@ -1237,12 +1249,16 @@ fn build_storage_page(
     scan_body.append(&results_box);
 
     let trigger_scan_slot: ScanSlot = Rc::new(RefCell::new(None));
+    let scan_gen = Rc::new(std::cell::Cell::new(0u64));
     let run_scan: ScanCallback = {
         let cur_dir = Rc::clone(&current_dir);
         let p_lbl = path_lbl.clone();
         let res_box = results_box.clone();
         let slot_ref = Rc::clone(&trigger_scan_slot);
+        let gen_ref = Rc::clone(&scan_gen);
         Rc::new(move |target: PathBuf| {
+            let my_gen = gen_ref.get().wrapping_add(1);
+            gen_ref.set(my_gen);
             *cur_dir.borrow_mut() = target.clone();
             p_lbl.set_text(&format!("Đang quét {} ...", target.display()));
             while let Some(child) = res_box.first_child() {
@@ -1262,8 +1278,12 @@ fn build_storage_page(
             let p_lbl_c = p_lbl.clone();
             let res_box_c = res_box.clone();
             let slot_c = Rc::clone(&slot_ref);
+            let gen_c = Rc::clone(&gen_ref);
             glib::spawn_future_local(async move {
                 if let Ok(scan) = rx.recv().await {
+                    if gen_c.get() != my_gen {
+                        return;
+                    }
                     while let Some(child) = res_box_c.first_child() {
                         res_box_c.remove(&child);
                     }
@@ -1504,7 +1524,7 @@ fn build_startup_and_about_page(toast: &adw::ToastOverlay) -> gtk4::ScrolledWind
         .build()
 }
 
-fn build_ui(app: &adw::Application, initial_page: &'static str) {
+fn build_ui(app: &adw::Application, initial_page: &'static str) -> Rc<dyn Fn(&'static str)> {
     install_caramos_css();
     install_settings_css();
 
@@ -1540,7 +1560,10 @@ fn build_ui(app: &adw::Application, initial_page: &'static str) {
         Some("appearance"),
     );
     stack.add_named(&build_panel_page(&toast_overlay, de), Some("panel"));
-    stack.add_named(&build_performance_page(&toast_overlay), Some("performance"));
+    stack.add_named(
+        &build_performance_page(&toast_overlay, de),
+        Some("performance"),
+    );
     stack.add_named(
         &build_storage_page(&window, &toast_overlay),
         Some("storage"),
@@ -1567,6 +1590,7 @@ fn build_ui(app: &adw::Application, initial_page: &'static str) {
     ];
 
     let mut first_btn: Option<gtk4::ToggleButton> = None;
+    let mut nav_buttons: Vec<(&'static str, gtk4::ToggleButton)> = Vec::new();
     for &(page_id, icon_name, label_text) in nav_items {
         let btn = gtk4::ToggleButton::new();
         btn.add_css_class("cs-nav-btn");
@@ -1592,6 +1616,7 @@ fn build_ui(app: &adw::Application, initial_page: &'static str) {
                 st.set_visible_child_name(page_id);
             }
         });
+        nav_buttons.push((page_id, btn.clone()));
         sidebar.append(&btn);
     }
 
@@ -1609,6 +1634,18 @@ fn build_ui(app: &adw::Application, initial_page: &'static str) {
     toast_overlay.set_child(Some(&toolbar_view));
     window.set_content(Some(&toast_overlay));
     window.present();
+
+    let st_switch = stack.clone();
+    let win_switch = window.clone();
+    Rc::new(move |target_page: &'static str| {
+        for (id, btn) in &nav_buttons {
+            if *id == target_page {
+                btn.set_active(true);
+            }
+        }
+        st_switch.set_visible_child_name(target_page);
+        win_switch.present();
+    })
 }
 
 fn print_help() {
@@ -1634,19 +1671,39 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    let initial_page = parse_initial_page(&args);
     apply_gtk_renderer_guard();
 
-    let app = adw::Application::builder().application_id(APP_ID).build();
-    app.connect_activate(move |app| {
-        if let Some(win) = app.active_window() {
-            win.present();
-            return;
-        }
-        build_ui(app, initial_page);
-    });
+    type PageSwitchSlot = Rc<RefCell<Option<Rc<dyn Fn(&'static str)>>>>;
+    let switch_slot: PageSwitchSlot = Rc::new(RefCell::new(None));
+    let app = adw::Application::builder()
+        .application_id(APP_ID)
+        .flags(gtk4::gio::ApplicationFlags::HANDLES_COMMAND_LINE)
+        .build();
+    {
+        let sw_slot = Rc::clone(&switch_slot);
+        app.connect_command_line(move |application, cmdline| {
+            let cli_args: Vec<String> = cmdline
+                .arguments()
+                .into_iter()
+                .map(|a| a.to_string_lossy().to_string())
+                .collect();
+            let page = parse_initial_page(&cli_args);
+            if application.active_window().is_some() {
+                if let Some(cb) = sw_slot.borrow().as_ref() {
+                    cb(page);
+                } else if let Some(win) = application.active_window() {
+                    win.present();
+                }
+            } else {
+                let cb = build_ui(application, page);
+                *sw_slot.borrow_mut() = Some(cb);
+            }
+            0
+        });
+    }
 
-    if app.run_with_args(&["caramos-settings"]) == glib::ExitCode::SUCCESS {
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    if app.run_with_args(&arg_refs) == glib::ExitCode::SUCCESS {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

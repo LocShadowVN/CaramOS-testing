@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const REPO = "LocShadowVN/CaramOS-testing";
+  const REPO = "LocShadowVN/CaramOS-debian";
   const RELEASES_API = `https://api.github.com/repos/${REPO}/releases?per_page=15`;
   const FALLBACK_URL = `https://github.com/${REPO}/releases`;
 

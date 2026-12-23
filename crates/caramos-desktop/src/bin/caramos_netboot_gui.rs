@@ -16,7 +16,9 @@
 //! Chọn tệp ISO (hoặc dùng ngay USB Live đang chạy), chọn card mạng LAN, nhấn 1 nút để
 //! phát cài đặt đồng loạt cho cả phòng máy qua PXE/iPXE Proxy-DHCP không cần cắm USB từng máy.
 
-use caramos_desktop::{build_caramos_logo_image, install_caramos_css, is_live_environment};
+use caramos_desktop::{
+    apply_gtk_renderer_guard, build_caramos_logo_image, install_caramos_css, is_live_environment,
+};
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
@@ -25,7 +27,7 @@ use serde::Deserialize;
 use std::cell::RefCell;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
-use std::process::{Child, Command, ExitCode, Stdio};
+use std::process::{Child, ChildStdin, Command, ExitCode, Stdio};
 use std::rc::Rc;
 use std::thread;
 
@@ -74,6 +76,40 @@ fn text_label(text: &str, classes: &[&str]) -> gtk4::Label {
     lbl
 }
 
+struct RunningServe {
+    stdin: Option<ChildStdin>,
+    child: Child,
+}
+
+impl RunningServe {
+    /// Đóng stdin pipe để `caramos-netboot serve --stop-on-stdin-eof` tự dọn `dnsmasq` và thoát sạch
+    /// mà không gây lỗi EPERM hay treo luồng GTK4 main.
+    fn stop_async(mut self) {
+        drop(self.stdin.take());
+        thread::spawn(move || {
+            let _ = self.child.wait();
+        });
+    }
+}
+
+fn format_iface_labels(list: &[LanIface]) -> Vec<String> {
+    if list.is_empty() {
+        vec!["Chưa phát hiện card mạng LAN (hãy cắm dây mạng)".to_string()]
+    } else {
+        list.iter()
+            .map(|i| {
+                format!(
+                    "{} — {}/{} ({})",
+                    i.name,
+                    i.ipv4,
+                    i.prefix_len,
+                    if i.is_wireless { "Wi-Fi" } else { "LAN dây" }
+                )
+            })
+            .collect()
+    }
+}
+
 fn build_gui(app: &adw::Application) {
     let window = adw::ApplicationWindow::builder()
         .application(app)
@@ -94,7 +130,7 @@ fn build_gui(app: &adw::Application) {
     header.pack_start(&build_caramos_logo_image(22));
     root.append(&header);
 
-    let running_child: Rc<RefCell<Option<Child>>> = Rc::new(RefCell::new(None));
+    let running_child: Rc<RefCell<Option<RunningServe>>> = Rc::new(RefCell::new(None));
     let selected_iso: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
     let interfaces = Rc::new(RefCell::new(query_lan_interfaces()));
 
@@ -223,27 +259,49 @@ fn build_gui(app: &adw::Application) {
     let cfg_card = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
     cfg_card.add_css_class("hw-card");
 
-    let iface_labels: Vec<String> = interfaces
-        .borrow()
-        .iter()
-        .map(|i| {
-            format!(
-                "{} — {}/{} ({})",
-                i.name,
-                i.ipv4,
-                i.prefix_len,
-                if i.is_wireless { "Wi-Fi" } else { "LAN dây" }
-            )
-        })
-        .collect();
-    let iface_strs: Vec<&str> = if iface_labels.is_empty() {
-        vec!["Chưa phát hiện card mạng LAN (hãy cắm dây mạng)"]
-    } else {
-        iface_labels.iter().map(String::as_str).collect()
-    };
+    let iface_labels = format_iface_labels(&interfaces.borrow());
+    let iface_strs: Vec<&str> = iface_labels.iter().map(String::as_str).collect();
     let iface_dropdown = gtk4::DropDown::from_strings(&iface_strs);
+    iface_dropdown.set_hexpand(true);
+    let refresh_iface_btn = gtk4::Button::with_label("Làm mới");
+    refresh_iface_btn.set_tooltip_text(Some("Quét lại card mạng LAN vừa cắm vào máy"));
+    {
+        let ifaces_ref = Rc::clone(&interfaces);
+        let dd_ref = iface_dropdown.clone();
+        let toast_ref = toast_overlay.clone();
+        refresh_iface_btn.connect_clicked(move |btn| {
+            btn.set_sensitive(false);
+            let (tx, rx) = async_channel::bounded::<Vec<LanIface>>(1);
+            thread::spawn(move || {
+                let _ = tx.send_blocking(query_lan_interfaces());
+            });
+            let ifaces_async = Rc::clone(&ifaces_ref);
+            let dd_async = dd_ref.clone();
+            let toast_async = toast_ref.clone();
+            let btn_async = btn.clone();
+            glib::spawn_future_local(async move {
+                if let Ok(fresh) = rx.recv().await {
+                    let count = fresh.len();
+                    let labels = format_iface_labels(&fresh);
+                    let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+                    dd_async.set_model(Some(&gtk4::StringList::new(&refs)));
+                    dd_async.set_selected(0);
+                    *ifaces_async.borrow_mut() = fresh;
+                    toast_async.add_toast(adw::Toast::new(&if count == 0 {
+                        "Chưa phát hiện card mạng LAN IPv4.".to_string()
+                    } else {
+                        format!("Đã tìm thấy {} card mạng sẵn sàng.", count)
+                    }));
+                }
+                btn_async.set_sensitive(true);
+            });
+        });
+    }
+    let iface_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    iface_row.append(&iface_dropdown);
+    iface_row.append(&refresh_iface_btn);
     cfg_card.append(&text_label("Card mạng phát PXE:", &["row-title"]));
-    cfg_card.append(&iface_dropdown);
+    cfg_card.append(&iface_row);
 
     let prefix_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
     prefix_row.append(&text_label("Tiền tố tên máy học sinh:", &["row-title"]));
@@ -358,10 +416,11 @@ fn build_gui(app: &adw::Application) {
             if af.is_active() {
                 cmd_args.push("--auto-freeze".to_string());
             }
+            cmd_args.push("--stop-on-stdin-eof".to_string());
 
             let spawn_res = Command::new("pkexec")
                 .args(&cmd_args)
-                .stdin(Stdio::null())
+                .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .spawn();
@@ -388,7 +447,11 @@ fn build_gui(app: &adw::Application) {
                         });
                     }
                     drop(tx);
-                    *child_slot.borrow_mut() = Some(child);
+                    let stdin_pipe = child.stdin.take();
+                    *child_slot.borrow_mut() = Some(RunningServe {
+                        stdin: stdin_pipe,
+                        child,
+                    });
                     btn.set_sensitive(false);
                     st_btn.set_sensitive(true);
                     sl.set_text(&format!("Đang phát LAN PXE trên {}...", iface));
@@ -403,8 +466,8 @@ fn build_gui(app: &adw::Application) {
                             let mut end = lb_async.end_iter();
                             lb_async.insert(&mut end, &format!("{}\n", line));
                         }
-                        if let Some(mut c) = slot_async.borrow_mut().take() {
-                            let _ = c.wait();
+                        if let Some(running) = slot_async.borrow_mut().take() {
+                            running.stop_async();
                         }
                         start_async.set_sensitive(true);
                         stop_async.set_sensitive(false);
@@ -427,13 +490,12 @@ fn build_gui(app: &adw::Application) {
         let sl = status_lbl.clone();
         let sb = start_btn.clone();
         stop_btn.connect_clicked(move |btn| {
-            if let Some(mut child) = child_slot.borrow_mut().take() {
-                let _ = child.kill();
-                let _ = child.wait();
+            if let Some(running) = child_slot.borrow_mut().take() {
+                running.stop_async();
             }
             btn.set_sensitive(false);
             sb.set_sensitive(true);
-            sl.set_text("Trạng thái: Đã dừng phát LAN");
+            sl.set_text("Trạng thái: Đang dừng máy chủ LAN...");
         });
     }
 
@@ -441,9 +503,8 @@ fn build_gui(app: &adw::Application) {
     {
         let child_slot = Rc::clone(&running_child);
         window.connect_close_request(move |_| {
-            if let Some(mut child) = child_slot.borrow_mut().take() {
-                let _ = child.kill();
-                let _ = child.wait();
+            if let Some(running) = child_slot.borrow_mut().take() {
+                running.stop_async();
             }
             glib::Propagation::Proceed
         });
@@ -467,6 +528,7 @@ fn main() -> ExitCode {
         println!("caramos-netboot-gui {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
+    apply_gtk_renderer_guard();
     let app = adw::Application::builder().application_id(APP_ID).build();
     app.connect_activate(|application| {
         if let Some(win) = application.active_window() {

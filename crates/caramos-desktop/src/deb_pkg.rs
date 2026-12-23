@@ -393,22 +393,33 @@ fn detect_host_arches() -> (String, Vec<String>) {
     (native, foreign)
 }
 
-fn query_installed_deb_version(pkg: &str) -> Option<String> {
-    let out = Command::new("dpkg-query")
-        .env("PATH", SYS_PATH)
-        .args(["-W", "-f=${Status}\t${Version}\n", pkg])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let line = String::from_utf8_lossy(&out.stdout);
-    let (status, ver) = line.trim().split_once('\t')?;
-    if status.contains("install ok installed") && !ver.trim().is_empty() {
-        Some(ver.trim().to_string())
+fn query_installed_deb_version(pkg: &str, arch: &str) -> Option<String> {
+    let target = if !arch.is_empty() && arch != "all" {
+        format!("{}:{}", pkg, arch)
     } else {
+        pkg.to_string()
+    };
+    let run_query = |spec: &str| -> Option<String> {
+        let out = Command::new("dpkg-query")
+            .env("PATH", SYS_PATH)
+            .args(["-W", "-f=${Status}\t${Version}\n", spec])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        for raw_line in stdout.lines() {
+            let Some((status, ver)) = raw_line.trim().split_once('\t') else {
+                continue;
+            };
+            if status.contains("install ok installed") && !ver.trim().is_empty() {
+                return Some(ver.trim().to_string());
+            }
+        }
         None
-    }
+    };
+    run_query(&target).or_else(|| if target != pkg { run_query(pkg) } else { None })
 }
 
 pub fn compare_deb_versions(candidate: &str, installed: Option<&str>) -> DebInstallRelation {
@@ -454,6 +465,7 @@ pub fn inspect_deb_file(path: &Path) -> Result<DebPackageInfo, String> {
     let field_out = Command::new("dpkg-deb")
         .env("PATH", SYS_PATH)
         .arg("--field")
+        .arg("--")
         .arg(path)
         .output()
         .map_err(|e| format!("Không chạy được dpkg-deb: {}", e))?;
@@ -475,6 +487,7 @@ pub fn inspect_deb_file(path: &Path) -> Result<DebPackageInfo, String> {
     let contents_out = Command::new("dpkg-deb")
         .env("PATH", SYS_PATH)
         .arg("--contents")
+        .arg("--")
         .arg(path)
         .output()
         .ok()
@@ -486,7 +499,7 @@ pub fn inspect_deb_file(path: &Path) -> Result<DebPackageInfo, String> {
     let (host_architecture, foreign_arches) = detect_host_arches();
     let arch_compatible =
         is_arch_compatible(&parsed.architecture, &host_architecture, &foreign_arches);
-    let installed_ver = query_installed_deb_version(&parsed.package);
+    let installed_ver = query_installed_deb_version(&parsed.package, &parsed.architecture);
     let relation = compare_deb_versions(&parsed.version, installed_ver.as_deref());
 
     Ok(DebPackageInfo {
@@ -600,6 +613,14 @@ pub fn parse_apt_simulation_output(
 }
 
 pub fn simulate_deb_install(path: &Path, target_pkg: &str) -> DebSimulationResult {
+    simulate_deb_install_with_relation(path, target_pkg, &DebInstallRelation::NotInstalled)
+}
+
+pub fn simulate_deb_install_with_relation(
+    path: &Path,
+    target_pkg: &str,
+    relation: &DebInstallRelation,
+) -> DebSimulationResult {
     let staged = match stage_deb_for_pkexec(path) {
         Ok(s) => s,
         Err(e) => {
@@ -613,15 +634,20 @@ pub fn simulate_deb_install(path: &Path, target_pkg: &str) -> DebSimulationResul
         }
     };
 
+    let staged_s = staged.path().to_string_lossy().to_string();
+    let mut args = vec!["-s", "--no-install-recommends"];
+    match relation {
+        DebInstallRelation::SameVersion => args.push("--reinstall"),
+        DebInstallRelation::Downgrade { .. } => args.push("--allow-downgrades"),
+        _ => {}
+    }
+    args.push("install");
+    args.push(&staged_s);
+
     let out = Command::new("apt-get")
         .env("PATH", SYS_PATH)
         .env("LC_ALL", "C")
-        .args([
-            "-s",
-            "--no-install-recommends",
-            "install",
-            &staged.path().to_string_lossy(),
-        ])
+        .args(&args)
         .output();
 
     match out {
@@ -664,7 +690,7 @@ pub fn list_installed_packages() -> Vec<InstalledPkgInfo> {
         .env("PATH", SYS_PATH)
         .args([
             "-W",
-            "-f=${Package}\t${Status}\t${Version}\t${Installed-Size}\t${binary:Summary}\n",
+            "-f=${binary:Package}\t${Status}\t${Version}\t${Installed-Size}\t${binary:Summary}\n",
         ])
         .output()
     {

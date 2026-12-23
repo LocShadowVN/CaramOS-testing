@@ -760,6 +760,9 @@ pub fn run_daily_wallpaper(enable: bool, disable: bool, dry_run: bool) -> Result
     }
 
     let enabled = enable || cfg_flag.is_file();
+    if !enabled && !dry_run {
+        return Ok(());
+    }
     let day_num = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() / 86_400)

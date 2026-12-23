@@ -1,9 +1,25 @@
-# CaramOS Education (XFCE): nạp cấu hình mặc định 3 đảo nổi + phím Super mở Whisker Menu (xcape)
+# CaramOS Education (XFCE): nạp cấu hình mặc định 3 đảo nổi, bảo vệ đồ họa cho máy yếu & phím Super mở Whisker Menu (xcape)
 case ":${XDG_CONFIG_DIRS:-/etc/xdg}:" in
     *:/etc/xdg/caramos-xfce:*) ;;
     *) XDG_CONFIG_DIRS="/etc/xdg/caramos-xfce:${XDG_CONFIG_DIRS:-/etc/xdg}" ;;
 esac
 export XDG_CONFIG_DIRS
+
+# LightDM/Xsession không kế thừa systemd user-environment-generators -> gọi trực tiếp caramos-ui graphics-env
+if [ -x /usr/local/bin/caramos-ui ]; then
+    for _kv in $(/usr/local/bin/caramos-ui graphics-env 2>/dev/null); do
+        case "$_kv" in
+            GSK_RENDERER=*|GDK_DISABLE=*|QT_QUICK_BACKEND=*|LIBGL_DRI3_DISABLE=*)
+                export "$_kv"
+                ;;
+        esac
+    done
+    unset _kv
+fi
+
+if [ "${QT_QUICK_BACKEND:-}" = "software" ] || [ "${GSK_RENDERER:-}" = "cairo" ]; then
+    export QT_XCB_GL_INTEGRATION="${QT_XCB_GL_INTEGRATION:-none}"
+fi
 
 if [ -x /usr/bin/xcape ] && [ -n "${DISPLAY:-}" ]; then
     pkill -u "$(id -u)" -x xcape 2>/dev/null || true

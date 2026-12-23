@@ -20,7 +20,7 @@
 
 ## 2. Tải ISO & Kiểm tra toàn vẹn SHA-256
 
-1. Truy cập [Trang phát hành CaramOS Releases](https://github.com/LocShadowVN/CaramOS-testing/releases) hoặc trang chủ [caramos-debian.pages.dev](https://caramos-debian.pages.dev).
+1. Truy cập [Trang phát hành CaramOS Releases](https://github.com/LocShadowVN/CaramOS-debian/releases) hoặc trang chủ [caramos-debian.pages.dev](https://caramos-debian.pages.dev).
 2. Tải cùng lúc 2 tệp của phiên bản mới nhất:
    - `CaramOS-<phiên-bản>-desktop-debian-trixie-amd64.iso`
    - `CaramOS-<phiên-bản>-desktop-debian-trixie-amd64.iso.sha256`

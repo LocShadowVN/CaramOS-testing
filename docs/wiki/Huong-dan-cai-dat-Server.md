@@ -17,7 +17,7 @@
 
 ## 2. Tải ISO, Kiểm tra SHA-256 & Khởi động
 
-1. Tải `CaramOS-<phiên-bản>-server-debian-trixie-amd64.iso` và tệp `.sha256` tại [Releases](https://github.com/LocShadowVN/CaramOS-testing/releases).
+1. Tải `CaramOS-<phiên-bản>-server-debian-trixie-amd64.iso` và tệp `.sha256` tại [Releases](https://github.com/LocShadowVN/CaramOS-debian/releases).
 2. Xác thực `sha256sum -c CaramOS-*-server-debian-trixie-amd64.iso.sha256` → bảo đảm ra `OK`.
 3. Ghi ra USB bằng **Ventoy**, **Rufus (DD mode)** hoặc `dd`, hoặc gắn trực tiếp vào máy ảo Proxmox / QEMU / KVM / ESXi.
 4. Boot máy chủ từ USB/ISO → chọn **CaramOS Server Live** → hệ thống tự vào môi trường dòng lệnh sẵn sàng cài đặt.

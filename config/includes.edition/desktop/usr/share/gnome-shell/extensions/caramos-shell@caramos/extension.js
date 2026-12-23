@@ -76,17 +76,28 @@ function readPanelAlignIsLeft() {
 
 function readRecentHelpRequests() {
     try {
-        const path = GLib.build_filenamev([
+        const statePath = GLib.build_filenamev([
+            GLib.get_user_state_dir(),
+            'caramos-help',
+            'requests.json',
+        ]);
+        const legacyPath = GLib.build_filenamev([
             GLib.get_home_dir(),
             '.local',
             'share',
             'caramos-help',
             'requests.json',
         ]);
+        const path = GLib.file_test(statePath, GLib.FileTest.EXISTS)
+            ? statePath
+            : legacyPath;
         const [ok, bytes] = GLib.file_get_contents(path);
         if (!ok || !bytes) return [];
         const parsed = JSON.parse(new TextDecoder().decode(bytes));
-        return Array.isArray(parsed) ? parsed.slice(0, 3) : [];
+        const list = Array.isArray(parsed)
+            ? parsed
+            : (Array.isArray(parsed?.requests) ? parsed.requests : []);
+        return list.slice(0, 3);
     } catch {
         return [];
     }

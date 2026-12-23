@@ -17,7 +17,7 @@ function jsonResponse(status, payload) {
 
 export async function onRequestGet({ request, env }) {
   const token = (env.GITHUB_TOKEN || "").trim();
-  const repo = (env.GITHUB_REPO || "LocShadowVN/CaramOS-testing").trim();
+  const repo = (env.GITHUB_REPO || "LocShadowVN/CaramOS-debian").trim();
   if (!token) {
     return jsonResponse(503, {
       ok: false,

@@ -1,5 +1,6 @@
 [Unit]
 Description=CaramOS Daily Vietnam Wallpaper (Việt Nam mỗi ngày)
+ConditionKernelCommandLine=!boot=live
 After=graphical-session.target
 
 [Service]

@@ -2374,7 +2374,6 @@ impl IsoBuildPipeline {
                 ],
                 Edition::Education => &[
                     "lightdm.service",
-                    "veyon.service",
                     "upower.service",
                     "power-profiles-daemon.service",
                     "cups.service",
@@ -2415,6 +2414,7 @@ impl IsoBuildPipeline {
             "etc/dconf/db/local.d/00-caramos-theme",
             "etc/dconf/db/local.d/01-caramos-task17-panel",
             "etc/dconf/db/local.d/02-caramos-screenshot-keys",
+            "etc/skel/.config/autostart/flameshot.desktop",
             "etc/xdg/xdg-cinnamon",
             "usr/share/cinnamon",
             "usr/share/cinnamon-background-properties",
@@ -2869,6 +2869,31 @@ After=live-config.service caramos-live-setup.service systemd-user-sessions.servi
                 }
             }
             Edition::Education => {
+                // Tắt các dịch vụ lập chỉ mục & volume monitor chạy nền tốn RAM trên Education (XFCE)
+                let user_systemd_dir = self.rootfs_dir.join("etc/systemd/user");
+                fs::create_dir_all(&user_systemd_dir).map_err(|e| CaramCtlError::Io {
+                    context: format!("Tạo '{}'", user_systemd_dir.display()),
+                    source: e,
+                })?;
+                for masked_unit in [
+                    "localsearch-3.service",
+                    "localsearch-control-3.service",
+                    "localsearch-extract-3.service",
+                    "localsearch-writeback-3.service",
+                    "tracker-miner-fs-3.service",
+                    "tracker-extract-3.service",
+                    "gvfs-goa-volume-monitor.service",
+                    "gvfs-afc-volume-monitor.service",
+                    "gvfs-gphoto2-volume-monitor.service",
+                ] {
+                    let link_path = user_systemd_dir.join(masked_unit);
+                    let _ = fs::remove_file(&link_path);
+                    #[cfg(unix)]
+                    symlink("/dev/null", &link_path).map_err(|e| CaramCtlError::Io {
+                        context: format!("Che dịch vụ nền '{}'", link_path.display()),
+                        source: e,
+                    })?;
+                }
                 // Nhúng trực tiếp nội dung CSS 3 cụm đảo nổi vào cuối gtk-3.0/gtk.css (GTK3 bỏ qua @import sau ruleset)
                 let marker = "/* CARAMOS-XFCE-ISLANDS */";
                 for (theme_name, css_file) in [

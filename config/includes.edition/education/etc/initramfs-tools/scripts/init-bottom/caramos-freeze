@@ -66,7 +66,9 @@ if ! mount -t overlay overlay \
     exit 0
 fi
 
-mkdir -p "${rootmnt}/run/caramos-freeze-lower" "${rootmnt}/run/caramos-freeze-upper"
-mount --move /run/caramos-freeze/lower "${rootmnt}/run/caramos-freeze-lower" 2>/dev/null || true
-mount --move /run/caramos-freeze/upper_fs "${rootmnt}/run/caramos-freeze-upper" 2>/dev/null || true
+# Phơi điểm gắn vào /run (không có tiền tố ${rootmnt}) để /init chạy `mount -o move /run ${rootmnt}/run`
+# tự động giữ nguyên /run/caramos-freeze-lower và /run/caramos-freeze-upper trong hệ điều hành thật.
+mkdir -p /run/caramos-freeze-lower /run/caramos-freeze-upper
+mount --move /run/caramos-freeze/lower /run/caramos-freeze-lower 2>/dev/null || true
+mount --move /run/caramos-freeze/upper_fs /run/caramos-freeze-upper 2>/dev/null || true
 exit 0

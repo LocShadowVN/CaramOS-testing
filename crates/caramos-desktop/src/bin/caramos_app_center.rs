@@ -17,9 +17,9 @@
 
 use caramos_desktop::deb_pkg::{
     format_kib_human, inspect_deb_file, is_protected_system_package, list_installed_packages,
-    preview_apt_autoremove, sanitize_apt_search_query, search_apt_repository, simulate_deb_install,
-    stage_deb_for_pkexec, AptSearchResult, AutoremovePreview, DebInstallRelation, DebPackageInfo,
-    DebSimulationResult, InstalledPkgInfo, PkgSource,
+    preview_apt_autoremove, sanitize_apt_search_query, search_apt_repository,
+    simulate_deb_install_with_relation, stage_deb_for_pkexec, AptSearchResult, AutoremovePreview,
+    DebInstallRelation, DebPackageInfo, DebSimulationResult, InstalledPkgInfo, PkgSource,
 };
 use caramos_desktop::{
     apply_gtk_renderer_guard, build_caramos_logo_image, detect_installed_catalog_ids,
@@ -29,9 +29,9 @@ use caramos_desktop::{
     is_live_environment, launch_caramos_help_bug, matches_vietnamese_query, open_external_url,
     parse_install_link, remove_flatpak_app, remove_github_appimage, run_privileged_apt_autoremove,
     run_privileged_apt_batch, run_privileged_apt_fix_broken, run_privileged_apt_install,
-    run_privileged_apt_remove, snapshot_installed_debs, split_batch_args, AppCategory, AppEntry,
-    CaramDesktopError, FlathubAppMeta, InstallSource, StepSelectionMode, CARAMOS_APP_CATALOG,
-    CARAMOS_LINK_PREFIX, VNLF_APPS_URL,
+    run_privileged_apt_remove, run_privileged_deb_install, snapshot_installed_debs,
+    split_batch_args, AppCategory, AppEntry, CaramDesktopError, FlathubAppMeta, InstallSource,
+    StepSelectionMode, CARAMOS_APP_CATALOG, CARAMOS_LINK_PREFIX, VNLF_APPS_URL,
 };
 use gtk4::{gio, glib};
 use libadwaita as adw;
@@ -270,13 +270,16 @@ fn is_valid_office_handler(app: &gio::AppInfo) -> bool {
 
 /// Thử mở tài liệu bằng bộ văn phòng đã cài trên máy; trả về `None` nếu đã mở thành công,
 /// hoặc `Some(PendingDocPrompt)` nếu máy chưa có bộ văn phòng nào để mở.
-fn try_open_documents_or_prompt(raw_args: &[String]) -> Option<PendingDocPrompt> {
+fn try_open_documents_or_prompt(
+    cmdline: &gio::ApplicationCommandLine,
+    raw_args: &[String],
+) -> Option<PendingDocPrompt> {
     let mut left_files = Vec::new();
     let mut left_names = Vec::new();
     let mut left_mimes = Vec::new();
 
     for raw in raw_args {
-        let file = gio::File::for_commandline_arg(raw);
+        let file = cmdline.create_file_for_arg(raw);
         let mime = guess_file_mime(&file);
         let candidates = gio::AppInfo::recommended_for_type(&mime);
         let chosen = candidates.into_iter().find(is_valid_office_handler);
@@ -349,6 +352,17 @@ fn main() -> ExitCode {
     if args.get(1).map(String::as_str) == Some("--pkexec-install") {
         let targets: Vec<String> = args.into_iter().skip(2).collect();
         return match run_privileged_apt_install(&targets) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{}", e);
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if args.get(1).map(String::as_str) == Some("--pkexec-install-deb") {
+        let mode = args.get(2).map(String::as_str).unwrap_or("install");
+        let deb_path = args.get(3).map(String::as_str).unwrap_or("");
+        return match run_privileged_deb_install(mode, deb_path) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("{}", e);
@@ -468,43 +482,50 @@ fn main() -> ExitCode {
                 .map(|a| a.to_string_lossy().to_string())
                 .collect();
 
-            if let Some(pos) = cli_args.iter().position(|a| a == "--open-document") {
-                let file_args: Vec<String> = cli_args
-                    .iter()
-                    .skip(pos.saturating_add(1))
-                    .cloned()
-                    .collect();
-                if file_args.is_empty() {
-                    return 0;
-                }
-                match try_open_documents_or_prompt(&file_args) {
-                    None => return 0,
-                    Some(prompt) => {
-                        let _ = doc_tx_cmd.send_blocking(prompt);
+            let mut idx = 0usize;
+            while let Some(arg) = cli_args.get(idx) {
+                if arg == "--open-document" {
+                    let file_args: Vec<String> = cli_args
+                        .iter()
+                        .skip(idx.saturating_add(1))
+                        .cloned()
+                        .collect();
+                    if file_args.is_empty() {
+                        return 0;
                     }
-                }
-            }
-
-            if let Some(pos) = cli_args.iter().position(|a| a == "--install-deb") {
-                if let Some(raw_path) = cli_args.get(pos.saturating_add(1)) {
-                    if let Some(p) = parse_deb_path_from_arg(raw_path) {
-                        let _ = deb_tx_cmd.send_blocking(p);
+                    match try_open_documents_or_prompt(cmdline, &file_args) {
+                        None => return 0,
+                        Some(prompt) => {
+                            let _ = doc_tx_cmd.send_blocking(prompt);
+                        }
                     }
-                }
-            }
-
-            if cli_args.iter().any(|a| a == "--packages") {
-                let _ = pkg_tab_tx_cmd.send_blocking(());
-            }
-
-            for arg in &cli_args {
-                if arg.starts_with(CARAMOS_LINK_PREFIX) {
+                    break;
+                } else if arg == "--install-deb" {
+                    if let Some(raw_path) = cli_args.get(idx.saturating_add(1)) {
+                        let resolved = cmdline
+                            .create_file_for_arg(raw_path)
+                            .path()
+                            .or_else(|| parse_deb_path_from_arg(raw_path));
+                        if let Some(p) = resolved {
+                            let _ = deb_tx_cmd.send_blocking(p);
+                        }
+                        idx = idx.saturating_add(2);
+                        continue;
+                    }
+                } else if arg == "--packages" {
+                    let _ = pkg_tab_tx_cmd.send_blocking(());
+                } else if arg.starts_with(CARAMOS_LINK_PREFIX) {
                     let _ = link_tx_cmd.send_blocking(arg.clone());
                 } else if !arg.starts_with("--") && is_deb_path_arg(arg) {
-                    if let Some(p) = parse_deb_path_from_arg(arg) {
+                    let resolved = cmdline
+                        .create_file_for_arg(arg)
+                        .path()
+                        .or_else(|| parse_deb_path_from_arg(arg));
+                    if let Some(p) = resolved {
                         let _ = deb_tx_cmd.send_blocking(p);
                     }
                 }
+                idx = idx.saturating_add(1);
             }
 
             application.activate();
@@ -1245,6 +1266,10 @@ fn build_main_window(
         let pending_done_desktop = Rc::clone(&pending_done_desktop_id);
         let window = window.clone();
         let sync_banner = Rc::clone(&sync_flatpak_banner);
+        let pkg_loaded_w = Rc::clone(&pkg_loaded_once);
+        let tab_disc_w = tab_discover_btn.clone();
+        let tab_pkg_w = tab_packages_btn.clone();
+        let hdr_deb_w = header_deb_btn.clone();
         move |headline: &str, job: WorkerJob| {
             {
                 let mut st = state.borrow_mut();
@@ -1255,6 +1280,9 @@ fn build_main_window(
                 st.last_worker_log.clear();
                 st.hold_guard = Some(app.hold());
             }
+            tab_disc_w.set_sensitive(false);
+            tab_pkg_w.set_sensitive(false);
+            hdr_deb_w.set_sensitive(false);
             prog_title.set_text(headline);
             prog_status.set_text("Đang chuẩn bị...");
             prog_bar.set_fraction(0.0);
@@ -1277,6 +1305,10 @@ fn build_main_window(
             let pending_done_desktop_done = Rc::clone(&pending_done_desktop);
             let window_done = window.clone();
             let sync_banner_done = Rc::clone(&sync_banner);
+            let pkg_loaded_done = Rc::clone(&pkg_loaded_w);
+            let tab_disc_done = tab_disc_w.clone();
+            let tab_pkg_done = tab_pkg_w.clone();
+            let hdr_deb_done = hdr_deb_w.clone();
 
             glib::spawn_future_local(async move {
                 while let Ok(ev) = rx.recv().await {
@@ -1376,6 +1408,10 @@ fn build_main_window(
                             done_page_done.set_icon_name(Some(icon));
                             done_page_done.set_title(&title);
                             done_page_done.set_description(Some(&desc));
+                            pkg_loaded_done.set(false);
+                            tab_disc_done.set_sensitive(true);
+                            tab_pkg_done.set_sensitive(true);
+                            hdr_deb_done.set_sensitive(true);
                             main_stack_done.set_visible_child_name("done");
 
                             if !window_done.is_visible() {
@@ -2031,7 +2067,7 @@ fn build_main_window(
                     top_r.append(&text_label(&item.package, &["row-title"]));
                     top_r.append(&badge("Debian APT", "badge-src"));
                     if item.installed {
-                        top_r.append(&badge("Đã cài", "badge-installed"));
+                        top_r.append(&badge("Đã cài", "badge-ok"));
                     }
                     if item.protected {
                         top_r.append(&badge("Lõi hệ thống", "badge-absent"));
@@ -2528,6 +2564,11 @@ fn build_main_window(
                             return;
                         }
                     };
+                    let mode_arg = match info.relation {
+                        DebInstallRelation::SameVersion => "reinstall",
+                        DebInstallRelation::Downgrade { .. } => "downgrade",
+                        _ => "install",
+                    };
                     let staged_str = staged.path().to_string_lossy().to_string();
                     let _ = tx.send_blocking(WorkerEvent::Progress {
                         fraction: 0.45,
@@ -2535,9 +2576,15 @@ fn build_main_window(
                             "Đang cài đặt {} và các gói phụ thuộc qua APT...",
                             pkg_title
                         ),
-                        log_line: format!("pkexec apt-get install -y {}", staged_str),
+                        log_line: format!(
+                            "pkexec caramos-app-center --pkexec-install-deb {} {}",
+                            mode_arg, staged_str
+                        ),
                     });
-                    let (ok, err) = match invoke_self_pkexec("--pkexec-install", &[staged_str]) {
+                    let (ok, err) = match invoke_self_pkexec(
+                        "--pkexec-install-deb",
+                        &[mode_arg.to_string(), staged_str],
+                    ) {
                         Ok(()) => (vec![pkg_title], Vec::new()),
                         Err(e) => (Vec::new(), vec![(pkg_title, e.to_string())]),
                     };
@@ -2620,7 +2667,11 @@ fn build_main_window(
                 thread::spawn(move || {
                     let res = inspect_deb_file(&path_bg).map(|info| {
                         let sim = if info.arch_compatible {
-                            simulate_deb_install(&path_bg, &info.package)
+                            simulate_deb_install_with_relation(
+                                &path_bg,
+                                &info.package,
+                                &info.relation,
+                            )
                         } else {
                             DebSimulationResult {
                                 ok: false,
@@ -2681,7 +2732,7 @@ fn build_main_window(
                                     }
                                     DebInstallRelation::SameVersion => (
                                         "Đã cài đúng phiên bản này",
-                                        "badge-installed",
+                                        "badge-ok",
                                         "Cài đặt lại",
                                         true,
                                     ),

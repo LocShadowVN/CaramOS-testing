@@ -9,7 +9,7 @@ Cảm ơn bạn đã quan tâm và đóng góp cho **CaramOS**! Tài liệu này
 ## 1. Cấu trúc dự án
 
 ```text
-CaramOS-testing/
+CaramOS-debian/
 ├── .github/workflows/ci.yml        # CI tự động: rustfmt, Clippy, Unit Test, Dry-Run, Build ISO & OTA
 ├── Cargo.toml                      # Khai báo Cargo Workspace cho 3 crate Rust
 ├── Makefile                        # Các lệnh chuẩn hóa: all, fmt, check, test, captdriver, dry-run, build, release

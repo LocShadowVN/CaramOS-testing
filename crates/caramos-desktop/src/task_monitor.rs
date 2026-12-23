@@ -1255,6 +1255,7 @@ pub fn terminate_pids(pids: &[u32], force: bool, is_kernel: bool) -> Result<usiz
     let mut last_err: Option<String> = None;
     for pid in valid_pids {
         let out = Command::new("/usr/bin/kill")
+            .env("LC_ALL", "C")
             .args([sig, &pid.to_string()])
             .stdin(Stdio::null())
             .output();
@@ -1394,9 +1395,89 @@ pub fn user_autostart_dir() -> PathBuf {
     PathBuf::from(home).join(".config/autostart")
 }
 
+fn desktop_env_matches_filter(raw: &str, current_desktops: &[String]) -> bool {
+    if current_desktops.is_empty() {
+        return true;
+    }
+    let mut in_section = false;
+    let mut only_show: Option<Vec<String>> = None;
+    let mut not_show: Option<Vec<String>> = None;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            in_section = trimmed == "[Desktop Entry]";
+            continue;
+        }
+        if !in_section {
+            continue;
+        }
+        let Some((k, v)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let list = || {
+            v.split(';')
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+        };
+        match k.trim() {
+            "OnlyShowIn" => only_show = Some(list()),
+            "NotShowIn" => not_show = Some(list()),
+            _ => {}
+        }
+    }
+    if let Some(only) = only_show {
+        if !only.iter().any(|d| current_desktops.contains(d)) {
+            return false;
+        }
+    }
+    if let Some(not) = not_show {
+        if not.iter().any(|d| current_desktops.contains(d)) {
+            return false;
+        }
+    }
+    true
+}
+
+fn parse_autostart_override_flags(raw: &str) -> (Option<bool>, Option<bool>) {
+    let mut in_section = false;
+    let mut hidden: Option<bool> = None;
+    let mut gnome_enabled: Option<bool> = None;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            in_section = trimmed == "[Desktop Entry]";
+            continue;
+        }
+        if !in_section {
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once('=') {
+            match k.trim() {
+                "Hidden" => hidden = Some(v.trim().eq_ignore_ascii_case("true")),
+                "X-GNOME-Autostart-enabled" => {
+                    gnome_enabled = Some(!v.trim().eq_ignore_ascii_case("false"))
+                }
+                _ => {}
+            }
+        }
+    }
+    (hidden, gnome_enabled)
+}
+
 pub fn list_startup_apps(include_system: bool) -> Vec<StartupAppEntry> {
     let mut merged: BTreeMap<String, StartupAppEntry> = BTreeMap::new();
-    let dirs = [PathBuf::from("/etc/xdg/autostart"), user_autostart_dir()];
+    let current_desktops: Vec<String> = env::var("XDG_CURRENT_DESKTOP")
+        .unwrap_or_default()
+        .split(':')
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let mut dirs: Vec<PathBuf> = vec![PathBuf::from("/etc/xdg/autostart")];
+    if current_desktops.iter().any(|d| d == "xfce") {
+        dirs.push(PathBuf::from("/etc/xdg/caramos-xfce/autostart"));
+    }
+    dirs.push(user_autostart_dir());
 
     for dir in dirs {
         let Ok(rd) = fs::read_dir(&dir) else {
@@ -1414,7 +1495,19 @@ pub fn list_startup_apps(include_system: bool) -> Vec<StartupAppEntry> {
                 continue;
             };
             if let Some(entry) = parse_autostart_desktop(fname, &path, &raw) {
+                if !desktop_env_matches_filter(&raw, &current_desktops) {
+                    merged.remove(fname);
+                    continue;
+                }
                 merged.insert(fname.to_string(), entry);
+            } else if let Some(existing) = merged.get_mut(fname) {
+                // Hỗ trợ tệp ghi đè tối giản của xfce4-session-settings (chỉ có Hidden=true, không có Name=)
+                let (hidden, gnome_en) = parse_autostart_override_flags(&raw);
+                if hidden.is_some() || gnome_en.is_some() {
+                    let is_hidden = hidden.unwrap_or(!existing.enabled);
+                    let is_gnome_en = gnome_en.unwrap_or(true);
+                    existing.enabled = !is_hidden && is_gnome_en;
+                }
             }
         }
     }
@@ -1554,7 +1647,10 @@ pub fn empty_user_trash() -> Result<u64, String> {
         if let Ok(rd) = fs::read_dir(&dir) {
             for item in rd.flatten() {
                 let p = item.path();
-                let res = if p.is_dir() {
+                let is_real_dir = fs::symlink_metadata(&p)
+                    .map(|m| m.file_type().is_dir())
+                    .unwrap_or(false);
+                let res = if is_real_dir {
                     fs::remove_dir_all(&p)
                 } else {
                     fs::remove_file(&p)
@@ -1827,8 +1923,8 @@ fn detect_primary_gpu() -> (String, String, Option<PathBuf>) {
 fn collect_storage_mounts() -> Vec<StorageMount> {
     let Ok(out) = Command::new("df")
         .args([
-            "-B1", "-T", "-x", "tmpfs", "-x", "devtmpfs", "-x", "squashfs", "-x", "efivarfs", "-x",
-            "tracefs",
+            "-B1", "-P", "-l", "-T", "-x", "tmpfs", "-x", "devtmpfs", "-x", "squashfs", "-x",
+            "efivarfs", "-x", "tracefs",
         ])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -1850,15 +1946,15 @@ fn collect_storage_mounts() -> Vec<StorageMount> {
         let fs_type = cols.get(1).copied().unwrap_or("");
         let total = cols.get(2).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
         let used = cols.get(3).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
-        let target = cols.get(6).copied().unwrap_or("");
+        let target = cols.get(6..).map(|tail| tail.join(" ")).unwrap_or_default();
         if total == 0 || target.is_empty() || target.starts_with("/run/live") {
             continue;
         }
-        if seen.insert(target.to_string(), ()).is_some() {
+        if seen.insert(target.clone(), ()).is_some() {
             continue;
         }
         mounts.push(StorageMount {
-            mount_point: target.to_string(),
+            mount_point: target,
             fs_type: fs_type.to_string(),
             total_bytes: total,
             used_bytes: used,

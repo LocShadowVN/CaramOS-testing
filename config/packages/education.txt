@@ -22,7 +22,9 @@ qml6-module-qtquick-controls
 qml6-module-qtquick-layouts
 x11-xserver-utils
 
-# --- Môi trường XFCE 3 cụm đảo nổi chuẩn CaramOS + Quản lý phòng máy Veyon ---
+# --- Môi trường XFCE 3 cụm đảo nổi chuẩn CaramOS (siêu nhẹ cho máy 2 GB RAM & phòng máy) ---
+# Lưu ý: KHÔNG cài sẵn Veyon để tối ưu RAM (~600-800 MB) cho máy yếu / dùng cá nhân.
+# Giáo viên cần quản lý phòng máy có thể cài 1 chạm trong Kho ứng dụng CaramOS (App Center).
 xfwm4
 xfce4-session
 xfce4-panel
@@ -43,9 +45,6 @@ cinnamon-l10n
 lightdm
 slick-greeter
 xorg
-dbus-x11
-veyon-service
-veyon-master
 dnsmasq-base
 ipxe
 libarchive-tools
@@ -136,7 +135,6 @@ fcitx5-frontend-gtk4
 fcitx5-frontend-qt5
 fcitx5-frontend-qt6
 fcitx5-config-qt
-im-config
 
 # --- Phông chữ ---
 fonts-dejavu-core

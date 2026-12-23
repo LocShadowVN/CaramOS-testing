@@ -165,6 +165,7 @@ fn verifies_education_freeze_scripts_packages_and_desktop_launchers() {
         "MODE=frozen",
         "mount -t overlay overlay",
         "caramos-freeze-tmpfs",
+        "/run/caramos-freeze-lower",
     ] {
         assert!(
             script_txt.contains(needle),
@@ -172,6 +173,24 @@ fn verifies_education_freeze_scripts_packages_and_desktop_launchers() {
             needle
         );
     }
+    assert!(
+        !script_txt.contains("${rootmnt}/run/caramos-freeze-lower"),
+        "init-bottom không được mount dưới ${{rootmnt}}/run (bị /init move /run che mất)"
+    );
+
+    let xfwm_xml = fs::read_to_string(root.join(
+        "config/includes.edition/education/etc/xdg/caramos-xfce/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml",
+    ))
+    .unwrap();
+    assert!(xfwm_xml.contains("vblank_mode\" type=\"string\" value=\"xpresent\""));
+
+    let docklike =
+        fs::read_to_string(root.join(
+            "config/includes.edition/education/etc/xdg/caramos-xfce/xfce4/panel/docklike-2.rc",
+        ))
+        .unwrap();
+    assert!(docklike.contains("showPreviews=false"));
+    assert!(!docklike.contains("veyon-master.desktop"));
 
     for sh_file in [&hook, &script] {
         let out = Command::new("sh")
@@ -182,21 +201,21 @@ fn verifies_education_freeze_scripts_packages_and_desktop_launchers() {
     }
 
     let edu_pkgs = fs::read_to_string(root.join("config/packages/education.txt")).unwrap();
-    for pkg in [
-        "veyon-service",
-        "veyon-master",
-        "dnsmasq-base",
-        "ipxe",
-        "xfce4-panel",
-        "xfwm4",
-    ] {
+    for pkg in ["dnsmasq-base", "ipxe", "xfce4-panel", "xfwm4"] {
         assert!(
             edu_pkgs.lines().any(|l| l.trim() == pkg),
             "education.txt thiếu gói {}",
             pkg
         );
     }
-    assert!(!edu_pkgs.lines().any(|l| l.trim() == "gnome-core"));
+    // Veyon không cài sẵn trên ISO để tối ưu RAM cho máy yếu (người dùng tự cài 1 chạm qua App Center)
+    for opt_pkg in ["veyon-service", "veyon-master", "dbus-x11", "gnome-core"] {
+        assert!(
+            !edu_pkgs.lines().any(|l| l.trim() == opt_pkg),
+            "education.txt không nên cài sẵn gói {}",
+            opt_pkg
+        );
+    }
 
     let freeze_bin = env!("CARGO_BIN_EXE_caramos-freeze");
     let help = Command::new(freeze_bin).arg("--help").output().unwrap();

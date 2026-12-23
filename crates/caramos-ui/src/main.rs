@@ -151,12 +151,20 @@ enum Commands {
     SyncOtaSys,
     /// Kiểm định một gói `.tar.gz` OTA có tương thích ngược với trình cập nhật CaramOS v0.1.0+
     VerifyOtaBundle { bundle: PathBuf },
+    /// Điều phối khởi động tự động không nạp GTK4 (thoát ngay trên Live ISO & giữ độ trễ trên XFCE)
+    AutostartDispatch {
+        /// Mục tiêu: `driver-check`, `first-boot-guide`, hoặc `update-notifier`
+        target: String,
+        /// Độ trễ (giây) trước khi chạy trên máy đã cài đặt
+        #[arg(long, default_value_t = 0)]
+        delay: u64,
+    },
     /// Kiểm tra nhanh bản phát hành OTA dạng ANSI trên terminal
     #[command(visible_alias = "updater")]
     Ota {
         #[arg(
             long,
-            default_value = "https://api.github.com/repos/LocShadowVN/CaramOS-testing/releases?per_page=10"
+            default_value = "https://api.github.com/repos/LocShadowVN/CaramOS-debian/releases?per_page=10"
         )]
         endpoint: String,
         #[arg(long)]
@@ -753,7 +761,7 @@ strings:
     versionedName:       "CaramOS {v} (Debian 13)"
     shortVersionedName:  "CaramOS {v}"
     bootloaderEntryName: "CaramOS"
-    productUrl:          "https://github.com/LocShadowVN/CaramOS-testing"
+    productUrl:          "https://github.com/LocShadowVN/CaramOS-debian"
     supportUrl:          "https://caramos-report.pages.dev"
 
 images:
@@ -1205,9 +1213,8 @@ OnlyShowIn=GNOME;XFCE;X-Cinnamon;
             r##"[Desktop Entry]
 Type=Application
 Name=CaramOS Driver Check Autostart
-Exec=/usr/local/bin/caramos-driver-check --autostart
+Exec=/usr/local/bin/caramos-ui autostart-dispatch --delay 2 driver-check
 X-GNOME-Autostart-enabled=true
-X-GNOME-Autostart-Delay=2
 NoDisplay=true
 OnlyShowIn=GNOME;XFCE;X-Cinnamon;
 "##,
@@ -1217,9 +1224,8 @@ OnlyShowIn=GNOME;XFCE;X-Cinnamon;
             r##"[Desktop Entry]
 Type=Application
 Name=CaramOS First-Boot Guide
-Exec=/usr/local/bin/caramos-help --first-boot-guide
+Exec=/usr/local/bin/caramos-ui autostart-dispatch --delay 4 first-boot-guide
 X-GNOME-Autostart-enabled=true
-X-GNOME-Autostart-Delay=4
 NoDisplay=true
 OnlyShowIn=GNOME;XFCE;X-Cinnamon;
 "##,
@@ -1229,9 +1235,8 @@ OnlyShowIn=GNOME;XFCE;X-Cinnamon;
             r##"[Desktop Entry]
 Type=Application
 Name=CaramOS Update Notifier
-Exec=/usr/local/bin/caramos-update-center --auto-check
+Exec=/usr/local/bin/caramos-ui autostart-dispatch --delay 25 update-notifier
 X-GNOME-Autostart-enabled=true
-X-GNOME-Autostart-Delay=25
 NoDisplay=true
 OnlyShowIn=GNOME;XFCE;X-Cinnamon;
 "##,
@@ -1356,6 +1361,48 @@ fn run_ota_tui(endpoint: &str, dry_run: bool) -> Result<(), CaramUiError> {
     Ok(())
 }
 
+fn run_autostart_dispatch(target: &str, delay_secs: u64) -> Result<(), CaramUiError> {
+    // Trên USB Live: thoát tức thì bằng nhị phân thuần CLI -> tuyệt đối không nạp libgtk-4/libadwaita vào RAM
+    if theme_apply::is_live_session() {
+        return Ok(());
+    }
+    if target == "first-boot-guide" {
+        let cfg_home = env::var_os("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
+        if let Some(base) = cfg_home {
+            if base.join("caramos/first-boot-guide-done").exists() {
+                return Ok(());
+            }
+        }
+    }
+    let (bin, arg): (&str, &str) = match target {
+        "driver-check" => ("/usr/local/bin/caramos-driver-check", "--autostart"),
+        "first-boot-guide" => ("/usr/local/bin/caramos-help", "--first-boot-guide"),
+        "update-notifier" => ("/usr/local/bin/caramos-update-center", "--auto-check"),
+        other => {
+            return Err(CaramUiError::InvalidArgs(format!(
+                "Mục tiêu autostart không hợp lệ: {}",
+                other
+            )))
+        }
+    };
+    if !Path::new(bin).is_file() {
+        return Ok(());
+    }
+    if delay_secs > 0 {
+        std::thread::sleep(Duration::from_secs(delay_secs.min(120)));
+    }
+    let _ = std::process::Command::new(bin)
+        .arg(arg)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    Ok(())
+}
+
 fn dispatch_multicall_argv0() -> Option<Result<(), CaramUiError>> {
     let raw_args: Vec<String> = env::args().collect();
     let argv0 = raw_args.first()?;
@@ -1429,6 +1476,7 @@ fn main() -> ExitCode {
         Commands::GraphicsEnv { json } => graphics_env::run_graphics_env_command(json),
         Commands::SyncOtaSys => system_guards::run_sync_ota_sys(),
         Commands::VerifyOtaBundle { bundle } => system_guards::run_verify_ota_bundle(&bundle),
+        Commands::AutostartDispatch { target, delay } => run_autostart_dispatch(&target, delay),
         Commands::Ota { endpoint, dry_run } => run_ota_tui(&endpoint, dry_run),
     };
 

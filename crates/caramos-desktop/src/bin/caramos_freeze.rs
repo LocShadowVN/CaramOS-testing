@@ -20,8 +20,8 @@
 //! - Chế độ `thaw-once`: mở băng đúng 1 phiên để cập nhật/cài phần mềm, sau đó tự đóng băng lại.
 
 use caramos_desktop::{
-    build_caramos_logo_image, install_caramos_css, invoke_self_pkexec, is_live_environment,
-    CaramDesktopError,
+    apply_gtk_renderer_guard, build_caramos_logo_image, install_caramos_css, invoke_self_pkexec,
+    is_live_environment, CaramDesktopError,
 };
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -34,6 +34,7 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 use std::rc::Rc;
+use std::thread;
 
 const APP_ID: &str = "org.caramos.Freeze";
 const FREEZE_CONF_PATH: &str = "/etc/caramos-freeze.conf";
@@ -164,10 +165,11 @@ fn is_root_overlay_mounted(proc_mounts: &str) -> bool {
 
 fn detect_freeze_status() -> FreezeStatus {
     let mounts = fs::read_to_string("/proc/mounts").unwrap_or_default();
-    let overlay_active = is_root_overlay_mounted(&mounts) && Path::new(LOWER_MOUNT_PATH).is_dir();
+    let overlay_active = is_root_overlay_mounted(&mounts);
+    let lower_ready = Path::new(LOWER_MOUNT_PATH).is_dir();
 
     // Đọc cấu hình từ phân vùng gốc thực (nếu đang đóng băng) để phản ánh đúng lần boot kế tiếp
-    let conf_path = if overlay_active && Path::new(LOWER_CONF_PATH).is_file() {
+    let conf_path = if overlay_active && lower_ready && Path::new(LOWER_CONF_PATH).is_file() {
         Path::new(LOWER_CONF_PATH)
     } else {
         Path::new(FREEZE_CONF_PATH)
@@ -227,7 +229,18 @@ fn apply_freeze_mode_privileged(
     let rendered = render_freeze_conf(&cfg);
     let status = detect_freeze_status();
 
-    if status.overlay_active && Path::new(LOWER_MOUNT_PATH).is_dir() {
+    if status.overlay_active {
+        if !Path::new(LOWER_MOUNT_PATH).is_dir() {
+            return Err(CaramDesktopError::CommandFailed {
+                action: "Lưu cấu hình Đóng băng lên phân vùng gốc thực".to_string(),
+                detail: format!(
+                    "Hệ thống đang chạy trên overlayfs nhưng thiếu điểm gắn {}. \
+                     Hãy khởi động lại và thêm tham số nhân `caramos.freeze=off` để mở băng an toàn, \
+                     sau đó chạy `sudo update-initramfs -u -k all`.",
+                    LOWER_MOUNT_PATH
+                ),
+            });
+        }
         let remount_rw = Command::new("mount")
             .env("PATH", SAFE_PATH)
             .args(["-o", "remount,rw", LOWER_MOUNT_PATH])
@@ -567,48 +580,68 @@ fn build_gui(app: &adw::Application) {
             let mode = sm.get();
             let ram = sr.borrow().clone();
             btn.set_sensitive(false);
-            let args = vec![mode.as_str().to_string(), "--tmpfs-size".to_string(), ram.clone()];
-            match invoke_self_pkexec("--pkexec-set-mode", &args) {
-                Ok(()) => {
-                    badge_ref.set_text(&format!(
-                        "Lần khởi động tới: {} · RAM đệm {}",
-                        mode.label_vi(),
-                        ram
-                    ));
-                    toast.add_toast(adw::Toast::new(
-                        "Đã lưu chế độ Đóng băng. Hãy khởi động lại máy để áp dụng!",
-                    ));
-                    let dlg = adw::MessageDialog::new(
-                        Some(&parent_win),
-                        Some("Đã lưu cấu hình Đóng băng ổ đĩa"),
-                        Some(&format!(
-                            "Chế độ \"{}\" sẽ có hiệu lực ngay sau khi khởi động lại máy. Bạn có muốn khởi động lại ngay không?",
-                            mode.label_vi()
-                        )),
-                    );
-                    dlg.add_response("later", "Để sau");
-                    dlg.add_response("reboot", "Khởi động lại ngay");
-                    dlg.set_response_appearance("reboot", adw::ResponseAppearance::Suggested);
-                    dlg.connect_response(None, |_, resp| {
-                        if resp == "reboot" {
-                            let _ = Command::new("systemctl")
-                                .arg("reboot")
-                                .stdin(Stdio::null())
-                                .stdout(Stdio::null())
-                                .stderr(Stdio::null())
-                                .spawn();
-                        }
-                    });
-                    dlg.present();
+            btn.set_label("Đang lưu cấu hình...");
+            let args = vec![
+                mode.as_str().to_string(),
+                "--tmpfs-size".to_string(),
+                ram.clone(),
+            ];
+            let (tx, rx) = async_channel::bounded::<Result<(), CaramDesktopError>>(1);
+            thread::spawn(move || {
+                let res = invoke_self_pkexec("--pkexec-set-mode", &args);
+                let _ = tx.send_blocking(res);
+            });
+            let btn_async = btn.clone();
+            let toast_async = toast.clone();
+            let badge_async = badge_ref.clone();
+            let parent_async = parent_win.clone();
+            glib::spawn_future_local(async move {
+                match rx.recv().await {
+                    Ok(Ok(())) => {
+                        badge_async.set_text(&format!(
+                            "Lần khởi động tới: {} · RAM đệm {}",
+                            mode.label_vi(),
+                            ram
+                        ));
+                        toast_async.add_toast(adw::Toast::new(
+                            "Đã lưu chế độ Đóng băng. Hãy khởi động lại máy để áp dụng!",
+                        ));
+                        let dlg = adw::MessageDialog::new(
+                            Some(&parent_async),
+                            Some("Đã lưu cấu hình Đóng băng ổ đĩa"),
+                            Some(&format!(
+                                "Chế độ \"{}\" sẽ có hiệu lực ngay sau khi khởi động lại máy. Bạn có muốn khởi động lại ngay không?",
+                                mode.label_vi()
+                            )),
+                        );
+                        dlg.add_response("later", "Để sau");
+                        dlg.add_response("reboot", "Khởi động lại ngay");
+                        dlg.set_response_appearance("reboot", adw::ResponseAppearance::Suggested);
+                        dlg.connect_response(None, |_, resp| {
+                            if resp == "reboot" {
+                                let _ = Command::new("systemctl")
+                                    .arg("reboot")
+                                    .stdin(Stdio::null())
+                                    .stdout(Stdio::null())
+                                    .stderr(Stdio::null())
+                                    .spawn();
+                            }
+                        });
+                        dlg.present();
+                    }
+                    Ok(Err(CaramDesktopError::AuthCancelled)) => {
+                        toast_async.add_toast(adw::Toast::new("Đã hủy nhập mật khẩu quản trị."));
+                    }
+                    Ok(Err(e)) => {
+                        toast_async.add_toast(adw::Toast::new(&format!("Lỗi: {}", e)));
+                    }
+                    Err(_) => {
+                        toast_async.add_toast(adw::Toast::new("Tác vụ nền bị gián đoạn."));
+                    }
                 }
-                Err(CaramDesktopError::AuthCancelled) => {
-                    toast.add_toast(adw::Toast::new("Đã hủy nhập mật khẩu quản trị."));
-                }
-                Err(e) => {
-                    toast.add_toast(adw::Toast::new(&format!("Lỗi: {}", e)));
-                }
-            }
-            btn.set_sensitive(true);
+                btn_async.set_label("Áp dụng thay đổi");
+                btn_async.set_sensitive(true);
+            });
         });
     }
     footer.append(&apply_btn);
@@ -682,6 +715,7 @@ fn main() -> ExitCode {
         };
     }
 
+    apply_gtk_renderer_guard();
     let app = adw::Application::builder().application_id(APP_ID).build();
     app.connect_activate(|application| {
         if let Some(win) = application.active_window() {

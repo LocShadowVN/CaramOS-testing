@@ -95,6 +95,9 @@ enum Commands {
         /// Chế độ kiểm thử: sinh cấu hình iPXE/dnsmasq nhưng không mở cổng thật
         #[arg(long)]
         dry_run: bool,
+        /// Tự động tắt máy chủ sạch sẽ (dừng dnsmasq & dọn tệp tạm) khi stdin đóng (dùng cho GUI)
+        #[arg(long)]
+        stop_on_stdin_eof: bool,
     },
 }
 
@@ -654,7 +657,7 @@ impl Drop for ChildGuard {
     }
 }
 
-fn run_serve(
+struct ServeOptions {
     iface_arg: Option<String>,
     iso_arg: Option<PathBuf>,
     from_live: bool,
@@ -662,7 +665,20 @@ fn run_serve(
     lab_prefix: String,
     auto_freeze: bool,
     dry_run: bool,
-) -> Result<(), NetbootError> {
+    stop_on_stdin_eof: bool,
+}
+
+fn run_serve(opts: ServeOptions) -> Result<(), NetbootError> {
+    let ServeOptions {
+        iface_arg,
+        iso_arg,
+        from_live,
+        port,
+        lab_prefix,
+        auto_freeze,
+        dry_run,
+        stop_on_stdin_eof,
+    } = opts;
     let prefix = validate_lab_prefix(&lab_prefix)?;
     let interfaces = detect_lan_interfaces();
     let chosen_iface = if let Some(ref wanted) = iface_arg {
@@ -817,6 +833,22 @@ fn run_serve(
     println!("========================================================\n");
 
     let running = Arc::new(AtomicBool::new(true));
+    if stop_on_stdin_eof {
+        let running_eof = Arc::clone(&running);
+        thread::spawn(move || {
+            let mut stdin = io::stdin();
+            let mut buf = [0u8; 64];
+            loop {
+                match stdin.read(&mut buf) {
+                    Ok(0) | Err(_) => {
+                        running_eof.store(false, Ordering::Relaxed);
+                        break;
+                    }
+                    Ok(_) => {}
+                }
+            }
+        });
+    }
     let ctx = Arc::new(HttpContext {
         live_dir,
         boot_ipxe,
@@ -895,15 +927,17 @@ fn main() -> ExitCode {
             lab_prefix,
             auto_freeze,
             dry_run,
-        } => run_serve(
-            iface,
-            iso,
+            stop_on_stdin_eof,
+        } => run_serve(ServeOptions {
+            iface_arg: iface,
+            iso_arg: iso,
             from_live,
             port,
             lab_prefix,
             auto_freeze,
             dry_run,
-        ),
+            stop_on_stdin_eof,
+        }),
     };
 
     match res {

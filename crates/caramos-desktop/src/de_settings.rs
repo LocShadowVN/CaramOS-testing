@@ -422,6 +422,27 @@ pub fn is_valid_hex_color(hex: &str) -> bool {
     t.len() == 7 && t.starts_with('#') && t.bytes().skip(1).all(|b| b.is_ascii_hexdigit())
 }
 
+fn xfconf_set_prop(channel: &str, prop: &str, typ: &str, val: &str) {
+    let _ = run_quiet(
+        "xfconf-query",
+        &["-c", channel, "-p", prop, "--create", "-t", typ, "-s", val],
+    );
+}
+
+fn percent_encode_file_uri(path: &Path) -> String {
+    let mut out = String::from("file://");
+    for byte in path.to_string_lossy().as_bytes() {
+        let b = *byte;
+        let safe = b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~');
+        if safe {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
 pub fn read_appearance_state(de: DesktopKind) -> AppearanceState {
     let is_dark = match de {
         DesktopKind::Gnome => gsettings_get("org.gnome.desktop.interface", "color-scheme")
@@ -435,7 +456,8 @@ pub fn read_appearance_state(de: DesktopKind) -> AppearanceState {
         DesktopKind::Other => false,
     };
 
-    let accent_hex = fs::read_to_string(user_home().join(".config/caramos/accent-color"))
+    let accent_hex = fs::read_to_string(user_home().join(".config/caramos/accent.hex"))
+        .or_else(|_| fs::read_to_string(user_home().join(".config/caramos/accent-color")))
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| is_valid_hex_color(s))
@@ -451,37 +473,85 @@ pub fn read_appearance_state(de: DesktopKind) -> AppearanceState {
     .unwrap_or_else(|| "Be Vietnam Pro 10".to_string());
     let (font_family, font_size) = parse_font_spec(&raw_font);
 
-    let text_scaling = gsettings_get("org.gnome.desktop.interface", "text-scaling-factor")
-        .and_then(|s| s.trim().parse::<f64>().ok())
-        .map(|v| v.clamp(0.85, 1.6))
-        .unwrap_or(1.0);
+    let text_scaling = match de {
+        DesktopKind::Xfce => run_stdout("xfconf-query", &["-c", "xsettings", "-p", "/Xft/DPI"])
+            .and_then(|s| s.trim().parse::<f64>().ok())
+            .filter(|&dpi| dpi > 0.0)
+            .map(|dpi| (dpi / 96.0).clamp(0.85, 1.6))
+            .unwrap_or(1.0),
+        _ => gsettings_get("org.gnome.desktop.interface", "text-scaling-factor")
+            .and_then(|s| s.trim().parse::<f64>().ok())
+            .map(|v| v.clamp(0.85, 1.6))
+            .unwrap_or(1.0),
+    };
 
-    let font_hinting = gsettings_get("org.gnome.desktop.interface", "font-hinting")
-        .map(|s| parse_gvariant_string(&s))
-        .filter(|s| matches!(s.as_str(), "none" | "slight" | "medium" | "full"))
-        .unwrap_or_else(|| "slight".to_string());
+    let font_hinting = match de {
+        DesktopKind::Xfce => {
+            run_stdout("xfconf-query", &["-c", "xsettings", "-p", "/Xft/HintStyle"])
+                .map(|s| {
+                    s.trim()
+                        .strip_prefix("hint")
+                        .unwrap_or(s.trim())
+                        .to_string()
+                })
+                .filter(|s| matches!(s.as_str(), "none" | "slight" | "medium" | "full"))
+                .unwrap_or_else(|| "slight".to_string())
+        }
+        _ => gsettings_get("org.gnome.desktop.interface", "font-hinting")
+            .map(|s| parse_gvariant_string(&s))
+            .filter(|s| matches!(s.as_str(), "none" | "slight" | "medium" | "full"))
+            .unwrap_or_else(|| "slight".to_string()),
+    };
 
-    let font_antialiasing = gsettings_get("org.gnome.desktop.interface", "font-antialiasing")
-        .map(|s| parse_gvariant_string(&s))
-        .filter(|s| matches!(s.as_str(), "none" | "grayscale" | "rgba"))
-        .unwrap_or_else(|| "grayscale".to_string());
+    let font_antialiasing = match de {
+        DesktopKind::Xfce => {
+            let aa_on = run_stdout("xfconf-query", &["-c", "xsettings", "-p", "/Xft/Antialias"])
+                .and_then(|s| s.trim().parse::<i32>().ok())
+                .unwrap_or(1);
+            if aa_on == 0 {
+                "none".to_string()
+            } else {
+                match run_stdout("xfconf-query", &["-c", "xsettings", "-p", "/Xft/RGBA"])
+                    .as_deref()
+                    .map(str::trim)
+                {
+                    Some("rgb" | "bgr" | "vrgb" | "vbgr") => "rgba".to_string(),
+                    _ => "grayscale".to_string(),
+                }
+            }
+        }
+        _ => gsettings_get("org.gnome.desktop.interface", "font-antialiasing")
+            .map(|s| parse_gvariant_string(&s))
+            .filter(|s| matches!(s.as_str(), "none" | "grayscale" | "rgba"))
+            .unwrap_or_else(|| "grayscale".to_string()),
+    };
 
-    let daily_wallpaper_enabled = run_stdout(
-        "systemctl",
-        &["--user", "is-enabled", "caramos-daily-wallpaper.timer"],
-    )
-    .map(|s| s == "enabled")
-    .unwrap_or(false);
+    let daily_wallpaper_enabled = user_home()
+        .join(".config/caramos/vietnam-everyday.enabled")
+        .is_file();
 
     let wp_key = if is_dark {
         "picture-uri-dark"
     } else {
         "picture-uri"
     };
-    let current_wallpaper = gsettings_get("org.gnome.desktop.background", wp_key)
-        .map(|s| parse_gvariant_string(&s))
-        .map(|s| s.strip_prefix("file://").unwrap_or(&s).to_string())
-        .unwrap_or_default();
+    let current_wallpaper = match de {
+        DesktopKind::Xfce => run_stdout("xfconf-query", &["-c", "xfce4-desktop", "-l"])
+            .and_then(|props| {
+                props
+                    .lines()
+                    .map(str::trim)
+                    .find(|p| p.ends_with("/last-image"))
+                    .and_then(|prop| {
+                        run_stdout("xfconf-query", &["-c", "xfce4-desktop", "-p", prop])
+                    })
+            })
+            .unwrap_or_default(),
+        _ => gsettings_get("org.gnome.desktop.background", wp_key)
+            .map(|s| parse_gvariant_string(&s))
+            .map(|s| s.strip_prefix("file://").unwrap_or(&s).to_string())
+            .unwrap_or_default(),
+    };
 
     AppearanceState {
         is_dark,
@@ -506,10 +576,6 @@ pub fn apply_accent_color(hex: &str) -> Result<(), String> {
     if !is_valid_hex_color(trimmed) {
         return Err(format!("Mã màu không hợp lệ: '{}'", trimmed));
     }
-    let _ = atomic_write_user_file(
-        &user_home().join(".config/caramos/accent-color"),
-        format!("{}\n", trimmed).as_bytes(),
-    );
     if !run_quiet(
         "/usr/local/bin/caramos-ui",
         &["control", "set-accent", trimmed],
@@ -559,21 +625,30 @@ pub fn apply_font_settings(
         );
     }
     if de == DesktopKind::Xfce {
-        let _ = run_quiet(
-            "xfconf-query",
-            &["-c", "xsettings", "-p", "/Gtk/FontName", "-s", &ui_font],
-        );
-        let _ = run_quiet(
-            "xfconf-query",
-            &[
-                "-c",
-                "xfwm4",
-                "-p",
-                "/general/title_font",
-                "-s",
-                &title_font,
-            ],
-        );
+        xfconf_set_prop("xsettings", "/Gtk/FontName", "string", &ui_font);
+        xfconf_set_prop("xfwm4", "/general/title_font", "string", &title_font);
+        let dpi = (96.0 * text_scaling.clamp(0.85, 1.60)).round() as i32;
+        xfconf_set_prop("xsettings", "/Xft/DPI", "int", &dpi.to_string());
+        if matches!(hinting, "none" | "slight" | "medium" | "full") {
+            let hint_on = if hinting == "none" { "0" } else { "1" };
+            xfconf_set_prop("xsettings", "/Xft/Hinting", "int", hint_on);
+            xfconf_set_prop(
+                "xsettings",
+                "/Xft/HintStyle",
+                "string",
+                &format!("hint{}", hinting),
+            );
+        }
+        if matches!(antialiasing, "none" | "grayscale" | "rgba") {
+            let aa_on = if antialiasing == "none" { "0" } else { "1" };
+            let rgba = if antialiasing == "rgba" {
+                "rgb"
+            } else {
+                "none"
+            };
+            xfconf_set_prop("xsettings", "/Xft/Antialias", "int", aa_on);
+            xfconf_set_prop("xsettings", "/Xft/RGBA", "string", rgba);
+        }
     }
 }
 
@@ -581,7 +656,7 @@ pub fn apply_wallpaper(de: DesktopKind, path: &Path) -> Result<(), String> {
     if !path.is_file() {
         return Err(format!("Không tìm thấy ảnh nền '{}'", path.display()));
     }
-    let uri = format!("file://{}", path.display());
+    let uri = percent_encode_file_uri(path);
     gsettings_set("org.gnome.desktop.background", "picture-uri", &uri);
     gsettings_set("org.gnome.desktop.background", "picture-uri-dark", &uri);
     gsettings_set("org.gnome.desktop.background", "picture-options", "zoom");
@@ -591,10 +666,7 @@ pub fn apply_wallpaper(de: DesktopKind, path: &Path) -> Result<(), String> {
             for prop in props.lines() {
                 let p = prop.trim();
                 if p.ends_with("/last-image") {
-                    let _ = run_quiet(
-                        "xfconf-query",
-                        &["-c", "xfce4-desktop", "-p", p, "-s", &path_str],
-                    );
+                    xfconf_set_prop("xfce4-desktop", p, "string", &path_str);
                 }
             }
         }
@@ -608,6 +680,10 @@ pub fn set_daily_wallpaper(enable: bool) -> bool {
 }
 
 pub fn read_panel_and_window_state() -> PanelAndWindowState {
+    read_panel_and_window_state_for(DesktopKind::detect())
+}
+
+pub fn read_panel_and_window_state_for(de: DesktopKind) -> PanelAndWindowState {
     let panel_align_left = fs::read_to_string(user_home().join(".config/caramos/panel-align"))
         .map(|s| s.trim().eq_ignore_ascii_case("left"))
         .unwrap_or(false);
@@ -617,25 +693,73 @@ pub fn read_panel_and_window_state() -> PanelAndWindowState {
         .map(|v| v.clamp(34, 60))
         .unwrap_or(44);
 
-    let clock_show_seconds = gsettings_get("org.gnome.desktop.interface", "clock-show-seconds")
-        .and_then(|s| parse_gvariant_bool(&s))
-        .unwrap_or(false);
+    let clock_show_seconds = match de {
+        DesktopKind::Xfce => run_stdout(
+            "xfconf-query",
+            &[
+                "-c",
+                "xfce4-panel",
+                "-p",
+                "/plugins/plugin-5/digital-time-format",
+            ],
+        )
+        .map(|s| s.contains("%S"))
+        .unwrap_or(false),
+        _ => gsettings_get("org.gnome.desktop.interface", "clock-show-seconds")
+            .and_then(|s| parse_gvariant_bool(&s))
+            .unwrap_or(false),
+    };
 
-    let clock_show_weekday = gsettings_get("org.gnome.desktop.interface", "clock-show-weekday")
-        .and_then(|s| parse_gvariant_bool(&s))
-        .unwrap_or(true);
+    let clock_show_weekday = match de {
+        DesktopKind::Xfce => run_stdout(
+            "xfconf-query",
+            &[
+                "-c",
+                "xfce4-panel",
+                "-p",
+                "/plugins/plugin-5/digital-date-format",
+            ],
+        )
+        .map(|s| s.contains("%a") || s.contains("%A"))
+        .unwrap_or(false),
+        _ => gsettings_get("org.gnome.desktop.interface", "clock-show-weekday")
+            .and_then(|s| parse_gvariant_bool(&s))
+            .unwrap_or(true),
+    };
 
     let enable_hot_corners = gsettings_get("org.gnome.desktop.interface", "enable-hot-corners")
         .and_then(|s| parse_gvariant_bool(&s))
         .unwrap_or(false);
 
-    let center_new_windows = gsettings_get("org.gnome.mutter", "center-new-windows")
-        .and_then(|s| parse_gvariant_bool(&s))
-        .unwrap_or(true);
+    let center_new_windows = match de {
+        DesktopKind::Xfce => run_stdout(
+            "xfconf-query",
+            &["-c", "xfwm4", "-p", "/general/placement_mode"],
+        )
+        .map(|s| s.trim() == "center")
+        .unwrap_or(true),
+        _ => gsettings_get("org.gnome.mutter", "center-new-windows")
+            .and_then(|s| parse_gvariant_bool(&s))
+            .unwrap_or(true),
+    };
 
-    let buttons_left = gsettings_get("org.gnome.desktop.wm.preferences", "button-layout")
-        .map(|s| parse_gvariant_string(&s).starts_with("close"))
-        .unwrap_or(false);
+    let buttons_left = match de {
+        DesktopKind::Xfce => run_stdout(
+            "xfconf-query",
+            &["-c", "xfwm4", "-p", "/general/button_layout"],
+        )
+        .map(|s| {
+            s.trim()
+                .split('|')
+                .next()
+                .map(|left| left.contains('C'))
+                .unwrap_or(false)
+        })
+        .unwrap_or(false),
+        _ => gsettings_get("org.gnome.desktop.wm.preferences", "button-layout")
+            .map(|s| parse_gvariant_string(&s).starts_with("close"))
+            .unwrap_or(false),
+    };
 
     let ding_show_home = dconf_read("/org/gnome/shell/extensions/ding/show-home")
         .and_then(|s| parse_gvariant_bool(&s))
@@ -695,6 +819,10 @@ pub fn set_panel_size(size: i32) {
 }
 
 pub fn set_clock_options(show_weekday: bool, show_seconds: bool) {
+    set_clock_options_for(DesktopKind::detect(), show_weekday, show_seconds);
+}
+
+pub fn set_clock_options_for(de: DesktopKind, show_weekday: bool, show_seconds: bool) {
     gsettings_set(
         "org.gnome.desktop.interface",
         "clock-show-weekday",
@@ -705,6 +833,26 @@ pub fn set_clock_options(show_weekday: bool, show_seconds: bool) {
         "clock-show-seconds",
         if show_seconds { "true" } else { "false" },
     );
+    if de == DesktopKind::Xfce {
+        let time_fmt = if show_seconds { "%H:%M:%S" } else { "%H:%M" };
+        let date_fmt = if show_weekday {
+            "%a %d/%m/%Y"
+        } else {
+            "%d/%m/%Y"
+        };
+        xfconf_set_prop(
+            "xfce4-panel",
+            "/plugins/plugin-5/digital-time-format",
+            "string",
+            time_fmt,
+        );
+        xfconf_set_prop(
+            "xfce4-panel",
+            "/plugins/plugin-5/digital-date-format",
+            "string",
+            date_fmt,
+        );
+    }
 }
 
 pub fn set_window_behavior(
@@ -731,17 +879,11 @@ pub fn set_window_behavior(
     );
     if de == DesktopKind::Xfce {
         let xfce_layout = if buttons_left { "CMH|O" } else { "O|HMC" };
-        let _ = run_quiet(
-            "xfconf-query",
-            &[
-                "-c",
-                "xfwm4",
-                "-p",
-                "/general/button_layout",
-                "-s",
-                xfce_layout,
-            ],
-        );
+        xfconf_set_prop("xfwm4", "/general/button_layout", "string", xfce_layout);
+        let placement_mode = if center_new { "center" } else { "mouse" };
+        let placement_ratio = if center_new { "100" } else { "20" };
+        xfconf_set_prop("xfwm4", "/general/placement_mode", "string", placement_mode);
+        xfconf_set_prop("xfwm4", "/general/placement_ratio", "int", placement_ratio);
     }
 }
 
@@ -980,7 +1122,11 @@ pub fn set_night_light(enabled: bool, temperature: u32) {
         "night-light-enabled",
     )
     .and_then(|s| parse_gvariant_bool(&s))
-    .unwrap_or(false);
+    .unwrap_or_else(|| {
+        fs::read_to_string(user_home().join(".config/caramos/night-light"))
+            .map(|s| s.trim() == "1")
+            .unwrap_or(false)
+    });
     if cur != enabled {
         let _ = run_quiet(
             "/usr/local/bin/caramos-ui",
@@ -1001,7 +1147,7 @@ pub fn set_night_light(enabled: bool, temperature: u32) {
 
 pub fn parse_df_posix_output(raw: &str) -> Vec<MountUsage> {
     let mut mounts = Vec::new();
-    let mut seen_devs: HashSet<String> = HashSet::new();
+    let mut seen_mounts: HashSet<String> = HashSet::new();
     for line in raw.lines().skip(1) {
         let cols: Vec<&str> = line.split_whitespace().collect();
         let (Some(&dev), Some(tot_s), Some(used_s), Some(avail_s), Some(mount_tail)) = (
@@ -1013,7 +1159,12 @@ pub fn parse_df_posix_output(raw: &str) -> Vec<MountUsage> {
         ) else {
             continue;
         };
-        if !dev.starts_with("/dev/") || dev.starts_with("/dev/loop") {
+        let mount_point = mount_tail.join(" ");
+        let is_live_overlay_root = dev == "overlay" && mount_point == "/";
+        if (!dev.starts_with("/dev/") || dev.starts_with("/dev/loop")) && !is_live_overlay_root {
+            continue;
+        }
+        if mount_point.starts_with("/run/live") {
             continue;
         }
         let Ok(total_bytes) = tot_s.parse::<u64>() else {
@@ -1028,12 +1179,11 @@ pub fn parse_df_posix_output(raw: &str) -> Vec<MountUsage> {
         if total_bytes == 0 {
             continue;
         }
-        let mount_point = mount_tail.join(" ");
         if mount_point.starts_with("/boot/efi") && total_bytes < 1024 * 1024 * 1024 {
             // Vẫn cho qua phân vùng thật lớn hơn, bỏ qua phân vùng ESP nhỏ dưới 1 GiB khỏi thanh chính
             continue;
         }
-        if !seen_devs.insert(dev.to_string()) {
+        if !seen_mounts.insert(mount_point.clone()) {
             continue;
         }
         mounts.push(MountUsage {
@@ -1120,9 +1270,9 @@ pub fn scan_directory_top_entries(root: &Path, max_results: usize) -> DirUsageSc
 
     let mut entries: Vec<DirUsageEntry> = Vec::new();
     let mut total_bytes = 0u64;
-    let mut budget = MAX_SCAN_ENTRIES_PER_TREE;
     let mut truncated = false;
 
+    let mut top_dirs: Vec<(String, PathBuf)> = Vec::new();
     if let Ok(rd) = fs::read_dir(root) {
         for entry in rd.flatten() {
             let p = entry.path();
@@ -1140,26 +1290,45 @@ pub fn scan_directory_top_entries(root: &Path, max_results: usize) -> DirUsageSc
                 }
             }
             let name = entry.file_name().to_string_lossy().to_string();
-            let (sz, count, is_dir) = if ft.is_dir() {
-                let (b, c, tr) = measure_subtree_iterative(&p, expected_dev, &mut budget);
-                if tr {
-                    truncated = true;
-                }
-                (b, c, true)
+            if ft.is_dir() {
+                top_dirs.push((name, p));
             } else if ft.is_file() {
-                (meta.len(), 1, false)
-            } else {
-                continue;
-            };
-            total_bytes = total_bytes.saturating_add(sz);
-            entries.push(DirUsageEntry {
-                name,
-                path: p,
-                bytes: sz,
-                is_dir,
-                item_count: count,
-            });
+                let sz = meta.len();
+                total_bytes = total_bytes.saturating_add(sz);
+                entries.push(DirUsageEntry {
+                    name,
+                    path: p,
+                    bytes: sz,
+                    is_dir: false,
+                    item_count: 1,
+                });
+            }
         }
+    }
+
+    // Phân bổ ngân sách quét công bằng giữa các thư mục cấp 1 (tránh .cache/node_modules nuốt hết ngân sách)
+    let dir_count = top_dirs.len();
+    let mut remaining_budget = MAX_SCAN_ENTRIES_PER_TREE;
+    for (idx, (name, p)) in top_dirs.into_iter().enumerate() {
+        let dirs_left = dir_count.saturating_sub(idx).max(1);
+        let fair_share = (remaining_budget / dirs_left)
+            .max(1_000)
+            .min(remaining_budget);
+        let mut dir_budget = fair_share;
+        let (sz, count, tr) = measure_subtree_iterative(&p, expected_dev, &mut dir_budget);
+        let spent = fair_share.saturating_sub(dir_budget);
+        remaining_budget = remaining_budget.saturating_sub(spent);
+        if tr {
+            truncated = true;
+        }
+        total_bytes = total_bytes.saturating_add(sz);
+        entries.push(DirUsageEntry {
+            name,
+            path: p,
+            bytes: sz,
+            is_dir: true,
+            item_count: count,
+        });
     }
 
     entries.sort_by(|a, b| b.bytes.cmp(&a.bytes).then(a.name.cmp(&b.name)));

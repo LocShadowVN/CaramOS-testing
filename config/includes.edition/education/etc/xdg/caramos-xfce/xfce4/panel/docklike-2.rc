@@ -1,9 +1,9 @@
 [user]
-pinned=firefox-esr.desktop;nemo.desktop;caramos-app-center.desktop;caramos-driver-check.desktop;caramos-freeze.desktop;xfce4-terminal.desktop;veyon-master.desktop
+pinned=firefox-esr.desktop;nemo.desktop;caramos-app-center.desktop;caramos-driver-check.desktop;caramos-freeze.desktop;xfce4-terminal.desktop
 indicatorStyle=0
 inactiveIndicatorStyle=0
 indicatorOrientation=0
-showPreviews=true
+showPreviews=false
 groupApps=true
 onlyDisplayScreen=false
 onlyDisplayVisible=false

@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=Blueman Applet (On-demand on CaramOS Education)
+Exec=/bin/true
+Hidden=true

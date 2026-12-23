@@ -3,4 +3,4 @@ compatibility_date = "2025-01-01"
 pages_build_output_dir = "public"
 
 [vars]
-GITHUB_REPO = "LocShadowVN/CaramOS-testing"
+GITHUB_REPO = "LocShadowVN/CaramOS-debian"

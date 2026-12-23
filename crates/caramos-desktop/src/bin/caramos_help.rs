@@ -491,48 +491,64 @@ fn run_background_refresh() -> ExitCode {
         else {
             continue;
         };
-        if let Ok(resp) = agent
+        match agent
             .get(&api_url)
             .set("Accept", "application/json")
             .set("User-Agent", &ua)
             .call()
         {
-            if let Ok(remote) = resp.into_json::<RemoteStatusResponse>() {
-                let raw_state = if !remote.status.is_empty() {
-                    remote.status.as_str()
-                } else {
-                    remote.state.as_str()
-                };
-                let next_status = if raw_state.eq_ignore_ascii_case("closed") {
-                    "CLOSED"
-                } else {
-                    "OPEN"
-                };
-                let prev_comments = item.answers.unwrap_or(0);
-                let had_new_comments = remote.comments > prev_comments;
-                let just_closed =
-                    next_status == "CLOSED" && item.status.as_deref() != Some("CLOSED");
+            Ok(resp) => {
+                if let Ok(remote) = resp.into_json::<RemoteStatusResponse>() {
+                    let raw_state = if !remote.status.is_empty() {
+                        remote.status.as_str()
+                    } else {
+                        remote.state.as_str()
+                    };
+                    let next_status = if raw_state.eq_ignore_ascii_case("closed") {
+                        "CLOSED"
+                    } else {
+                        "OPEN"
+                    };
+                    let prev_comments = item.answers.unwrap_or(0);
+                    let had_new_comments = remote.comments > prev_comments;
+                    let just_closed =
+                        next_status == "CLOSED" && item.status.as_deref() != Some("CLOSED");
+                    let next_answers = (remote.comments > 0).then_some(remote.comments);
+                    let next_replied = Some(remote.comments > 0);
 
-                item.status = Some(next_status.to_string());
-                item.answers = (remote.comments > 0).then_some(remote.comments);
-                item.replied = Some(remote.comments > 0);
-                if next_status == "CLOSED" {
-                    item.finished = remote.closed_at.or_else(|| Some(iso8601_now()));
-                }
-                changed = true;
+                    if item.status.as_deref() != Some(next_status)
+                        || item.answers != next_answers
+                        || item.replied != next_replied
+                    {
+                        item.status = Some(next_status.to_string());
+                        item.answers = next_answers;
+                        item.replied = next_replied;
+                        if next_status == "CLOSED" {
+                            item.finished = remote.closed_at.or_else(|| Some(iso8601_now()));
+                        }
+                        changed = true;
+                    }
 
-                if just_closed {
-                    notifications.push((
-                        "Báo cáo CaramOS đã được xử lý".to_string(),
-                        item.message.clone(),
-                    ));
-                } else if had_new_comments {
-                    notifications.push((
-                        format!("Có {} phản hồi mới cho báo cáo của bạn", remote.comments),
-                        item.message.clone(),
-                    ));
+                    if just_closed {
+                        notifications.push((
+                            "Báo cáo CaramOS đã được xử lý".to_string(),
+                            item.message.clone(),
+                        ));
+                    } else if had_new_comments {
+                        notifications.push((
+                            format!("Có {} phản hồi mới cho báo cáo của bạn", remote.comments),
+                            item.message.clone(),
+                        ));
+                    }
                 }
             }
+            Err(ureq::Error::Status(404, _)) => {
+                if item.status.as_deref() != Some("GONE") {
+                    item.status = Some("GONE".to_string());
+                    changed = true;
+                }
+            }
+            Err(_) => {}
         }
     }
 
@@ -625,12 +641,20 @@ fn post_report_to_portal(
         .build();
     let ua = format!("caramos-help/{}", read_caramos_version());
 
-    let resp = agent
+    let mut req = agent
         .post(&endpoint)
         .set("User-Agent", &ua)
         .set("Accept", "application/json")
-        .set("X-CaramOS-Client", "caramos-help")
-        .send_json(payload);
+        .set("X-CaramOS-Client", "caramos-help");
+    let client_token = env::var("CARAMOS_REPORT_TOKEN")
+        .ok()
+        .or_else(|| fs::read_to_string("/etc/caramos-report-token").ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if let Some(ref tok) = client_token {
+        req = req.set("X-CaramOS-Token", tok);
+    }
+    let resp = req.send_json(payload);
 
     match resp {
         Ok(ok_resp) => {
@@ -728,19 +752,42 @@ fn prepare_and_submit_report(
             md.push('\n');
         }
 
-        diag_blob = redact_sensitive_log(&hw.format_text_report());
-        if let Some(lp) = extra_log {
-            if let Ok(raw_log) = fs::read_to_string(lp) {
-                let name = lp
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_else(|| "app.log".to_string());
-                diag_blob.push_str(&format!(
-                    "\n\n--- {} ---\n{}",
-                    name,
-                    redact_sensitive_log(&raw_log)
-                ));
+        let hw_diag = redact_sensitive_log(&hw.format_text_report());
+        let extra_section = extra_log.and_then(|lp| {
+            use std::io::{Read, Seek, SeekFrom};
+            let mut f = fs::File::open(lp).ok()?;
+            let len = f.metadata().ok()?.len();
+            const MAX_LOG_BYTES: u64 = 48_000;
+            if len > MAX_LOG_BYTES {
+                let _ = f.seek(SeekFrom::Start(len.saturating_sub(MAX_LOG_BYTES)));
             }
+            let mut buf = Vec::new();
+            let _ = f.take(MAX_LOG_BYTES).read_to_end(&mut buf);
+            let raw_log = String::from_utf8_lossy(&buf);
+            let name = lp
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "app.log".to_string());
+            Some(format!(
+                "\n\n--- {} ---\n{}",
+                name,
+                redact_sensitive_log(&raw_log)
+            ))
+        });
+        const MAX_DIAG_CHARS: usize = 24_000;
+        if let Some(extra) = extra_section {
+            let extra_chars: usize = extra.chars().count();
+            if extra_chars >= MAX_DIAG_CHARS {
+                // Giữ phần đuôi nhật ký lỗi (nơi chứa nguyên nhân gốc) thay vì bị portal cắt cụt
+                let skip = extra_chars.saturating_sub(MAX_DIAG_CHARS);
+                diag_blob = extra.chars().skip(skip).collect();
+            } else {
+                let hw_budget = MAX_DIAG_CHARS.saturating_sub(extra_chars);
+                let hw_trimmed: String = hw_diag.chars().take(hw_budget).collect();
+                diag_blob = format!("{}{}", hw_trimmed, extra);
+            }
+        } else {
+            diag_blob = hw_diag.chars().take(MAX_DIAG_CHARS).collect();
         }
         md.push_str(
             "\n<details>\n<summary>Báo cáo phần cứng & Nhật ký (đã ẩn danh)</summary>\n\n```text\n",
@@ -1514,7 +1561,7 @@ fn run_guide_app() -> ExitCode {
 }
 
 // ============================================================================
-// 4. CỬA SỔ CHÍNH BÁO LỖI & GÓP Ý → GITHUB ISSUES (`LocShadowVN/CaramOS-testing`)
+// 4. CỬA SỔ CHÍNH BÁO LỖI & GÓP Ý → GITHUB ISSUES (`LocShadowVN/CaramOS-debian`)
 // ============================================================================
 
 fn text_label(text: &str, classes: &[&str]) -> gtk4::Label {
@@ -1538,16 +1585,17 @@ fn kind_display_for_stored(raw: &str) -> &'static str {
 }
 
 fn status_badge_for_stored(req: &StoredRequest) -> (&'static str, &'static str) {
-    if req.status.as_deref() == Some("GONE") {
-        return ("Đã gỡ", "badge-absent");
+    match req.status.as_deref() {
+        Some("GONE") => return ("Đã gỡ", "badge-absent"),
+        Some("RESOLVED") => return ("Đã giải quyết", "badge-ok"),
+        Some("CLOSED") => return ("Đã đóng", "badge-absent"),
+        _ => {}
     }
     if req.replied == Some(true) {
         return ("Có phản hồi mới", "badge-ok");
     }
     match req.status.as_deref() {
         Some("IN_REVIEW") => ("Đang xem xét", "badge-rec"),
-        Some("RESOLVED") => ("Đã giải quyết", "badge-ok"),
-        Some("CLOSED") => ("Đã đóng", "badge-absent"),
         _ => ("Đang mở", "badge-src"),
     }
 }
@@ -2186,20 +2234,35 @@ fn main() -> ExitCode {
         return run_accent_picker_app();
     }
 
-    let opts_slot = Rc::new(RefCell::new(Some(opts)));
-    let app = adw::Application::builder().application_id(APP_ID).build();
-    app.connect_activate(move |application| {
+    let app = adw::Application::builder()
+        .application_id(APP_ID)
+        .flags(gtk4::gio::ApplicationFlags::HANDLES_COMMAND_LINE)
+        .build();
+    app.connect_command_line(move |application, cmdline| {
+        let cli_args: Vec<String> = cmdline
+            .arguments()
+            .into_iter()
+            .map(|a| a.to_string_lossy().to_string())
+            .collect();
+        let incoming = parse_cli_args(&cli_args);
+        let has_payload = incoming.open_requests
+            || incoming.initial_kind.is_some()
+            || incoming.initial_message.is_some()
+            || incoming.log_path.is_some();
         if let Some(win) = application.active_window() {
-            win.present();
-            return;
+            if !has_payload {
+                win.present();
+                return 0;
+            }
+            win.close();
         }
         install_caramos_css();
-        if let Some(o) = opts_slot.borrow_mut().take() {
-            build_help_window(application, o);
-        }
+        build_help_window(application, incoming);
+        0
     });
 
-    if app.run_with_args(&["caramos-help"]) == glib::ExitCode::SUCCESS {
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    if app.run_with_args(&arg_refs) == glib::ExitCode::SUCCESS {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
@@ -2215,17 +2278,17 @@ mod tests {
     fn github_issue_api_extractor_validates_repo_and_number() {
         assert_eq!(
             extract_github_issue_api_endpoint(
-                "https://github.com/LocShadowVN/CaramOS-testing/issues/42"
+                "https://github.com/LocShadowVN/CaramOS-debian/issues/42"
             )
             .as_deref(),
-            Some("https://api.github.com/repos/LocShadowVN/CaramOS-testing/issues/42")
+            Some("https://api.github.com/repos/LocShadowVN/CaramOS-debian/issues/42")
         );
         assert!(extract_github_issue_api_endpoint(
-            "https://github.com/LocShadowVN/CaramOS-testing/issues"
+            "https://github.com/LocShadowVN/CaramOS-debian/issues"
         )
         .is_none());
         assert!(extract_github_issue_api_endpoint(
-            "https://github.com/LocShadowVN/CaramOS-testing/issues/new?title=hi"
+            "https://github.com/LocShadowVN/CaramOS-debian/issues/new?title=hi"
         )
         .is_none());
     }

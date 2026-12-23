@@ -1,6 +1,6 @@
 # Hướng dẫn cài đặt CaramOS Education & Triển khai Phòng máy Trường học
 
-**CaramOS Education** sử dụng môi trường **XFCE 3 cụm đảo nổi** siêu nhẹ (chạy mượt từ **2 GB RAM**), thiết kế riêng cho phòng máy Tin học phổ thông và máy tính cấu hình cũ tại Việt Nam. Tích hợp sẵn bộ 3 công cụ cốt lõi: **Đóng băng ổ đĩa (`caramos-freeze`)**, **Cài đồng loạt qua mạng LAN (`caramos-netboot`)**, và **Quản lý phòng máy Veyon** cùng nút đổi nhanh ngôn ngữ **Tiếng Việt ↔ Tiếng Anh (SGK Tin học)**.
+**CaramOS Education** sử dụng môi trường **XFCE 3 cụm đảo nổi** siêu nhẹ (chạy mượt từ **2 GB RAM**), thiết kế cho cả **máy tính cấu hình cũ/yếu** lẫn phòng máy Tin học phổ thông tại Việt Nam. Tích hợp sẵn công cụ **Đóng băng ổ đĩa (`caramos-freeze`)**, **Cài đồng loạt qua mạng LAN (`caramos-netboot`)**, cùng nút đổi nhanh ngôn ngữ **Tiếng Việt ↔ Tiếng Anh (SGK Tin học)**. Phần mềm quản lý phòng máy **Veyon** được giữ ở dạng cài đặt tùy chọn 1 chạm trong **Kho ứng dụng CaramOS (App Center)** để máy cá nhân cấu hình yếu không phải gỡ bỏ.
 
 ---
 
@@ -18,7 +18,7 @@
 ## 2. Hai cách cài đặt CaramOS Education
 
 ### Cách A: Cài từng máy bằng USB (cho 1–5 máy hoặc máy cá nhân cũ)
-1. Tải `CaramOS-<phiên-bản>-education-debian-trixie-amd64.iso` và tệp `.sha256` tại [Releases](https://github.com/LocShadowVN/CaramOS-testing/releases), kiểm tra `sha256sum -c`.
+1. Tải `CaramOS-<phiên-bản>-education-debian-trixie-amd64.iso` và tệp `.sha256` tại [Releases](https://github.com/LocShadowVN/CaramOS-debian/releases), kiểm tra `sha256sum -c`.
 2. Ghi ra USB bằng **Ventoy**, **Rufus (DD mode)** hoặc `dd` (giống hướng dẫn bản Desktop).
 3. Boot từ USB → thử nghiệm trực tiếp → nhấp đúp **Cài đặt CaramOS** (Calamares).
 4. **Mẹo chia phân vùng cho phòng máy:** Nếu muốn bật **Đóng băng ổ đĩa** mà học sinh vẫn lưu được bài thực hành qua các buổi học, ở bước phân vùng thủ công hãy tạo thêm một phân vùng riêng (ví dụ `ext4`) gắn tại **`/data`** (phân vùng `/data` không bị đóng băng!).
@@ -52,9 +52,10 @@ Thay vì đi cắm USB từng máy, giáo viên chỉ cần **1 máy phát** (m�
 
 **Thứ tự chuẩn khuyên làm cho 1 phòng máy:**
 1. **Cài phần mềm học tập (App Center):** Cài sẵn **LibreOffice / ONLYOFFICE**, **Scratch 3**, **Thonny (Python)**, **GeoGebra**, **Free Pascal / Code::Blocks** theo chương trình Tin học của trường.
-2. **Thiết lập Veyon (Giám sát & Chiếu màn hình lớp học):**
+2. **Cài & Thiết lập Veyon (tùy chọn, chỉ khi dùng làm phòng máy trường học):**
+   - **Cài đặt 1 chạm:** Mở **Kho ứng dụng CaramOS (App Center)** → tìm **Veyon** → bấm **Cài đặt** (hoặc `sudo apt install veyon-master veyon-service`). Trên bản ISO mặc định, Veyon không cài sẵn để tiết kiệm ~200–300 MB RAM cho máy cá nhân yếu.
    - **Trên máy giáo viên:** Mở `Veyon Configurator` → tạo cặp khóa xác thực (**Key file authentication**), xuất tệp khóa công khai (`public key`), và thêm danh sách máy học sinh trong phòng.
-   - **Trên máy học sinh:** Nạp tệp khóa công khai của giáo viên vào `Veyon Configurator` (`veyon-service` đã được cài đặt sẵn).
+   - **Trên máy học sinh:** Bật `sudo systemctl enable --now veyon.service` và nạp tệp khóa công khai của giáo viên vào `Veyon Configurator`.
 3. **Đổi ngôn ngữ giao diện Tiếng Việt ↔ Tiếng Anh (khớp SGK Tin học):**
    - Trong Start Menu hoặc Control Center có công cụ chuyển nhanh ngôn ngữ hiển thị giúp học sinh làm quen thuật ngữ tiếng Anh theo sách giáo khoa khi cần.
 4. **Kiểm tra Trình quản lý tác vụ (`Ctrl + Shift + Esc`):** Kiểm tra RAM tiêu thụ, tắt bớt ứng dụng khởi động không cần thiết ở thẻ **Khởi động cùng máy**.

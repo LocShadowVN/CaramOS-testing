@@ -18,7 +18,7 @@
 use caramos_desktop::{
     apply_gtk_renderer_guard, build_caramos_logo_image, install_caramos_css, invoke_self_pkexec,
     is_live_environment, launch_caramos_help_bug, open_external_url, private_download_dir,
-    read_caramos_edition, read_caramos_version, CaramDesktopError,
+    read_caramos_edition, read_caramos_version, resolve_self_exe_for_pkexec, CaramDesktopError,
 };
 use gtk4::glib;
 use libadwaita as adw;
@@ -28,7 +28,7 @@ use sha2::{Digest, Sha256};
 use std::cell::{Cell, RefCell};
 use std::env;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::rc::Rc;
@@ -41,7 +41,9 @@ use std::os::unix::fs::PermissionsExt;
 
 const APP_ID: &str = "org.caramos.UpdateCenter";
 const GITHUB_RELEASES_API: &str =
-    "https://api.github.com/repos/LocShadowVN/CaramOS-testing/releases?per_page=15";
+    "https://api.github.com/repos/LocShadowVN/CaramOS-debian/releases?per_page=50";
+const GITHUB_LATEST_RELEASE_API: &str =
+    "https://api.github.com/repos/LocShadowVN/CaramOS-debian/releases/latest";
 const VERSION_FILE: &str = "/etc/caramos-version";
 const CHANNEL_FILE: &str = "/etc/caramos-channel";
 
@@ -380,6 +382,7 @@ fn read_battery_and_ac_state() -> (Option<u8>, bool) {
 
 fn is_metered_connection() -> bool {
     Command::new("nmcli")
+        .env("LC_ALL", "C")
         .args(["-t", "-f", "GENERAL.METERED", "device", "show"])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -419,13 +422,37 @@ fn check_github_release_update(channel: UpdateChannel) -> Result<Option<CaramOsR
         .timeout_connect(Duration::from_secs(12))
         .timeout_read(Duration::from_secs(20))
         .build();
-    let resp = agent
-        .get(GITHUB_RELEASES_API)
-        .set("User-Agent", &user_agent())
-        .set("Accept", "application/vnd.github+json")
-        .call()
-        .map_err(|_| ())?;
-    let releases: Vec<GhRelease> = resp.into_json().map_err(|_| ())?;
+    let releases: Vec<GhRelease> = if channel == UpdateChannel::Stable {
+        match agent
+            .get(GITHUB_LATEST_RELEASE_API)
+            .set("User-Agent", &user_agent())
+            .set("Accept", "application/vnd.github+json")
+            .call()
+        {
+            Ok(resp) => match resp.into_json::<GhRelease>() {
+                Ok(rel) => vec![rel],
+                Err(_) => Vec::new(),
+            },
+            Err(ureq::Error::Status(404, _)) => Vec::new(),
+            Err(_) => {
+                let resp = agent
+                    .get(GITHUB_RELEASES_API)
+                    .set("User-Agent", &user_agent())
+                    .set("Accept", "application/vnd.github+json")
+                    .call()
+                    .map_err(|_| ())?;
+                resp.into_json().map_err(|_| ())?
+            }
+        }
+    } else {
+        let resp = agent
+            .get(GITHUB_RELEASES_API)
+            .set("User-Agent", &user_agent())
+            .set("Accept", "application/vnd.github+json")
+            .call()
+            .map_err(|_| ())?;
+        resp.into_json().map_err(|_| ())?
+    };
 
     let mut best: Option<(CaramVersion, GhRelease)> = None;
     for rel in releases {
@@ -1196,7 +1223,67 @@ fn run_update_job(scan: UpdateScan, tx: async_channel::Sender<UpgradeEvent>) {
                 priv_args.join(" ")
             ),
         );
-        match invoke_self_pkexec("--pkexec-full-update", &priv_args) {
+        let stream_res: Result<(), CaramDesktopError> = (|| {
+            let exe = resolve_self_exe_for_pkexec()?;
+            let mut cmd = Command::new("pkexec");
+            cmd.arg(exe)
+                .arg("--pkexec-full-update")
+                .args(&priv_args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            let mut child = cmd.spawn().map_err(|e| CaramDesktopError::SpawnFailed {
+                binary: "pkexec".to_string(),
+                source: e,
+            })?;
+            let stderr_handle = child.stderr.take().map(|err_pipe| {
+                thread::spawn(move || {
+                    let mut buf = Vec::new();
+                    let mut reader = err_pipe;
+                    let _ = reader.read_to_end(&mut buf);
+                    buf
+                })
+            });
+            if let Some(out_pipe) = child.stdout.take() {
+                let reader = BufReader::new(out_pipe);
+                for line in reader.lines().map_while(Result::ok) {
+                    let trimmed = line.trim();
+                    if let Some(msg) = trimmed.strip_prefix("STEP ") {
+                        step(msg, trimmed);
+                    } else if !trimmed.is_empty() {
+                        step("Đang cài bản cập nhật...", trimmed);
+                    }
+                }
+            }
+            let status = child.wait().map_err(|e| CaramDesktopError::Io {
+                context: "Chờ pkexec hoàn tất".to_string(),
+                source: e,
+            })?;
+            let stderr_bytes = stderr_handle
+                .and_then(|h| h.join().ok())
+                .unwrap_or_default();
+            if status.success() {
+                Ok(())
+            } else if matches!(status.code(), Some(126))
+                || (matches!(status.code(), Some(127))
+                    && !String::from_utf8_lossy(&stderr_bytes)
+                        .to_ascii_lowercase()
+                        .contains("no such file"))
+            {
+                Err(CaramDesktopError::AuthCancelled)
+            } else {
+                let detail = String::from_utf8_lossy(&stderr_bytes).trim().to_string();
+                Err(CaramDesktopError::CommandFailed {
+                    action: "pkexec --pkexec-full-update".to_string(),
+                    detail: if detail.is_empty() {
+                        "Thao tác cập nhật hệ thống thất bại".to_string()
+                    } else {
+                        detail
+                    },
+                })
+            }
+        })();
+        match stream_res {
             Ok(()) => step("Đã cài xong phần hệ thống.", "OK"),
             Err(CaramDesktopError::AuthCancelled) => {
                 if let Some(ref p) = downloaded_ota_path {
@@ -1591,7 +1678,15 @@ fn build_window(app: &adw::Application) {
     bar.append(&bar_total);
     bar.append(&later_btn);
     bar.append(&update_btn);
+    bar.set_visible(false);
     root.append(&bar);
+    {
+        let bar_vis = bar.clone();
+        stack.connect_visible_child_name_notify(move |st| {
+            let show = st.visible_child_name().as_deref() == Some("main");
+            bar_vis.set_visible(show);
+        });
+    }
 
     toast_overlay.set_child(Some(&root));
     window.set_content(Some(&toast_overlay));
@@ -1808,6 +1903,8 @@ fn build_window(app: &adw::Application) {
         let toast = toast_overlay.clone();
         let slot = Rc::clone(&rescan_slot);
         let busy = Rc::clone(&busy);
+        let ch_btn_self = channel_btn.clone();
+        let upd_btn_guard = update_btn.clone();
         channel_btn.connect_clicked(move |_| {
             if busy.get() {
                 return;
@@ -1833,10 +1930,16 @@ fn build_window(app: &adw::Application) {
             dlg.set_close_response("cancel");
             let toast = toast.clone();
             let slot = Rc::clone(&slot);
+            let busy_c = Rc::clone(&busy);
+            let ch_c = ch_btn_self.clone();
+            let upd_c = upd_btn_guard.clone();
             dlg.connect_response(None, move |_, resp| {
-                if resp != "switch" {
+                if resp != "switch" || busy_c.get() {
                     return;
                 }
+                busy_c.set(true);
+                ch_c.set_sensitive(false);
+                upd_c.set_sensitive(false);
                 let (tx, rx) = async_channel::bounded::<Result<(), CaramDesktopError>>(1);
                 thread::spawn(move || {
                     let _ = tx.send_blocking(invoke_self_pkexec(
@@ -1846,8 +1949,14 @@ fn build_window(app: &adw::Application) {
                 });
                 let toast = toast.clone();
                 let slot = Rc::clone(&slot);
+                let busy_d = Rc::clone(&busy_c);
+                let ch_d = ch_c.clone();
+                let upd_d = upd_c.clone();
                 glib::spawn_future_local(async move {
-                    match rx.recv().await {
+                    let res = rx.recv().await;
+                    busy_d.set(false);
+                    ch_d.set_sensitive(true);
+                    match res {
                         Ok(Ok(())) => {
                             toast.add_toast(adw::Toast::new(&format!(
                                 "Đã chuyển sang kênh {}",
@@ -1858,8 +1967,13 @@ fn build_window(app: &adw::Application) {
                                 f();
                             }
                         }
-                        Ok(Err(e)) => toast.add_toast(adw::Toast::new(&e.to_string())),
-                        Err(_) => {}
+                        Ok(Err(e)) => {
+                            upd_d.set_sensitive(true);
+                            toast.add_toast(adw::Toast::new(&e.to_string()));
+                        }
+                        Err(_) => {
+                            upd_d.set_sensitive(true);
+                        }
                     }
                 });
             });
@@ -1924,7 +2038,12 @@ fn build_window(app: &adw::Application) {
             let done_page_d = done_page.clone();
             let done_help_d = done_help.clone();
             let done_reboot_d = done_reboot.clone();
-            let widgets = [refresh_btn.clone(), channel_btn.clone(), later_btn.clone()];
+            let widgets = [
+                refresh_btn.clone(),
+                channel_btn.clone(),
+                later_btn.clone(),
+                update_btn_c.clone(),
+            ];
             let window_d = window.clone();
             let app_d = app.clone();
             glib::spawn_future_local(async move {

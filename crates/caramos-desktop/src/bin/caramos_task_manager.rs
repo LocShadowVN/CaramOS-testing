@@ -1818,10 +1818,16 @@ fn build_window(app: &adw::Application, initial_tab: &'static str) {
                 }
                 PerfMetric::Disk => {
                     title_lbl.set_text("Ổ đĩa & Lưu trữ");
-                    hw_lbl.set_text(&format!(
-                        "Thiết bị chính: /dev/{}",
-                        snap.disk.primary_device
-                    ));
+                    let dev_disp = if !snap.disk.primary_device.contains(' ')
+                        && std::path::Path::new("/dev")
+                            .join(&snap.disk.primary_device)
+                            .exists()
+                    {
+                        format!("/dev/{}", snap.disk.primary_device)
+                    } else {
+                        snap.disk.primary_device.clone()
+                    };
+                    hw_lbl.set_text(&format!("Thiết bị chính: {}", dev_disp));
                     pc_btn.set_visible(false);
                     ram_btn.set_visible(false);
                     set_kpi(
@@ -1846,7 +1852,7 @@ fn build_window(app: &adw::Application, initial_tab: &'static str) {
                         snap.disk
                             .smart_status
                             .as_deref()
-                            .unwrap_or("Sẵn sàng (smartctl)"),
+                            .unwrap_or("Cần quyền quản trị / không khả dụng"),
                     );
                     set_kpi(
                         5,
@@ -1951,7 +1957,19 @@ fn build_window(app: &adw::Application, initial_tab: &'static str) {
                             .map(format_bytes)
                             .unwrap_or_else(|| "—".to_string()),
                     );
-                    set_kpi(5, "Bộ dựng GTK4", "Cairo / Wayland");
+                    let renderer_label = env::var("GSK_RENDERER")
+                        .ok()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| "Mặc định".to_string());
+                    let session_label = env::var("XDG_SESSION_TYPE")
+                        .ok()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| "Linux".to_string());
+                    set_kpi(
+                        5,
+                        "Bộ dựng GTK4",
+                        &format!("{} / {}", renderer_label, session_label),
+                    );
                     extra_title.set_text("Hỗ trợ cảm biến GPU trên Linux");
                     extra_body.set_text(
                         "• Hỗ trợ đọc trực tiếp tải % GPU, VRAM và nhiệt độ trên card AMD (amdgpu) và NVIDIA (nvidia-smi).\n\
@@ -2120,18 +2138,29 @@ fn build_window(app: &adw::Application, initial_tab: &'static str) {
             let toast_c = toast.clone();
             dlg.connect_response(None, move |_, resp| {
                 if resp == "ok" {
-                    match terminate_pids(&row.pids, force, row.is_kernel) {
-                        Ok(n) => {
-                            let msg = format!(
-                                "Đã gửi tín hiệu {} tới {} tiến trình của {}.",
-                                if force { "buộc dừng" } else { "đóng" },
-                                n,
-                                row.display_name
-                            );
-                            toast_c.add_toast(adw::Toast::new(&msg));
+                    let pids = row.pids.clone();
+                    let is_kernel = row.is_kernel;
+                    let display_name = row.display_name.clone();
+                    let (tx, rx) = async_channel::bounded::<Result<usize, String>>(1);
+                    thread::spawn(move || {
+                        let _ = tx.send_blocking(terminate_pids(&pids, force, is_kernel));
+                    });
+                    let toast_async = toast_c.clone();
+                    glib::spawn_future_local(async move {
+                        match rx.recv().await {
+                            Ok(Ok(n)) => {
+                                let msg = format!(
+                                    "Đã gửi tín hiệu {} tới {} tiến trình của {}.",
+                                    if force { "buộc dừng" } else { "đóng" },
+                                    n,
+                                    display_name
+                                );
+                                toast_async.add_toast(adw::Toast::new(&msg));
+                            }
+                            Ok(Err(err)) => toast_async.add_toast(adw::Toast::new(&err)),
+                            Err(_) => {}
                         }
-                        Err(err) => toast_c.add_toast(adw::Toast::new(&err)),
-                    }
+                    });
                 }
             });
             dlg.present();
