@@ -159,6 +159,13 @@ enum Commands {
         #[arg(long, default_value_t = 0)]
         delay: u64,
     },
+    /// Hành động chuột phải thuần Rust cho trình quản lý tệp Nemo (`copy-path` | `create-shortcut`)
+    NemoAction {
+        /// Loại hành động (`copy-path` hoặc `create-shortcut`)
+        kind: String,
+        /// Danh sách đường dẫn tệp/thư mục được chọn
+        paths: Vec<PathBuf>,
+    },
     /// Kiểm tra nhanh bản phát hành OTA dạng ANSI trên terminal
     #[command(visible_alias = "updater")]
     Ota {
@@ -1142,6 +1149,57 @@ StartupWMClass=org.caramos.Settings
 "##,
         ),
         (
+            "caramos-bluetooth.desktop",
+            r##"[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Quản lý Bluetooth CaramOS
+GenericName=Kết nối thiết bị Bluetooth
+Comment=Bật/tắt, quét và ghép đôi tai nghe, loa, chuột Bluetooth thuần Rust (không tốn RAM nền)
+Exec=/usr/local/bin/caramos-settings --page bluetooth
+Icon=bluetooth
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=bluetooth;blueman;tai nghe;loa;ket noi;
+StartupNotify=true
+StartupWMClass=org.caramos.Settings
+"##,
+        ),
+        (
+            "caramos-printers.desktop",
+            r##"[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Máy in & Hàng đợi CaramOS
+GenericName=Quản lý máy in CUPS
+Comment=Xem danh sách máy in, đặt mặc định, in thử nghiệm và quản lý hàng đợi thuần Rust
+Exec=/usr/local/bin/caramos-settings --page printers
+Icon=printer
+Terminal=false
+Categories=Settings;HardwareSettings;Printing;
+Keywords=printer;cups;may in;canon;hp;in an;
+StartupNotify=true
+StartupWMClass=org.caramos.Settings
+"##,
+        ),
+        (
+            "caramos-logs.desktop",
+            r##"[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Nhật ký hệ thống CaramOS
+GenericName=Trình xem nhật ký systemd
+Comment=Xem lỗi khởi động, dịch vụ hệ thống và xuất nhật ký đã ẩn danh thuần Rust (thay gnome-logs)
+Exec=/usr/local/bin/caramos-task-manager --tab logs
+Icon=utilities-system-monitor
+Terminal=false
+Categories=System;Monitor;Utility;
+Keywords=logs;journalctl;gnome-logs;nhat ky;loi he thong;
+StartupNotify=true
+StartupWMClass=org.caramos.TaskManager
+"##,
+        ),
+        (
             "caramos-help.desktop",
             r##"[Desktop Entry]
 Type=Application
@@ -1477,6 +1535,7 @@ fn main() -> ExitCode {
         Commands::SyncOtaSys => system_guards::run_sync_ota_sys(),
         Commands::VerifyOtaBundle { bundle } => system_guards::run_verify_ota_bundle(&bundle),
         Commands::AutostartDispatch { target, delay } => run_autostart_dispatch(&target, delay),
+        Commands::NemoAction { kind, paths } => control::run_nemo_action(&kind, &paths),
         Commands::Ota { endpoint, dry_run } => run_ota_tui(&endpoint, dry_run),
     };
 

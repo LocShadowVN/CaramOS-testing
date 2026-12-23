@@ -458,14 +458,19 @@ fn build_hw_card(
                 window,
             ));
         }
-        if cat == HardwareCategory::Printer && Path::new("/usr/bin/system-config-printer").is_file()
-        {
-            let mgr_btn = gtk4::Button::with_label("Mở Cài đặt Máy in");
+        if cat == HardwareCategory::Printer {
+            let mgr_btn = gtk4::Button::with_label("Mở Quản lý Máy in CaramOS");
             mgr_btn.add_css_class("pill-outline");
             mgr_btn.set_halign(gtk4::Align::Start);
             mgr_btn.set_margin_top(6);
             mgr_btn.connect_clicked(|_| {
-                let _ = Command::new("/usr/bin/system-config-printer")
+                let target = if Path::new("/usr/local/bin/caramos-settings").is_file() {
+                    "/usr/local/bin/caramos-settings"
+                } else {
+                    "caramos-settings"
+                };
+                let _ = Command::new(target)
+                    .args(["--page", "printers"])
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())

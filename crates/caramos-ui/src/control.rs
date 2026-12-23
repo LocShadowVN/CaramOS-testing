@@ -753,8 +753,9 @@ fn run_whitelisted_action(name: &str) -> Result<(), CaramUiError> {
         },
         "bluetooth" => match de {
             DesktopEnv::Gnome => spawn_detached("gnome-control-center", &["bluetooth"]),
-            _ => spawn_detached("blueman-manager", &[]),
+            _ => spawn_detached("/usr/local/bin/caramos-settings", &["--page", "bluetooth"]),
         },
+        "printers" => spawn_detached("/usr/local/bin/caramos-settings", &["--page", "printers"]),
         "lock" => match de {
             DesktopEnv::Gnome => spawn_detached("loginctl", &["lock-session"]),
             DesktopEnv::Xfce => spawn_detached("xflock4", &[]),
@@ -1003,6 +1004,78 @@ pub(crate) fn clean_lightdm_conf_post_install(raw: &str) -> String {
 }
 
 /// Thiết lập người dùng `user` (mật khẩu `live`), nhóm thiết bị, Polkit Live và tự đăng nhập Cinnamon trên Live USB.
+/// Hành động chuột phải thuần Rust cho Nemo trên CaramOS Education
+/// (thay thế hoàn toàn 2 Spice `.py`/`.sh` tải từ GitHub: `copy-path` & `create-shortcut`).
+pub fn run_nemo_action(kind: &str, paths: &[PathBuf]) -> Result<(), CaramUiError> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    match kind {
+        "copy-path" => {
+            let joined = paths
+                .iter()
+                .map(|p| p.to_string_lossy().to_string())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let write_clip = |bin: &str, args: &[&str]| -> bool {
+                let Ok(mut child) = Command::new(bin)
+                    .args(args)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                else {
+                    return false;
+                };
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(joined.as_bytes());
+                }
+                child.wait().map(|s| s.success()).unwrap_or(false)
+            };
+            let copied = write_clip("wl-copy", &[])
+                || write_clip("xclip", &["-selection", "clipboard"])
+                || write_clip("xsel", &["--clipboard", "--input"]);
+            if !copied {
+                return Err(CaramUiError::SystemCommand(
+                    "Không tìm thấy công cụ sao chép clipboard (wl-copy/xclip/xsel)".to_string(),
+                ));
+            }
+            Ok(())
+        }
+        "create-shortcut" => {
+            let desktop = cmd_stdout("xdg-user-dir", &["DESKTOP"])
+                .map(PathBuf::from)
+                .filter(|p| p.is_dir())
+                .unwrap_or_else(|| {
+                    env::var_os("HOME")
+                        .map(|h| PathBuf::from(h).join("Desktop"))
+                        .unwrap_or_else(|| PathBuf::from("/tmp"))
+                });
+            let _ = fs::create_dir_all(&desktop);
+            for src in paths {
+                let Some(fname) = src.file_name() else {
+                    continue;
+                };
+                let mut dst = desktop.join(fname);
+                let mut idx = 1usize;
+                while dst.exists() || dst.symlink_metadata().is_ok() {
+                    dst = desktop.join(format!("{} ({})", fname.to_string_lossy(), idx));
+                    idx = idx.saturating_add(1);
+                }
+                #[cfg(unix)]
+                {
+                    let _ = std::os::unix::fs::symlink(src, &dst);
+                }
+            }
+            Ok(())
+        }
+        other => Err(CaramUiError::InvalidArgs(format!(
+            "Hành động Nemo không hợp lệ: '{}' (chỉ hỗ trợ copy-path | create-shortcut)",
+            other
+        ))),
+    }
+}
+
 pub fn run_live_setup() -> Result<(), CaramUiError> {
     let _ = fs::remove_file("/etc/nologin");
     let _ = run_quiet("modprobe", &["uinput"]);

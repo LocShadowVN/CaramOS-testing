@@ -117,7 +117,6 @@ libxapp-gtk3-module
 libnotify-bin
 xclip
 xsel
-flameshot
 brightnessctl
 ddcutil
 upower
@@ -147,7 +146,6 @@ gnome-disk-utility
 fastfetch
 inxi
 gnome-calculator
-gnome-system-monitor
 gnome-text-editor
 celluloid
 eog
@@ -165,7 +163,6 @@ network-manager-l10n
 wpasupplicant
 wireless-regdb
 bluez
-blueman
 pipewire-audio
 wireplumber
 pulseaudio-utils
@@ -180,7 +177,7 @@ cups-bsd
 cups-filters
 ipp-usb
 avahi-daemon
-system-config-printer
+system-config-printer-common
 system-config-printer-udev
 printer-driver-gutenprint
 printer-driver-hpcups

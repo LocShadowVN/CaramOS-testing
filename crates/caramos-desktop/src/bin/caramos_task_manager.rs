@@ -15,6 +15,9 @@
 //! thực vật Việt Nam của CaramOS, 100% thuần Rust (GTK4 + libadwaita + Cairo).
 
 use adw::prelude::*;
+use caramos_desktop::journal_logs::{
+    format_redacted_journal_export, query_journal_logs, JournalLogEntry, LogBootScope, LogSeverity,
+};
 use caramos_desktop::task_monitor::{
     build_process_rows, collect_core_services, empty_user_trash, format_bytes, format_kib,
     format_rate_bps, format_uptime, list_startup_apps, measure_user_trash_bytes,
@@ -22,7 +25,8 @@ use caramos_desktop::task_monitor::{
     ProcessSort, StartupAppEntry, SystemSnapshot, TelemetryCollector, HISTORY_LEN,
 };
 use caramos_desktop::{
-    apply_gtk_renderer_guard, build_caramos_logo_image, install_caramos_css, read_caramos_version,
+    apply_gtk_renderer_guard, build_caramos_logo_image, install_caramos_css,
+    launch_caramos_help_bug, read_caramos_version,
 };
 use gtk4::glib;
 use libadwaita as adw;
@@ -338,6 +342,7 @@ fn parse_initial_tab(args: &[String]) -> &'static str {
                         "performance" | "perf" | "hieunang" => "performance",
                         "startup" | "khoidong" => "startup",
                         "services" | "optimize" | "dichvu" => "services",
+                        "logs" | "log" | "journal" | "nhatky" => "logs",
                         _ => "processes",
                     };
                 }
@@ -789,11 +794,17 @@ fn build_window(app: &adw::Application, initial_tab: &'static str) {
         "Dịch vụ & Tối ưu",
         Some(&nav_proc),
     );
+    let nav_logs = make_nav_button(
+        "utilities-terminal-symbolic",
+        "Nhật ký hệ thống",
+        Some(&nav_proc),
+    );
 
     sidebar.append(&nav_proc);
     sidebar.append(&nav_perf);
     sidebar.append(&nav_start);
     sidebar.append(&nav_svc);
+    sidebar.append(&nav_logs);
 
     let sidebar_spacer = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     sidebar_spacer.set_vexpand(true);
@@ -1180,6 +1191,152 @@ fn build_window(app: &adw::Application, initial_tab: &'static str) {
 
     svc_scroll.set_child(Some(&svc_box));
     stack.add_named(&svc_scroll, Some("services"));
+
+    // ========================================================================
+    // TAB 5: NHẬT KÝ HỆ THỐNG (JOURNALCTL THUẦN RUST — THAY GNOME-LOGS)
+    // ========================================================================
+    let logs_page = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+    logs_page.set_margin_top(14);
+    logs_page.set_margin_bottom(14);
+    logs_page.set_margin_start(16);
+    logs_page.set_margin_end(16);
+
+    let logs_toolbar = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let log_boot_dd = gtk4::DropDown::from_strings(&["Phiên hiện tại", "Lần khởi động trước"]);
+    let log_sev_dd = gtk4::DropDown::from_strings(&["Chỉ lỗi", "Cảnh báo trở lên", "Tất cả"]);
+    log_sev_dd.set_selected(1);
+    let log_kernel_chk = gtk4::CheckButton::with_label("Chỉ nhân Linux");
+    let log_search = gtk4::SearchEntry::new();
+    log_search.set_placeholder_text(Some("Lọc theo dịch vụ hoặc từ khóa..."));
+    log_search.set_hexpand(true);
+    let log_reload_btn = gtk4::Button::with_label("Tải lại");
+    log_reload_btn.add_css_class("pill-outline");
+    let log_copy_btn = gtk4::Button::with_label("Sao chép ẩn danh");
+    log_copy_btn.add_css_class("pill-outline");
+    let log_bug_btn = gtk4::Button::with_label("Gửi báo lỗi");
+    log_bug_btn.add_css_class("suggested-action");
+
+    logs_toolbar.append(&log_boot_dd);
+    logs_toolbar.append(&log_sev_dd);
+    logs_toolbar.append(&log_kernel_chk);
+    logs_toolbar.append(&log_search);
+    logs_toolbar.append(&log_reload_btn);
+    logs_toolbar.append(&log_copy_btn);
+    logs_toolbar.append(&log_bug_btn);
+    logs_page.append(&logs_toolbar);
+
+    let logs_status_lbl = text_label(
+        "Đang chờ tải nhật ký systemd (journalctl)...",
+        &["secondary"],
+    );
+    logs_page.append(&logs_status_lbl);
+
+    let logs_buf = gtk4::TextBuffer::new(None);
+    let logs_view = gtk4::TextView::with_buffer(&logs_buf);
+    logs_view.set_editable(false);
+    logs_view.set_monospace(true);
+    logs_view.set_wrap_mode(gtk4::WrapMode::WordChar);
+    let logs_scroll = gtk4::ScrolledWindow::builder()
+        .vexpand(true)
+        .hexpand(true)
+        .child(&logs_view)
+        .build();
+    logs_page.append(&logs_scroll);
+    stack.add_named(&logs_page, Some("logs"));
+
+    let last_log_entries: Rc<RefCell<Vec<JournalLogEntry>>> = Rc::new(RefCell::new(Vec::new()));
+    let populate_logs: Rc<dyn Fn()> = Rc::new({
+        let boot_dd = log_boot_dd.clone();
+        let sev_dd = log_sev_dd.clone();
+        let kern_chk = log_kernel_chk.clone();
+        let search_e = log_search.clone();
+        let buf = logs_buf.clone();
+        let st_lbl = logs_status_lbl.clone();
+        let store = Rc::clone(&last_log_entries);
+        move || {
+            let boot = if boot_dd.selected() == 1 {
+                LogBootScope::Previous
+            } else {
+                LogBootScope::Current
+            };
+            let sev = match sev_dd.selected() {
+                0 => LogSeverity::ErrorsOnly,
+                2 => LogSeverity::All,
+                _ => LogSeverity::WarningsAndUp,
+            };
+            let kernel_only = kern_chk.is_active();
+            let q = search_e.text().to_string();
+            st_lbl.set_text("Đang đọc nhật ký hệ thống...");
+            let (tx, rx) = async_channel::bounded::<Result<Vec<JournalLogEntry>, String>>(1);
+            thread::spawn(move || {
+                let _ = tx.send_blocking(query_journal_logs(boot, sev, kernel_only, &q, 250));
+            });
+            let buf_c = buf.clone();
+            let st_c = st_lbl.clone();
+            let store_c = Rc::clone(&store);
+            glib::spawn_future_local(async move {
+                match rx.recv().await {
+                    Ok(Ok(entries)) => {
+                        let count = entries.len();
+                        let text: String = entries
+                            .iter()
+                            .map(JournalLogEntry::format_line)
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        buf_c.set_text(if text.is_empty() {
+                            "(Không có dòng nhật ký nào khớp bộ lọc hiện tại)"
+                        } else {
+                            &text
+                        });
+                        st_c.set_text(&format!("Hiển thị {} dòng nhật ký mới nhất.", count));
+                        *store_c.borrow_mut() = entries;
+                    }
+                    Ok(Err(err)) => {
+                        buf_c.set_text(&err);
+                        st_c.set_text("Không tải được nhật ký.");
+                        store_c.borrow_mut().clear();
+                    }
+                    Err(_) => {}
+                }
+            });
+        }
+    });
+    {
+        let p = Rc::clone(&populate_logs);
+        log_reload_btn.connect_clicked(move |_| p());
+        let p2 = Rc::clone(&populate_logs);
+        log_boot_dd.connect_selected_notify(move |_| p2());
+        let p3 = Rc::clone(&populate_logs);
+        log_sev_dd.connect_selected_notify(move |_| p3());
+        let p4 = Rc::clone(&populate_logs);
+        log_kernel_chk.connect_toggled(move |_| p4());
+        let p5 = Rc::clone(&populate_logs);
+        log_search.connect_activate(move |_| p5());
+    }
+    {
+        let store = Rc::clone(&last_log_entries);
+        let toast = toast_overlay.clone();
+        log_copy_btn.connect_clicked(move |_| {
+            let safe = format_redacted_journal_export(&store.borrow());
+            if let Some(display) = gtk4::gdk::Display::default() {
+                display.clipboard().set_text(&safe);
+                toast.add_toast(adw::Toast::new(
+                    "Đã sao chép nhật ký hệ thống (đã ẩn danh thông tin cá nhân)",
+                ));
+            }
+        });
+    }
+    {
+        let store = Rc::clone(&last_log_entries);
+        log_bug_btn.connect_clicked(move |_| {
+            let safe = format_redacted_journal_export(&store.borrow());
+            launch_caramos_help_bug(
+                "Báo lỗi đính kèm nhật ký hệ thống từ Trình quản lý tác vụ CaramOS.",
+                "system-journal.log",
+                &safe,
+            );
+        });
+    }
 
     body.append(&stack);
     root.append(&body);
@@ -2023,6 +2180,16 @@ fn build_window(app: &adw::Application, initial_tab: &'static str) {
             }
         });
     }
+    {
+        let st_k = stack.clone();
+        let pop = Rc::clone(&populate_logs);
+        nav_logs.connect_toggled(move |b| {
+            if b.is_active() {
+                st_k.set_visible_child_name("logs");
+                pop();
+            }
+        });
+    }
 
     // Search & sort & grouping
     {
@@ -2209,6 +2376,7 @@ fn build_window(app: &adw::Application, initial_tab: &'static str) {
         "performance" => nav_perf.set_active(true),
         "startup" => nav_start.set_active(true),
         "services" => nav_svc.set_active(true),
+        "logs" => nav_logs.set_active(true),
         _ => nav_proc.set_active(true),
     }
 

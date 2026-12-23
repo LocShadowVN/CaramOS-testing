@@ -15,6 +15,10 @@
 //! (phân tích dung lượng ổ đĩa), đồng bộ thiết kế thực vật Việt Nam CaramOS (Sáng & Tối).
 
 use adw::prelude::*;
+use caramos_desktop::bluetooth::{
+    device_icon_name, probe_bluetooth_state, run_bt_device_action, scan_bluetooth_devices,
+    set_bluetooth_power, BluetoothState, BtDeviceAction,
+};
 use caramos_desktop::de_settings::{
     apply_accent_color, apply_dark_mode, apply_font_settings, apply_graphics_override,
     apply_wallpaper, clean_thumbnails_cache_in, collect_system_summary,
@@ -24,6 +28,11 @@ use caramos_desktop::de_settings::{
     set_daily_wallpaper, set_ding_options, set_education_lang, set_night_light,
     set_panel_align_left, set_panel_size, set_power_profile, set_window_behavior, spawn_detached,
     user_home, DesktopKind, DirUsageScan, GraphicsOverrideMode, ACCENT_PRESETS, FONT_FAMILIES,
+};
+use caramos_desktop::printers::{
+    add_everywhere_printer, cancel_print_job, discover_local_and_network_printers,
+    load_printers_snapshot, print_test_page, remove_printer_queue, set_default_printer,
+    set_printer_enabled, DiscoveredPrinter, PrintersSnapshot,
 };
 use caramos_desktop::task_monitor::{
     empty_user_trash, format_bytes, list_startup_apps, run_memory_compact_privileged,
@@ -45,6 +54,8 @@ const APP_ID: &str = "org.caramos.Settings";
 
 type ScanCallback = Rc<dyn Fn(PathBuf)>;
 type ScanSlot = Rc<RefCell<Option<ScanCallback>>>;
+type BtRenderSlot = Rc<RefCell<Option<Rc<dyn Fn(BluetoothState)>>>>;
+type ReloadSlot = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
 
 const SETTINGS_CSS: &str = r#"
 .cs-sidebar {
@@ -154,6 +165,12 @@ fn parse_initial_page(args: &[String]) -> &'static str {
         if arg == "--storage" || arg == "--disk" {
             return "storage";
         }
+        if arg == "--bluetooth" || arg == "--bt" {
+            return "bluetooth";
+        }
+        if arg == "--printers" || arg == "--printer" {
+            return "printers";
+        }
         i += 1;
     }
     "appearance"
@@ -164,6 +181,8 @@ fn normalize_page_name(raw: &str) -> &'static str {
         "panel" | "taskbar" | "window" => "panel",
         "performance" | "graphics" | "gpu" => "performance",
         "storage" | "disk" | "disks" | "cleaner" => "storage",
+        "bluetooth" | "bt" => "bluetooth",
+        "printers" | "printer" | "cups" | "mayin" => "printers",
         "startup" | "autostart" | "system" => "startup",
         _ => "appearance",
     }
@@ -1524,6 +1543,691 @@ fn build_startup_and_about_page(toast: &adw::ToastOverlay) -> gtk4::ScrolledWind
         .build()
 }
 
+fn build_bluetooth_page(toast: &adw::ToastOverlay) -> gtk4::ScrolledWindow {
+    let root = gtk4::Box::new(gtk4::Orientation::Vertical, 16);
+    root.set_margin_top(18);
+    root.set_margin_bottom(24);
+    root.set_margin_start(20);
+    root.set_margin_end(20);
+
+    let (ctrl_card, ctrl_body) = make_section_card(
+        "Bluetooth thuần Rust (BlueZ)",
+        "Quản lý kết nối tai nghe, loa, chuột, bàn phím Bluetooth trực tiếp — không chạy tiến trình nền tốn RAM.",
+    );
+
+    let status_lbl = gtk4::Label::new(Some("Đang kiểm tra bộ thu phát Bluetooth..."));
+    status_lbl.set_halign(gtk4::Align::Start);
+    status_lbl.set_wrap(true);
+    status_lbl.add_css_class("secondary");
+
+    let ctrl_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+    let power_lbl = gtk4::Label::new(Some("Nguồn Bluetooth"));
+    power_lbl.set_halign(gtk4::Align::Start);
+    power_lbl.set_hexpand(true);
+    power_lbl.add_css_class("row-title");
+    let power_sw = gtk4::Switch::new();
+    power_sw.set_valign(gtk4::Align::Center);
+    power_sw.set_sensitive(false);
+
+    let scan_btn = gtk4::Button::with_label("Quét thiết bị (8 giây)");
+    scan_btn.add_css_class("pill");
+    scan_btn.add_css_class("suggested-action");
+    scan_btn.set_sensitive(false);
+
+    let refresh_btn = gtk4::Button::with_label("Làm mới");
+    refresh_btn.add_css_class("pill-outline");
+
+    ctrl_row.append(&power_lbl);
+    ctrl_row.append(&power_sw);
+    ctrl_row.append(&scan_btn);
+    ctrl_row.append(&refresh_btn);
+    ctrl_body.append(&ctrl_row);
+    ctrl_body.append(&status_lbl);
+    root.append(&ctrl_card);
+
+    let (dev_card, dev_body) = make_section_card(
+        "Thiết bị Bluetooth",
+        "Danh sách thiết bị đã ghép đôi hoặc vừa phát hiện gần đây.",
+    );
+    let dev_list = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+    dev_body.append(&dev_list);
+    root.append(&dev_card);
+
+    let syncing_power = Rc::new(std::cell::Cell::new(false));
+    let render_slot: BtRenderSlot = Rc::new(RefCell::new(None));
+    let reload_slot: ReloadSlot = Rc::new(RefCell::new(None));
+
+    let reload_bt: Rc<dyn Fn()> = Rc::new({
+        let r_slot = Rc::clone(&render_slot);
+        move || {
+            let (tx, rx) = async_channel::bounded::<BluetoothState>(1);
+            thread::spawn(move || {
+                let _ = tx.send_blocking(probe_bluetooth_state());
+            });
+            let r_c = Rc::clone(&r_slot);
+            glib::spawn_future_local(async move {
+                if let Ok(st) = rx.recv().await {
+                    if let Some(cb) = r_c.borrow().as_ref() {
+                        cb(st);
+                    }
+                }
+            });
+        }
+    });
+    *reload_slot.borrow_mut() = Some(Rc::clone(&reload_bt));
+
+    let render_bt: Rc<dyn Fn(BluetoothState)> = Rc::new({
+        let st_lbl = status_lbl.clone();
+        let p_sw = power_sw.clone();
+        let s_btn = scan_btn.clone();
+        let list = dev_list.clone();
+        let sync_p = Rc::clone(&syncing_power);
+        let t = toast.clone();
+        let rel_slot = Rc::clone(&reload_slot);
+        move |st: BluetoothState| {
+            while let Some(ch) = list.first_child() {
+                list.remove(&ch);
+            }
+            sync_p.set(true);
+            p_sw.set_active(st.powered);
+            sync_p.set(false);
+
+            if !st.bluez_available {
+                st_lbl.set_text(
+                    "Chưa cài đặt BlueZ (`bluetoothctl`). Hãy cài gói `bluez` để dùng Bluetooth.",
+                );
+                p_sw.set_sensitive(false);
+                s_btn.set_sensitive(false);
+                return;
+            }
+            if !st.adapter_present {
+                st_lbl.set_text("Không phát hiện bộ thu phát Bluetooth trên máy tính này (hoặc đang tắt phần cứng).");
+                p_sw.set_sensitive(false);
+                s_btn.set_sensitive(false);
+                return;
+            }
+
+            p_sw.set_sensitive(true);
+            s_btn.set_sensitive(st.powered);
+            let ctrl_info = if st.controller_name.is_empty() {
+                "Bộ thu Bluetooth sẵn sàng".to_string()
+            } else {
+                format!(
+                    "{} ({}) · {}",
+                    st.controller_name,
+                    st.controller_mac,
+                    if st.powered {
+                        "Đang bật"
+                    } else if st.soft_blocked {
+                        "Đang khóa mềm (rfkill)"
+                    } else {
+                        "Đang tắt"
+                    }
+                )
+            };
+            st_lbl.set_text(&ctrl_info);
+
+            if st.devices.is_empty() {
+                let empty = gtk4::Label::new(Some(if st.powered {
+                    "Chưa có thiết bị nào. Hãy bật chế độ ghép đôi trên thiết bị rồi bấm \"Quét thiết bị\"."
+                } else {
+                    "Hãy bật công tắc Nguồn Bluetooth ở trên để quét và kết nối thiết bị."
+                }));
+                empty.set_halign(gtk4::Align::Start);
+                empty.set_wrap(true);
+                empty.add_css_class("secondary");
+                list.append(&empty);
+                return;
+            }
+
+            for dev in st.devices {
+                let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+                row.add_css_class("hw-card");
+                row.append(&gtk4::Image::from_icon_name(device_icon_name(&dev.icon)));
+
+                let info = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+                info.set_hexpand(true);
+                let title = gtk4::Label::new(Some(&dev.name));
+                title.set_halign(gtk4::Align::Start);
+                title.add_css_class("row-title");
+                let mut meta = vec![dev.mac.clone()];
+                if dev.connected {
+                    meta.push("Đã kết nối".to_string());
+                } else if dev.paired {
+                    meta.push("Đã ghép đôi".to_string());
+                } else {
+                    meta.push("Chưa ghép đôi".to_string());
+                }
+                if let Some(pct) = dev.battery_percent {
+                    meta.push(format!("Pin {}%", pct));
+                }
+                let sub = gtk4::Label::new(Some(&meta.join(" · ")));
+                sub.set_halign(gtk4::Align::Start);
+                sub.add_css_class("secondary");
+                info.append(&title);
+                info.append(&sub);
+                row.append(&info);
+
+                let act_btn = gtk4::Button::with_label(if dev.connected {
+                    "Ngắt kết nối"
+                } else if dev.paired {
+                    "Kết nối"
+                } else {
+                    "Ghép đôi & Kết nối"
+                });
+                act_btn.add_css_class(if dev.connected {
+                    "pill-outline"
+                } else {
+                    "suggested-action"
+                });
+                {
+                    let mac = dev.mac.clone();
+                    let action = if dev.connected {
+                        BtDeviceAction::Disconnect
+                    } else if dev.paired {
+                        BtDeviceAction::Connect
+                    } else {
+                        BtDeviceAction::PairAndConnect
+                    };
+                    let t_c = t.clone();
+                    let rel_c = Rc::clone(&rel_slot);
+                    act_btn.connect_clicked(move |btn| {
+                        btn.set_sensitive(false);
+                        let mac_bg = mac.clone();
+                        let (tx, rx) = async_channel::bounded::<Result<String, String>>(1);
+                        thread::spawn(move || {
+                            let _ = tx.send_blocking(run_bt_device_action(&mac_bg, action));
+                        });
+                        let t_a = t_c.clone();
+                        let rel_a = Rc::clone(&rel_c);
+                        let btn_a = btn.clone();
+                        glib::spawn_future_local(async move {
+                            match rx.recv().await {
+                                Ok(Ok(msg)) => add_toast(&t_a, &msg),
+                                Ok(Err(e)) => add_toast(&t_a, &format!("Bluetooth: {}", e)),
+                                Err(_) => {}
+                            }
+                            btn_a.set_sensitive(true);
+                            if let Some(cb) = rel_a.borrow().as_ref() {
+                                cb();
+                            }
+                        });
+                    });
+                }
+                row.append(&act_btn);
+
+                if dev.paired {
+                    let forget_btn = gtk4::Button::with_label("Quên");
+                    forget_btn.add_css_class("destructive-action");
+                    let mac = dev.mac.clone();
+                    let t_c = t.clone();
+                    let rel_c = Rc::clone(&rel_slot);
+                    forget_btn.connect_clicked(move |btn| {
+                        btn.set_sensitive(false);
+                        let mac_bg = mac.clone();
+                        let (tx, rx) = async_channel::bounded::<Result<String, String>>(1);
+                        thread::spawn(move || {
+                            let _ = tx.send_blocking(run_bt_device_action(
+                                &mac_bg,
+                                BtDeviceAction::Remove,
+                            ));
+                        });
+                        let t_a = t_c.clone();
+                        let rel_a = Rc::clone(&rel_c);
+                        glib::spawn_future_local(async move {
+                            match rx.recv().await {
+                                Ok(Ok(msg)) => add_toast(&t_a, &msg),
+                                Ok(Err(e)) => add_toast(&t_a, &format!("Lỗi: {}", e)),
+                                Err(_) => {}
+                            }
+                            if let Some(cb) = rel_a.borrow().as_ref() {
+                                cb();
+                            }
+                        });
+                    });
+                    row.append(&forget_btn);
+                }
+
+                list.append(&row);
+            }
+        }
+    });
+    *render_slot.borrow_mut() = Some(Rc::clone(&render_bt));
+
+    {
+        let sync_p = Rc::clone(&syncing_power);
+        let t = toast.clone();
+        let rel = Rc::clone(&reload_bt);
+        power_sw.connect_state_set(move |sw, enabled| {
+            if sync_p.get() {
+                return glib::Propagation::Proceed;
+            }
+            sw.set_sensitive(false);
+            let (tx, rx) = async_channel::bounded::<Result<(), String>>(1);
+            thread::spawn(move || {
+                let _ = tx.send_blocking(set_bluetooth_power(enabled));
+            });
+            let t_a = t.clone();
+            let rel_a = Rc::clone(&rel);
+            let sw_a = sw.clone();
+            glib::spawn_future_local(async move {
+                match rx.recv().await {
+                    Ok(Ok(())) => add_toast(
+                        &t_a,
+                        if enabled {
+                            "Đã bật Bluetooth"
+                        } else {
+                            "Đã tắt Bluetooth"
+                        },
+                    ),
+                    Ok(Err(e)) => {
+                        add_toast(&t_a, &format!("Không đổi được nguồn Bluetooth: {}", e))
+                    }
+                    Err(_) => {}
+                }
+                sw_a.set_sensitive(true);
+                rel_a();
+            });
+            glib::Propagation::Proceed
+        });
+    }
+    {
+        let r_slot = Rc::clone(&render_slot);
+        let t = toast.clone();
+        scan_btn.connect_clicked(move |btn| {
+            btn.set_sensitive(false);
+            btn.set_label("Đang quét (8s)...");
+            let (tx, rx) = async_channel::bounded::<Result<BluetoothState, String>>(1);
+            thread::spawn(move || {
+                let _ = tx.send_blocking(scan_bluetooth_devices(8));
+            });
+            let r_a = Rc::clone(&r_slot);
+            let t_a = t.clone();
+            let btn_a = btn.clone();
+            glib::spawn_future_local(async move {
+                match rx.recv().await {
+                    Ok(Ok(st)) => {
+                        let count = st.devices.len();
+                        if let Some(cb) = r_a.borrow().as_ref() {
+                            cb(st);
+                        }
+                        add_toast(
+                            &t_a,
+                            &format!("Quét xong — thấy {} thiết bị Bluetooth", count),
+                        );
+                    }
+                    Ok(Err(e)) => add_toast(&t_a, &format!("Lỗi quét Bluetooth: {}", e)),
+                    Err(_) => {}
+                }
+                btn_a.set_label("Quét thiết bị (8 giây)");
+                btn_a.set_sensitive(true);
+            });
+        });
+    }
+    {
+        let rel = Rc::clone(&reload_bt);
+        refresh_btn.connect_clicked(move |_| rel());
+    }
+    reload_bt();
+
+    gtk4::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .vexpand(true)
+        .hexpand(true)
+        .child(&root)
+        .build()
+}
+
+fn build_printers_page(toast: &adw::ToastOverlay) -> gtk4::ScrolledWindow {
+    let root = gtk4::Box::new(gtk4::Orientation::Vertical, 16);
+    root.set_margin_top(18);
+    root.set_margin_bottom(24);
+    root.set_margin_start(20);
+    root.set_margin_end(20);
+
+    let (top_card, top_body) = make_section_card(
+        "Máy in & Hàng đợi CUPS thuần Rust",
+        "Quản lý máy in mặc định, in trang thử, tạm dừng/hủy lệnh in và thêm máy in IPP/USB (thay thế system-config-printer).",
+    );
+    let top_actions = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+    let refresh_btn = gtk4::Button::with_label("Làm mới danh sách");
+    refresh_btn.add_css_class("pill-outline");
+    let scan_btn = gtk4::Button::with_label("Dò máy in USB / Mạng");
+    scan_btn.add_css_class("pill");
+    scan_btn.add_css_class("suggested-action");
+    let driver_btn = gtk4::Button::with_label("Cài driver Canon CAPT / USB...");
+    driver_btn.add_css_class("pill-outline");
+    driver_btn.connect_clicked(|_| spawn_detached("/usr/local/bin/caramos-driver-check", &[]));
+    top_actions.append(&refresh_btn);
+    top_actions.append(&scan_btn);
+    top_actions.append(&driver_btn);
+    top_body.append(&top_actions);
+    root.append(&top_card);
+
+    let (queues_card, queues_body) = make_section_card(
+        "Máy in đã cài đặt",
+        "Đặt máy in mặc định, in thử nghiệm, tạm dừng hoặc gỡ hàng đợi.",
+    );
+    let queues_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+    queues_body.append(&queues_box);
+    root.append(&queues_card);
+
+    let (jobs_card, jobs_body) = make_section_card(
+        "Hàng đợi lệnh in đang chờ",
+        "Theo dõi và hủy nhanh các lệnh in bị kẹt.",
+    );
+    let jobs_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+    jobs_body.append(&jobs_box);
+    root.append(&jobs_card);
+
+    let (add_card, add_body) = make_section_card(
+        "Thêm máy in IPP Everywhere / USB nhanh",
+        "Nhập tên máy in và địa chỉ URI (hoặc bấm \"Dò máy in USB / Mạng\" để điền nhanh).",
+    );
+    let disc_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+    add_body.append(&disc_box);
+    let add_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let name_entry = gtk4::Entry::builder()
+        .placeholder_text("Tên máy in (vd: VanPhong_HP)")
+        .width_chars(20)
+        .build();
+    let uri_entry = gtk4::Entry::builder()
+        .placeholder_text("URI (vd: ipp://192.168.1.50/ipp/print)")
+        .hexpand(true)
+        .build();
+    let add_btn = gtk4::Button::with_label("Thêm máy in");
+    add_btn.add_css_class("suggested-action");
+    add_row.append(&name_entry);
+    add_row.append(&uri_entry);
+    add_row.append(&add_btn);
+    add_body.append(&add_row);
+    root.append(&add_card);
+
+    let reload_slot: ReloadSlot = Rc::new(RefCell::new(None));
+    let reload_printers: Rc<dyn Fn()> = Rc::new({
+        let q_box = queues_box.clone();
+        let j_box = jobs_box.clone();
+        let t = toast.clone();
+        let rel_slot = Rc::clone(&reload_slot);
+        move || {
+            let (tx, rx) = async_channel::bounded::<PrintersSnapshot>(1);
+            thread::spawn(move || {
+                let _ = tx.send_blocking(load_printers_snapshot());
+            });
+            let q_b = q_box.clone();
+            let j_b = j_box.clone();
+            let t_a = t.clone();
+            let rel_a = Rc::clone(&rel_slot);
+            glib::spawn_future_local(async move {
+                let Ok(snap) = rx.recv().await else {
+                    return;
+                };
+                while let Some(ch) = q_b.first_child() {
+                    q_b.remove(&ch);
+                }
+                while let Some(ch) = j_b.first_child() {
+                    j_b.remove(&ch);
+                }
+                if !snap.cups_available {
+                    let lbl = gtk4::Label::new(Some("Hệ thống chưa cài CUPS (`lpstat`)."));
+                    lbl.set_halign(gtk4::Align::Start);
+                    lbl.add_css_class("secondary");
+                    q_b.append(&lbl);
+                    return;
+                }
+                if snap.queues.is_empty() {
+                    let lbl = gtk4::Label::new(Some(
+                        "Chưa có máy in nào được thiết lập. Hãy cắm máy in USB (tự nhận Canon CAPT/IPP) hoặc thêm máy in mạng ở dưới.",
+                    ));
+                    lbl.set_halign(gtk4::Align::Start);
+                    lbl.set_wrap(true);
+                    lbl.add_css_class("secondary");
+                    q_b.append(&lbl);
+                } else {
+                    for q in snap.queues {
+                        let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                        row.add_css_class("hw-card");
+                        row.append(&gtk4::Image::from_icon_name("printer-symbolic"));
+
+                        let info = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+                        info.set_hexpand(true);
+                        let title_txt = if q.is_default {
+                            format!("{} (Mặc định)", q.name)
+                        } else {
+                            q.name.clone()
+                        };
+                        let title = gtk4::Label::new(Some(&title_txt));
+                        title.set_halign(gtk4::Align::Start);
+                        title.add_css_class("row-title");
+                        let sub = gtk4::Label::new(Some(&format!(
+                            "{} · {}",
+                            q.state_summary,
+                            if q.uri.is_empty() {
+                                "CUPS"
+                            } else {
+                                q.uri.as_str()
+                            }
+                        )));
+                        sub.set_halign(gtk4::Align::Start);
+                        sub.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                        sub.add_css_class("secondary");
+                        info.append(&title);
+                        info.append(&sub);
+                        row.append(&info);
+
+                        let test_btn = gtk4::Button::with_label("In thử");
+                        test_btn.add_css_class("pill-outline");
+                        {
+                            let qn = q.name.clone();
+                            let t_c = t_a.clone();
+                            test_btn.connect_clicked(move |_| match print_test_page(&qn) {
+                                Ok(_) => {
+                                    add_toast(&t_c, &format!("Đã gửi trang in thử tới {}", qn))
+                                }
+                                Err(e) => add_toast(&t_c, &format!("Lỗi in thử: {}", e)),
+                            });
+                        }
+                        row.append(&test_btn);
+
+                        if !q.is_default {
+                            let def_btn = gtk4::Button::with_label("Đặt mặc định");
+                            def_btn.add_css_class("pill-outline");
+                            let qn = q.name.clone();
+                            let t_c = t_a.clone();
+                            let r_c = Rc::clone(&rel_a);
+                            def_btn.connect_clicked(move |_| match set_default_printer(&qn) {
+                                Ok(()) => {
+                                    add_toast(&t_c, &format!("Đã đặt {} làm máy in mặc định", qn));
+                                    if let Some(cb) = r_c.borrow().as_ref() {
+                                        cb();
+                                    }
+                                }
+                                Err(e) => add_toast(&t_c, &format!("Lỗi: {}", e)),
+                            });
+                            row.append(&def_btn);
+                        }
+
+                        let pause_btn = gtk4::Button::with_label(if q.enabled {
+                            "Tạm dừng"
+                        } else {
+                            "Tiếp tục"
+                        });
+                        pause_btn.add_css_class("pill-outline");
+                        {
+                            let qn = q.name.clone();
+                            let next_en = !q.enabled;
+                            let t_c = t_a.clone();
+                            let r_c = Rc::clone(&rel_a);
+                            pause_btn.connect_clicked(move |_| {
+                                match set_printer_enabled(&qn, next_en) {
+                                    Ok(()) => {
+                                        add_toast(
+                                            &t_c,
+                                            if next_en {
+                                                "Đã tiếp tục nhận lệnh in"
+                                            } else {
+                                                "Đã tạm dừng máy in"
+                                            },
+                                        );
+                                        if let Some(cb) = r_c.borrow().as_ref() {
+                                            cb();
+                                        }
+                                    }
+                                    Err(e) => add_toast(&t_c, &format!("Lỗi: {}", e)),
+                                }
+                            });
+                        }
+                        row.append(&pause_btn);
+
+                        let del_btn = gtk4::Button::with_label("Gỡ");
+                        del_btn.add_css_class("destructive-action");
+                        {
+                            let qn = q.name.clone();
+                            let t_c = t_a.clone();
+                            let r_c = Rc::clone(&rel_a);
+                            del_btn.connect_clicked(move |_| match remove_printer_queue(&qn) {
+                                Ok(()) => {
+                                    add_toast(&t_c, &format!("Đã gỡ máy in {}", qn));
+                                    if let Some(cb) = r_c.borrow().as_ref() {
+                                        cb();
+                                    }
+                                }
+                                Err(e) => add_toast(&t_c, &format!("Lỗi gỡ máy in: {}", e)),
+                            });
+                        }
+                        row.append(&del_btn);
+
+                        q_b.append(&row);
+                    }
+                }
+
+                if snap.jobs.is_empty() {
+                    let lbl = gtk4::Label::new(Some("Không có lệnh in nào đang chờ."));
+                    lbl.set_halign(gtk4::Align::Start);
+                    lbl.add_css_class("secondary");
+                    j_b.append(&lbl);
+                } else {
+                    for job in snap.jobs {
+                        let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                        let lbl = gtk4::Label::new(Some(&format!(
+                            "{} · người dùng {} · {}",
+                            job.job_id,
+                            job.owner,
+                            format_bytes(job.size_bytes)
+                        )));
+                        lbl.set_halign(gtk4::Align::Start);
+                        lbl.set_hexpand(true);
+                        row.append(&lbl);
+                        let cancel_btn = gtk4::Button::with_label("Hủy lệnh");
+                        cancel_btn.add_css_class("destructive-action");
+                        let jid = job.job_id.clone();
+                        let t_c = t_a.clone();
+                        let r_c = Rc::clone(&rel_a);
+                        cancel_btn.connect_clicked(move |_| match cancel_print_job(&jid) {
+                            Ok(()) => {
+                                add_toast(&t_c, &format!("Đã hủy lệnh in {}", jid));
+                                if let Some(cb) = r_c.borrow().as_ref() {
+                                    cb();
+                                }
+                            }
+                            Err(e) => add_toast(&t_c, &format!("Lỗi hủy lệnh: {}", e)),
+                        });
+                        row.append(&cancel_btn);
+                        j_b.append(&row);
+                    }
+                }
+            });
+        }
+    });
+    *reload_slot.borrow_mut() = Some(Rc::clone(&reload_printers));
+
+    {
+        let rel = Rc::clone(&reload_printers);
+        refresh_btn.connect_clicked(move |_| rel());
+    }
+    {
+        let d_box = disc_box.clone();
+        let u_ent = uri_entry.clone();
+        let n_ent = name_entry.clone();
+        let t = toast.clone();
+        scan_btn.connect_clicked(move |btn| {
+            btn.set_sensitive(false);
+            let (tx, rx) = async_channel::bounded::<Vec<DiscoveredPrinter>>(1);
+            thread::spawn(move || {
+                let _ = tx.send_blocking(discover_local_and_network_printers());
+            });
+            let d_b = d_box.clone();
+            let u_e = u_ent.clone();
+            let n_e = n_ent.clone();
+            let t_a = t.clone();
+            let b_a = btn.clone();
+            glib::spawn_future_local(async move {
+                while let Some(ch) = d_b.first_child() {
+                    d_b.remove(&ch);
+                }
+                if let Ok(list) = rx.recv().await {
+                    if list.is_empty() {
+                        add_toast(&t_a, "Không tìm thấy thiết bị máy in mới qua lpinfo.");
+                    } else {
+                        for (idx, item) in list.iter().take(6).enumerate() {
+                            let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                            let lbl =
+                                gtk4::Label::new(Some(&format!("[{}] {}", item.scheme, item.uri)));
+                            lbl.set_halign(gtk4::Align::Start);
+                            lbl.set_hexpand(true);
+                            lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                            lbl.add_css_class("secondary");
+                            let use_btn = gtk4::Button::with_label("Chọn URI");
+                            use_btn.add_css_class("pill-outline");
+                            let uri_val = item.uri.clone();
+                            let u_c = u_e.clone();
+                            let n_c = n_e.clone();
+                            use_btn.connect_clicked(move |_| {
+                                u_c.set_text(&uri_val);
+                                if n_c.text().trim().is_empty() {
+                                    n_c.set_text(&format!("CaramOS_Printer_{}", idx + 1));
+                                }
+                            });
+                            row.append(&lbl);
+                            row.append(&use_btn);
+                            d_b.append(&row);
+                        }
+                        add_toast(&t_a, &format!("Đã dò thấy {} máy in khả dụng", list.len()));
+                    }
+                }
+                b_a.set_sensitive(true);
+            });
+        });
+    }
+    {
+        let n_e = name_entry.clone();
+        let u_e = uri_entry.clone();
+        let t = toast.clone();
+        let rel = Rc::clone(&reload_printers);
+        add_btn.connect_clicked(move |_| {
+            let name = n_e.text().trim().to_string();
+            let uri = u_e.text().trim().to_string();
+            match add_everywhere_printer(&name, &uri) {
+                Ok(()) => {
+                    add_toast(&t, &format!("Đã thêm máy in {}", name));
+                    n_e.set_text("");
+                    u_e.set_text("");
+                    rel();
+                }
+                Err(e) => add_toast(&t, &format!("Không thêm được máy in: {}", e)),
+            }
+        });
+    }
+    reload_printers();
+
+    gtk4::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .vexpand(true)
+        .hexpand(true)
+        .child(&root)
+        .build()
+}
+
 fn build_ui(app: &adw::Application, initial_page: &'static str) -> Rc<dyn Fn(&'static str)> {
     install_caramos_css();
     install_settings_css();
@@ -1568,6 +2272,8 @@ fn build_ui(app: &adw::Application, initial_page: &'static str) -> Rc<dyn Fn(&'s
         &build_storage_page(&window, &toast_overlay),
         Some("storage"),
     );
+    stack.add_named(&build_bluetooth_page(&toast_overlay), Some("bluetooth"));
+    stack.add_named(&build_printers_page(&toast_overlay), Some("printers"));
     stack.add_named(
         &build_startup_and_about_page(&toast_overlay),
         Some("startup"),
@@ -1586,6 +2292,8 @@ fn build_ui(app: &adw::Application, initial_page: &'static str) -> Rc<dyn Fn(&'s
         ("panel", "view-grid-symbolic", "Thanh tác vụ & Cửa sổ"),
         ("performance", "speedometer-symbolic", "Đồ họa & Hiệu năng"),
         ("storage", "drive-harddisk-symbolic", "Ổ đĩa & Dọn dẹp"),
+        ("bluetooth", "bluetooth-active-symbolic", "Bluetooth"),
+        ("printers", "printer-symbolic", "Máy in & Hàng đợi"),
         ("startup", "system-run-symbolic", "Khởi động & Hệ thống"),
     ];
 
@@ -1740,6 +2448,14 @@ mod tests {
         assert_eq!(
             parse_initial_page(&["caramos-settings".into(), "--page=autostart".into()]),
             "startup"
+        );
+        assert_eq!(
+            parse_initial_page(&["caramos-settings".into(), "--page=bluetooth".into()]),
+            "bluetooth"
+        );
+        assert_eq!(
+            parse_initial_page(&["caramos-settings".into(), "--printers".into()]),
+            "printers"
         );
     }
 }

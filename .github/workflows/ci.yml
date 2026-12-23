@@ -2,7 +2,7 @@ name: CaramOS Rust CI, Multi-Edition ISO & Release (Desktop / Education / Server
 
 on:
   push:
-    branches: ["main", "develop"]
+    branches: ["main", "dev", "develop"]
     tags: ["v*"]
   pull_request:
     branches: ["main"]
@@ -219,11 +219,25 @@ jobs:
             ca-certificates curl unzip xz-utils
 
           rm -f /tmp/debian-trixie-keys.asc /tmp/debian-trixie-keyring.gpg
+          ok_dl=true
           for key in archive-key-12.asc archive-key-13.asc archive-key-13-security.asc release-12.asc release-13.asc; do
-            curl -fsSL "https://ftp-master.debian.org/keys/${key}" >> /tmp/debian-trixie-keys.asc
-            echo "" >> /tmp/debian-trixie-keys.asc
+            if curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors --connect-timeout 15 --max-time 45 \
+              "https://ftp-master.debian.org/keys/${key}" >> /tmp/debian-trixie-keys.asc; then
+              echo "" >> /tmp/debian-trixie-keys.asc
+            else
+              ok_dl=false
+              break
+            fi
           done
-          gpg --batch --yes --dearmor -o /tmp/debian-trixie-keyring.gpg /tmp/debian-trixie-keys.asc
+          if [ "${ok_dl}" = "true" ] && [ -s /tmp/debian-trixie-keys.asc ]; then
+            gpg --batch --yes --dearmor -o /tmp/debian-trixie-keyring.gpg /tmp/debian-trixie-keys.asc
+          elif [ -f /usr/share/keyrings/debian-archive-keyring.gpg ]; then
+            echo "::warning::ftp-master.debian.org không phản hồi — dùng dự phòng /usr/share/keyrings/debian-archive-keyring.gpg"
+            cp /usr/share/keyrings/debian-archive-keyring.gpg /tmp/debian-trixie-keyring.gpg
+          else
+            echo "::error::Không tải được khóa Debian 13 và không có debian-archive-keyring cục bộ"
+            exit 1
+          fi
           chmod 644 /tmp/debian-trixie-keyring.gpg
 
       - name: Prepare Experimental Limine Bootloader Binaries

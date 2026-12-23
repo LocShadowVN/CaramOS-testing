@@ -35,7 +35,6 @@ loupe
 glib-networking
 gsettings-desktop-schemas
 gstreamer1.0-plugins-base
-zenity
 cups-pk-helper
 gdm3
 gnome-console
@@ -100,7 +99,6 @@ wireplumber
 pulseaudio-utils
 alsa-utils
 alsa-ucm-conf
-pavucontrol
 gstreamer1.0-plugins-good
 gstreamer1.0-plugins-ugly
 gstreamer1.0-libav
@@ -109,7 +107,8 @@ cups-bsd
 cups-filters
 ipp-usb
 avahi-daemon
-system-config-printer
+# Quản lý máy in dùng bản thuần Rust (caramos-settings --page printers); giữ -udev & -common headless cho nhận diện USB Canon CAPT
+system-config-printer-common
 system-config-printer-udev
 printer-driver-gutenprint
 printer-driver-hpcups

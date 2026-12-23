@@ -90,6 +90,9 @@ fn zero_python_files_and_no_python_invocations_in_captdriver_or_site() {
         "orca",
         "gnome-tweaks",
         "baobab",
+        "system-config-printer",
+        "blueman",
+        "zenity",
     ] {
         assert!(
             !desktop_lines.contains(&bloat),
@@ -105,6 +108,8 @@ fn zero_python_files_and_no_python_invocations_in_captdriver_or_site() {
         "gnome-menus",
         "nautilus",
         "loupe",
+        "system-config-printer-common",
+        "system-config-printer-udev",
     ] {
         assert!(
             desktop_lines.contains(&req),
@@ -148,6 +153,28 @@ fn zero_python_files_and_no_python_invocations_in_captdriver_or_site() {
     )
     .unwrap();
     assert!(server_motd.contains("/usr/local/bin/caramos-server motd"));
+
+    let server_firstboot = fs::read_to_string(root.join(
+        "config/includes.edition/server/usr/lib/systemd/system/caramos-server-firstboot.service",
+    ))
+    .unwrap();
+    assert!(server_firstboot.contains("/usr/local/bin/caramos-server firstboot"));
+
+    let edu_pkgs = fs::read_to_string(root.join("config/packages/education.txt")).unwrap();
+    let edu_lines: Vec<&str> = edu_pkgs
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .collect();
+    for removed_py in ["blueman", "system-config-printer"] {
+        assert!(
+            !edu_lines.contains(&removed_py),
+            "education.txt phải bỏ gói Python/GTK3 '{}' (đã thay bằng caramos-settings Rust)",
+            removed_py
+        );
+    }
+    assert!(edu_lines.contains(&"system-config-printer-udev"));
+    assert!(edu_lines.contains(&"system-config-printer-common"));
 
     // Đảm bảo quy trình đóng gói OTA trong CI giữ 100% tương thích ngược với v0.1.0..v0.1.2-testing.2
     let ci_yml = fs::read_to_string(root.join(".github/workflows/ci.yml")).unwrap();

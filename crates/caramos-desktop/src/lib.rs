@@ -14,8 +14,11 @@
 //! với bảng màu chuẩn Vietnam Linux Family (xanh rừng `#1f4f32`, giấy kem `#f7f3e9`, cam khế `#f59f22`)
 //! và phông chữ Be Vietnam Pro.
 
+pub mod bluetooth;
 pub mod de_settings;
 pub mod deb_pkg;
+pub mod journal_logs;
+pub mod printers;
 pub mod task_monitor;
 
 use libadwaita as adw;
@@ -867,6 +870,42 @@ fn redact_token_with_boundaries(text: &str, token: &str, replacement: &str) -> S
     out
 }
 
+fn redact_secret_tokens(input: &str) -> String {
+    const PREFIXES: &[&str] = &["ghp_", "gho_", "ghu_", "ghs_", "github_pat_"];
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while !rest.is_empty() {
+        let mut earliest: Option<(usize, &str)> = None;
+        for &pfx in PREFIXES {
+            if let Some(pos) = rest.find(pfx) {
+                if earliest.is_none_or(|(best, _)| pos < best) {
+                    earliest = Some((pos, pfx));
+                }
+            }
+        }
+        let Some((pos, pfx)) = earliest else {
+            out.push_str(rest);
+            break;
+        };
+        if let Some(before) = rest.get(..pos) {
+            out.push_str(before);
+        }
+        let after_pfx = rest.get(pos + pfx.len()..).unwrap_or("");
+        let tok_len = after_pfx
+            .bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+            .count();
+        if tok_len >= 12 {
+            out.push_str("<redacted-token>");
+            rest = after_pfx.get(tok_len..).unwrap_or("");
+        } else {
+            out.push_str(pfx);
+            rest = after_pfx;
+        }
+    }
+    out
+}
+
 /// Phiên bản có tham số của `redact_sensitive_log` phục vụ kiểm thử đơn vị và tái sử dụng an toàn.
 /// Chỉ thay theo ranh giới từ/đường dẫn để tên ngắn (như `loc`, `an`) không làm hỏng `locale`, `clock`, `localhost` hay chữ tiếng Việt.
 pub fn redact_sensitive_log_with(
@@ -896,6 +935,7 @@ pub fn redact_sensitive_log_with(
     {
         cleaned = redact_token_with_boundaries(&cleaned, h, "<host>");
     }
+    cleaned = redact_secret_tokens(&cleaned);
     let max_bytes = 20_000;
     if cleaned.len() > max_bytes {
         let mut start = cleaned.len().saturating_sub(max_bytes);

@@ -67,6 +67,8 @@ enum Commands {
     Ota,
     /// In bảng chào đăng nhập SSH/Console thuần Rust (thay thế logic shell trong profile.d)
     Motd,
+    /// Thiết lập lần khởi động đầu tiên cho CaramOS Server (UFW 22/9090, SSH, Cockpit, fail2ban, podman)
+    Firstboot,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -412,6 +414,41 @@ fn run_motd() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn run_firstboot() -> ExitCode {
+    let marker = Path::new("/var/lib/caramos-server-firstboot.done");
+    if marker.exists() {
+        return ExitCode::SUCCESS;
+    }
+    if Path::new("/usr/sbin/ufw").is_file() || Path::new("/usr/bin/ufw").is_file() {
+        for args in [
+            vec!["--force", "default", "deny", "incoming"],
+            vec!["--force", "default", "allow", "outgoing"],
+            vec!["allow", "22/tcp", "comment", "OpenSSH"],
+            vec!["allow", "9090/tcp", "comment", "Cockpit Web UI"],
+            vec!["--force", "enable"],
+        ] {
+            let _ = Command::new("ufw")
+                .env("PATH", SYS_PATH)
+                .args(&args)
+                .status();
+        }
+    }
+    let _ = Command::new("systemctl")
+        .env("PATH", SYS_PATH)
+        .args([
+            "enable",
+            "--now",
+            "ssh.service",
+            "fail2ban.service",
+            "cockpit.socket",
+            "podman.socket",
+        ])
+        .status();
+    let _ = fs::create_dir_all("/var/lib");
+    let _ = fs::write(marker, b"1\n");
+    ExitCode::SUCCESS
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
@@ -459,6 +496,7 @@ fn main() -> ExitCode {
         } => run_backup(action, &repo, &paths),
         Commands::Ota => run_inherit("/usr/local/bin/caramos-ui", &["ota"]),
         Commands::Motd => run_motd(),
+        Commands::Firstboot => run_firstboot(),
     }
 }
 

@@ -99,8 +99,8 @@ firefox-esr-l10n-vi
 flatpak
 network-manager-gnome
 network-manager-l10n
+# Quản lý Bluetooth dùng bản thuần Rust (caramos-settings --page bluetooth thay blueman Python/GTK3)
 bluez
-blueman
 pipewire-audio
 wireplumber
 pulseaudio-utils
@@ -115,7 +115,8 @@ cups-bsd
 cups-filters
 ipp-usb
 avahi-daemon
-system-config-printer
+# Quản lý máy in dùng bản thuần Rust (caramos-settings --page printers); giữ -udev & -common headless cho nhận diện USB Canon CAPT
+system-config-printer-common
 system-config-printer-udev
 printer-driver-gutenprint
 printer-driver-hpcups

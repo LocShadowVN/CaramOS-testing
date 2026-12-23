@@ -1,7 +1,6 @@
 use crate::{
     atomic_write_file, atomic_write_file_mode, copy_directory_tree_overlay, CaramCtlError, Edition,
 };
-use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -50,357 +49,12 @@ fn run_ok(bin: &str, args: &[&str]) -> bool {
         .unwrap_or(false)
 }
 
-/// Giải mã chuỗi đặt trong ngoặc kép của tệp GNU gettext `.po`.
-pub(crate) fn unquote_po_string(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    let inner = trimmed.strip_prefix('"')?.strip_suffix('"')?;
-    let mut out = String::with_capacity(inner.len());
-    let mut chars = inner.chars();
-    while let Some(ch) = chars.next() {
-        if ch == '\\' {
-            match chars.next() {
-                Some('n') => out.push('\n'),
-                Some('t') => out.push('\t'),
-                Some('r') => out.push('\r'),
-                Some('"') => out.push('"'),
-                Some('\\') => out.push('\\'),
-                Some(other) => {
-                    out.push('\\');
-                    out.push(other);
-                }
-                None => out.push('\\'),
-            }
-        } else {
-            out.push(ch);
-        }
-    }
-    Some(out)
-}
-
-/// Đọc bảng dịch `msgid -> msgstr` từ tệp `.po` bằng Rust thuần (bỏ qua mục `fuzzy`).
-pub(crate) fn parse_po_translations(po_text: &str) -> HashMap<String, String> {
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    enum Field {
-        None,
-        MsgCtxt,
-        MsgId,
-        MsgIdPlural,
-        MsgStr,
-    }
-
-    let mut map = HashMap::new();
-    let mut cur_ctx = String::new();
-    let mut has_ctx = false;
-    let mut cur_id = String::new();
-    let mut cur_plural = String::new();
-    let mut has_plural = false;
-    let mut cur_str = String::new();
-    let mut saw_id = false;
-    let mut field = Field::None;
-    let mut fuzzy = false;
-
-    let flush = |map: &mut HashMap<String, String>,
-                 ctx: &mut String,
-                 has_ctx_flag: &mut bool,
-                 id: &mut String,
-                 plural: &mut String,
-                 has_plural_flag: &mut bool,
-                 tr: &mut String,
-                 saw_id_flag: &mut bool,
-                 fuzzy_flag: &mut bool| {
-        if *saw_id_flag && !*fuzzy_flag && !tr.is_empty() {
-            let mut key = if *has_ctx_flag {
-                format!("{}\x04{}", ctx, id)
-            } else {
-                std::mem::take(id)
-            };
-            if *has_plural_flag && !plural.is_empty() {
-                key.push('\0');
-                key.push_str(plural);
-            }
-            map.insert(key, std::mem::take(tr));
-        }
-        ctx.clear();
-        *has_ctx_flag = false;
-        id.clear();
-        plural.clear();
-        *has_plural_flag = false;
-        tr.clear();
-        *saw_id_flag = false;
-        *fuzzy_flag = false;
-    };
-
-    for raw_line in po_text.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() {
-            flush(
-                &mut map,
-                &mut cur_ctx,
-                &mut has_ctx,
-                &mut cur_id,
-                &mut cur_plural,
-                &mut has_plural,
-                &mut cur_str,
-                &mut saw_id,
-                &mut fuzzy,
-            );
-            field = Field::None;
-            continue;
-        }
-        if line.starts_with("#,") && line.contains("fuzzy") {
-            fuzzy = true;
-            continue;
-        }
-        if line.starts_with('#') {
-            continue;
-        }
-        if let Some(rest) = line.strip_prefix("msgctxt ") {
-            if field == Field::MsgStr {
-                flush(
-                    &mut map,
-                    &mut cur_ctx,
-                    &mut has_ctx,
-                    &mut cur_id,
-                    &mut cur_plural,
-                    &mut has_plural,
-                    &mut cur_str,
-                    &mut saw_id,
-                    &mut fuzzy,
-                );
-            }
-            cur_ctx = unquote_po_string(rest).unwrap_or_default();
-            has_ctx = true;
-            field = Field::MsgCtxt;
-        } else if let Some(rest) = line.strip_prefix("msgid ") {
-            if field == Field::MsgStr {
-                flush(
-                    &mut map,
-                    &mut cur_ctx,
-                    &mut has_ctx,
-                    &mut cur_id,
-                    &mut cur_plural,
-                    &mut has_plural,
-                    &mut cur_str,
-                    &mut saw_id,
-                    &mut fuzzy,
-                );
-            }
-            cur_id = unquote_po_string(rest).unwrap_or_default();
-            saw_id = true;
-            field = Field::MsgId;
-        } else if let Some(rest) = line.strip_prefix("msgid_plural ") {
-            cur_plural = unquote_po_string(rest).unwrap_or_default();
-            has_plural = true;
-            field = Field::MsgIdPlural;
-        } else if let Some(rest) = line.strip_prefix("msgstr ") {
-            cur_str = unquote_po_string(rest).unwrap_or_default();
-            field = Field::MsgStr;
-        } else if let Some(rest) = line.strip_prefix("msgstr[0] ") {
-            cur_str = unquote_po_string(rest).unwrap_or_default();
-            field = Field::MsgStr;
-        } else if line.starts_with("msgstr[") {
-            field = Field::None;
-        } else if line.starts_with('"') {
-            if let Some(piece) = unquote_po_string(line) {
-                match field {
-                    Field::MsgCtxt => cur_ctx.push_str(&piece),
-                    Field::MsgId => cur_id.push_str(&piece),
-                    Field::MsgIdPlural => cur_plural.push_str(&piece),
-                    Field::MsgStr => cur_str.push_str(&piece),
-                    Field::None => {}
-                }
-            }
-        }
-    }
-    flush(
-        &mut map,
-        &mut cur_ctx,
-        &mut has_ctx,
-        &mut cur_id,
-        &mut cur_plural,
-        &mut has_plural,
-        &mut cur_str,
-        &mut saw_id,
-        &mut fuzzy,
-    );
-    map
-}
-
-/// Biên dịch bảng dịch sang tệp nhị phân GNU gettext `.mo` chuẩn (`0x950412de` little-endian) bằng Rust thuần.
-/// Luôn giữ/bổ sung tiêu đề MIME UTF-8 (`msgid ""`) để glibc `loadmsgcat` giải mã đúng tiếng Việt và dạng số nhiều.
-pub(crate) fn compile_mo_binary(entries: &HashMap<String, String>) -> Vec<u8> {
-    const DEFAULT_HEADER: &[u8] =
-        b"Content-Type: text/plain; charset=UTF-8\nContent-Transfer-Encoding: 8bit\nPlural-Forms: nplurals=1; plural=0;\n";
-    let mut sorted: BTreeMap<&[u8], &[u8]> = BTreeMap::new();
-    for (k, v) in entries {
-        if !v.is_empty() {
-            sorted.insert(k.as_bytes(), v.as_bytes());
-        }
-    }
-    sorted.entry(b"").or_insert(DEFAULT_HEADER);
-    let count = sorted.len() as u32;
-    let orig_tab_offset: u32 = 28;
-    let trans_tab_offset: u32 = orig_tab_offset.saturating_add(count.saturating_mul(8));
-    let strings_offset: u32 = trans_tab_offset.saturating_add(count.saturating_mul(8));
-
-    let mut orig_tab = Vec::with_capacity((count as usize).saturating_mul(8));
-    let mut trans_tab = Vec::with_capacity((count as usize).saturating_mul(8));
-    let mut pool = Vec::new();
-
-    for &k in sorted.keys() {
-        let off = strings_offset.saturating_add(pool.len() as u32);
-        orig_tab.extend_from_slice(&(k.len() as u32).to_le_bytes());
-        orig_tab.extend_from_slice(&off.to_le_bytes());
-        pool.extend_from_slice(k);
-        pool.push(0);
-    }
-    for &v in sorted.values() {
-        let off = strings_offset.saturating_add(pool.len() as u32);
-        trans_tab.extend_from_slice(&(v.len() as u32).to_le_bytes());
-        trans_tab.extend_from_slice(&off.to_le_bytes());
-        pool.extend_from_slice(v);
-        pool.push(0);
-    }
-
-    let mut out = Vec::with_capacity(28 + orig_tab.len() + trans_tab.len() + pool.len());
-    out.extend_from_slice(&0x9504_12de_u32.to_le_bytes());
-    out.extend_from_slice(&0_u32.to_le_bytes());
-    out.extend_from_slice(&count.to_le_bytes());
-    out.extend_from_slice(&orig_tab_offset.to_le_bytes());
-    out.extend_from_slice(&trans_tab_offset.to_le_bytes());
-    out.extend_from_slice(&0_u32.to_le_bytes());
-    out.extend_from_slice(&0_u32.to_le_bytes());
-    out.extend_from_slice(&orig_tab);
-    out.extend_from_slice(&trans_tab);
-    out.extend_from_slice(&pool);
-    out
-}
-
-/// Chuyển tệp mẫu `.nemo_action.in` (`_Name=...`, `_Comment=...`) thành `.nemo_action` hợp lệ kèm bản dịch tiếng Việt.
-pub(crate) fn render_localized_nemo_action(
-    template: &str,
-    vi_map: &HashMap<String, String>,
-) -> String {
-    let mut out = String::with_capacity(template.len() + 128);
-    for line in template.lines() {
-        if let Some(rest) = line.strip_prefix('_') {
-            if let Some((key, val)) = rest.split_once('=') {
-                let key_t = key.trim();
-                let val_t = val.trim();
-                out.push_str(key_t);
-                out.push('=');
-                out.push_str(val_t);
-                out.push('\n');
-                if let Some(vi_val) = vi_map.get(val_t) {
-                    out.push_str(key_t);
-                    out.push_str("[vi]=");
-                    out.push_str(vi_val);
-                    out.push('\n');
-                }
-                continue;
-            }
-        }
-        out.push_str(line);
-        out.push('\n');
-    }
-    out
-}
-
-fn find_spice_payload_dir(root: &Path, uuid: &str) -> Option<PathBuf> {
-    let action_file = format!("{}.nemo_action", uuid);
-    let action_tpl = format!("{}.nemo_action.in", uuid);
-    WalkDir::new(root)
-        .into_iter()
-        .filter_map(Result::ok)
-        .find(|e| {
-            e.file_type().is_dir()
-                && e.file_name() == uuid
-                && e.path()
-                    .parent()
-                    .and_then(|p| p.file_name())
-                    .map(|n| n == "files")
-                    .unwrap_or(false)
-                && (e.path().join("applet.js").is_file()
-                    || e.path().join("metadata.json").is_file()
-                    || e.path().join(&action_file).is_file()
-                    || e.path().join(&action_tpl).is_file())
-        })
-        .or_else(|| {
-            WalkDir::new(root)
-                .into_iter()
-                .filter_map(Result::ok)
-                .find(|e| {
-                    e.file_type().is_dir()
-                        && e.file_name() == uuid
-                        && (e.path().join("applet.js").is_file()
-                            || e.path().join("metadata.json").is_file()
-                            || e.path().join(&action_file).is_file()
-                            || e.path().join(&action_tpl).is_file())
-                })
-        })
-        .map(|e| e.into_path())
-}
-
-fn find_spice_vi_po(extract_dir: &Path, uuid: &str) -> HashMap<String, String> {
-    for entry in WalkDir::new(extract_dir).into_iter().filter_map(Result::ok) {
-        if !entry.file_type().is_file() {
-            continue;
-        }
-        let path_s = entry.path().to_string_lossy();
-        if path_s.contains(uuid) && matches!(entry.file_name().to_str(), Some("vi.po" | "vi_VN.po"))
-        {
-            if let Ok(raw) = fs::read_to_string(entry.path()) {
-                return parse_po_translations(&raw);
-            }
-        }
-    }
-    HashMap::new()
-}
-
 fn find_dir_containing(root: &Path, rel_child: &str) -> Option<PathBuf> {
     WalkDir::new(root)
         .into_iter()
         .filter_map(Result::ok)
         .find(|e| e.file_type().is_dir() && e.path().join(rel_child).is_file())
         .map(|e| e.into_path())
-}
-
-fn install_spice_from_extracted(
-    extract_dir: &Path,
-    uuid: &str,
-    dst_base: &Path,
-    locale_vi_dir: Option<&Path>,
-) -> Result<bool, CaramCtlError> {
-    let Some(src) = find_spice_payload_dir(extract_dir, uuid) else {
-        return Ok(false);
-    };
-    let dst = dst_base.join(uuid);
-    let _ = fs::remove_dir_all(&dst);
-    let _ = copy_directory_tree_overlay(&src, &dst)?;
-
-    let vi_map = find_spice_vi_po(extract_dir, uuid);
-    if let Some(loc_dir) = locale_vi_dir {
-        if !vi_map.is_empty() {
-            let mo_bytes = compile_mo_binary(&vi_map);
-            let _ = atomic_write_file(&loc_dir.join(format!("{}.mo", uuid)), &mo_bytes);
-        }
-    }
-
-    let template_name = format!("{}.nemo_action.in", uuid);
-    if let Some(tpl) = WalkDir::new(extract_dir)
-        .into_iter()
-        .filter_map(Result::ok)
-        .find(|e| e.file_type().is_file() && e.file_name() == template_name.as_str())
-    {
-        if let Ok(raw_tpl) = fs::read_to_string(tpl.path()) {
-            let rendered = render_localized_nemo_action(&raw_tpl, &vi_map);
-            let _ = atomic_write_file(
-                &dst_base.join(format!("{}.nemo_action", uuid)),
-                rendered.as_bytes(),
-            );
-        }
-    }
-    Ok(true)
 }
 
 fn sync_app_center_brand_icons<W: Write>(work_tmp: &Path, rootfs: &Path, writer: &mut W) {
@@ -863,42 +517,35 @@ pub fn install_caramos_desktop_assets<W: Write>(
     }
 
     if edition == Edition::Education {
+        // Cài 2 hành động chuột phải Nemo thuần Rust (thay thế hoàn toàn Spice .py/.sh tải từ GitHub)
         let nemo_actions = rootfs.join("usr/share/nemo/actions");
         let _ = fs::create_dir_all(&nemo_actions);
-        if let Ok(zip_path) = download_archive(
-            "https://github.com/linuxmint/cinnamon-spices-actions/archive/refs/heads/master.zip",
-            &work_tmp,
-        ) {
-            let ext = work_tmp.join("spices-actions");
-            let _ = fs::create_dir_all(&ext);
-            let zip_s = zip_path.to_string_lossy();
-            let ext_s = ext.to_string_lossy();
-            if run_ok("unzip", &["-qo", zip_s.as_ref(), "-d", ext_s.as_ref()]) {
-                for uuid in [
-                    "copy-path-to-clipboard@claudiux",
-                    "create-desktop-shortcut@anaximeno",
-                ] {
-                    let _ = install_spice_from_extracted(&ext, uuid, &nemo_actions, None)?;
-                }
-            }
-            let _ = fs::remove_file(&zip_path);
-            let _ = fs::remove_dir_all(&ext);
-        }
-
-        #[cfg(unix)]
-        for entry in WalkDir::new(&nemo_actions)
-            .into_iter()
-            .filter_map(Result::ok)
-        {
-            if entry.file_type().is_file()
-                && matches!(
-                    entry.path().extension().and_then(|e| e.to_str()),
-                    Some("py" | "sh")
-                )
-            {
-                let _ = fs::set_permissions(entry.path(), fs::Permissions::from_mode(0o755));
-            }
-        }
+        let copy_path_action = r##"[Nemo Action]
+Name=Sao chép đường dẫn
+Comment=Sao chép đường dẫn tệp/thư mục vào bộ nhớ tạm (CaramOS Rust)
+Exec=/usr/local/bin/caramos-ui nemo-action copy-path %F
+Icon-Name=edit-copy-symbolic
+Selection=notnone
+Extensions=any;
+Quote=double
+"##;
+        let shortcut_action = r##"[Nemo Action]
+Name=Tạo lối tắt ngoài Màn hình nền
+Comment=Tạo biểu tượng lối tắt nhanh trên Màn hình nền (CaramOS Rust)
+Exec=/usr/local/bin/caramos-ui nemo-action create-shortcut %F
+Icon-Name=insert-link-symbolic
+Selection=notnone
+Extensions=any;
+Quote=double
+"##;
+        let _ = atomic_write_file(
+            &nemo_actions.join("caramos-copy-path.nemo_action"),
+            copy_path_action.as_bytes(),
+        );
+        let _ = atomic_write_file(
+            &nemo_actions.join("caramos-create-shortcut.nemo_action"),
+            shortcut_action.as_bytes(),
+        );
 
         let nemo_desktop = rootfs.join("usr/share/applications/nemo.desktop");
         if let Ok(content) = fs::read_to_string(&nemo_desktop) {
@@ -919,55 +566,6 @@ pub fn install_caramos_desktop_assets<W: Write>(
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn po_parser_and_nemo_action_localizer_strip_underscores_and_add_vietnamese() {
-        let po = r#"
-msgid ""
-msgstr "Content-Type: text/plain; charset=UTF-8\n"
-
-msgid "Copy path to clipboard"
-msgstr "Chép đường dẫn vào bộ nhớ tạm"
-
-#, fuzzy
-msgctxt "menu"
-msgid "Open"
-msgstr "Mở sai"
-
-msgctxt "button"
-msgid "Open"
-msgstr "Mở ngay"
-
-msgid "%d item"
-msgid_plural "%d items"
-msgstr[0] "%d mục"
-"#;
-        let map = parse_po_translations(po);
-        assert!(map.get("").is_some_and(|h| h.contains("charset=UTF-8")));
-        assert_eq!(
-            map.get("Copy path to clipboard").map(String::as_str),
-            Some("Chép đường dẫn vào bộ nhớ tạm")
-        );
-        assert!(!map.contains_key("menu\x04Open"));
-        assert_eq!(
-            map.get("button\x04Open").map(String::as_str),
-            Some("Mở ngay")
-        );
-        assert_eq!(
-            map.get("%d item\0%d items").map(String::as_str),
-            Some("%d mục")
-        );
-
-        let mo = compile_mo_binary(&map);
-        assert_eq!(&mo[..4], &0x9504_12de_u32.to_le_bytes());
-        assert!(mo.windows(13).any(|w| w == b"charset=UTF-8"));
-
-        let tpl = "[Nemo Action]\nActive=true\n_Name=Copy path to clipboard\nExec=foo\n";
-        let rendered = render_localized_nemo_action(tpl, &map);
-        assert!(rendered.contains("\nName=Copy path to clipboard\n"));
-        assert!(rendered.contains("\nName[vi]=Chép đường dẫn vào bộ nhớ tạm\n"));
-        assert!(!rendered.contains("_Name="));
-    }
 
     #[test]
     fn calamares_settings_patcher_registers_shellprocess_instance_cleanly() {

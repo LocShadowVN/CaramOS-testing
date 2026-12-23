@@ -7,16 +7,7 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/bin/sh -eu -c '\
-    if command -v ufw >/dev/null 2>&1; then \
-        ufw --force default deny incoming; \
-        ufw --force default allow outgoing; \
-        ufw allow 22/tcp comment "OpenSSH"; \
-        ufw allow 9090/tcp comment "Cockpit Web UI"; \
-        ufw --force enable; \
-    fi; \
-    systemctl enable --now ssh.service fail2ban.service cockpit.socket podman.socket 2>/dev/null || true; \
-    touch /var/lib/caramos-server-firstboot.done'
+ExecStart=/usr/local/bin/caramos-server firstboot
 RemainAfterExit=yes
 
 [Install]
