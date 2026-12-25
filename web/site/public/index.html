@@ -304,12 +304,12 @@
             </div>
             <p>
               Giao diện <strong>XFCE 3 cụm đảo nổi</strong> siêu nhẹ chạy mượt từ <strong>2 GB RAM</strong>,
-              tích hợp sẵn bộ công cụ phòng máy Việt Nam: <strong>Đóng băng ổ đĩa</strong>, <strong>Cài qua mạng LAN</strong> và <strong>Veyon</strong>.
+              tích hợp sẵn bộ công cụ phòng máy Việt Nam: <strong>Đóng băng ổ đĩa</strong>, <strong>Cài qua mạng LAN</strong> và <strong>CaramOS Looks</strong> (Veyon cài 1 chạm trong App Center).
             </p>
             <div class="spec-pills">
               <span class="spec-pill">XFCE Siêu nhẹ</span>
               <span class="spec-pill">RAM ≥ 2 GB</span>
-              <span class="spec-pill">Veyon + Freeze + PXE</span>
+              <span class="spec-pill">Freeze + PXE + Looks</span>
             </div>
             <ul class="check-list">
               <li><strong>Đóng băng ổ đĩa (<code>caramos-freeze</code>)</strong>: bảo vệ máy bằng overlayfs, mở băng 1 lần để cập nhật</li>
@@ -377,7 +377,7 @@
             </div>
             <div class="edu-stat">
               <strong>100% Mở</strong>
-              <span>Đóng băng overlayfs &amp; quản lớp Veyon</span>
+              <span>Đóng băng overlayfs &amp; Veyon 1 chạm</span>
             </div>
             <div class="edu-stat">
               <strong>VI ↔ EN</strong>
@@ -395,7 +395,7 @@
               không cần phần mềm độc quyền, không tốn bản quyền, tương thích cả ext4 &amp; Btrfs:
             </p>
             <ul class="check-list mt-12">
-              <li><strong>Tắt mặc định sau cài đặt:</strong> Giáo viên cài xong phần mềm, cấu hình Veyon và máy in rồi mới bấm 1 nút bật Đóng băng.</li>
+              <li><strong>Tắt mặc định sau cài đặt:</strong> Giáo viên cài xong phần mềm, cài thêm Veyon trong App Center (nếu cần) và cấu hình máy in rồi mới bấm 1 nút bật Đóng băng.</li>
               <li><strong>Khóa quyền quản trị Polkit:</strong> Học sinh không thể tự tắt đóng băng nếu không có mật khẩu giáo viên.</li>
               <li><strong>Mở băng 1 lần để bảo trì:</strong> Chế độ <code>thaw-once</code> cho phép cập nhật OTA hoặc cài thêm app rồi <em>tự động đóng băng lại</em> ở lần khởi động tiếp theo.</li>
               <li><strong>Giữ dữ liệu riêng:</strong> Hỗ trợ gắn phân vùng <code>/data</code> không bị đóng băng để lưu bài thực hành.</li>
@@ -499,7 +499,7 @@
               <span class="badge badge-amber">Trường học &amp; Máy cũ</span>
               <h3>Education (XFCE)</h3>
             </div>
-            <p>XFCE siêu nhẹ · Đóng băng ổ đĩa + Cài LAN + Veyon · RAM ≥ 2 GB</p>
+            <p>XFCE siêu nhẹ · Đóng băng ổ đĩa + Cài LAN + Looks · Veyon cài 1 chạm · RAM ≥ 2 GB</p>
             <div class="edition-footer">
               <span class="iso-meta" id="dl-size-education">Định dạng ISO Hybrid BIOS + UEFI</span>
               <a id="dl-btn-education" class="btn btn-amber btn-sm" href="https://github.com/LocShadowVN/CaramOS-debian/releases" target="_blank" rel="noopener">Tải ISO Education</a>
@@ -599,22 +599,22 @@
             <tbody>
               <tr>
                 <td><strong>Văn phòng (Word, Excel, PowerPoint, PDF)</strong></td>
-                <td>ONLYOFFICE, CHITUP Office, WPS Office, LibreOffice + đủ phông tương thích Microsoft &amp; mẫu chuột phải <em>Tạo mới</em>.</td>
+                <td>ONLYOFFICE, CHITUP Office, WPS Office, LibreOffice + <strong>Hành chính VN 1 chạm</strong> (USB Token PKCS#11/Firefox ESR, chuyển mã TCVN3/VNI ↔ Unicode, mẫu Nghị định 30, <strong>Chuyển dữ liệu từ Windows</strong> chỉ-đọc).</td>
                 <td><span class="badge badge-green">Rất tốt</span></td>
               </tr>
               <tr>
                 <td><strong>Lướt web, Zalo, học trực tuyến, ngân hàng</strong></td>
-                <td>Firefox ESR cài sẵn; Google Chrome, Cốc Cốc, Zalo, Telegram, Zoom cài 1 chạm trong App Center.</td>
+                <td>Firefox ESR cài sẵn; Google Chrome, Cốc Cốc, Zalo, Telegram, Zoom cài 1 chạm trong App Center; đổi nhanh 6 phong cách với <strong>CaramOS Looks</strong>.</td>
                 <td><span class="badge badge-green">Đầy đủ</span></td>
               </tr>
               <tr>
                 <td><strong>Máy in phổ thông tại Việt Nam</strong></td>
-                <td>Cài sẵn driver cho 25 dòng <strong>Canon CAPT (LBP2900/3000/3300...)</strong>, HP, Epson, Brother, Samsung.</td>
+                <td>Cài sẵn driver cho 25 dòng <strong>Canon CAPT (LBP2900/3000/3300...)</strong>, HP, Epson, Brother, Samsung &amp; máy in hóa đơn nhiệt <strong>Xprinter/POS</strong>.</td>
                 <td><span class="badge badge-green">Sẵn sàng</span></td>
               </tr>
               <tr>
                 <td><strong>Phòng máy Tin học trường học</strong></td>
-                <td>Chạy mượt RAM 2 GB, Đóng băng ổ đĩa, Cài LAN PXE, Veyon, Scratch 3, Thonny, GeoGebra, đổi ngôn ngữ Anh/Việt.</td>
+                <td>Chạy mượt RAM 2 GB, Đóng băng ổ đĩa, Cài LAN PXE, Veyon (cài 1 chạm giữ RAM nhẹ), Scratch 3, Thonny, GeoGebra, đổi ngôn ngữ Anh/Việt.</td>
                 <td><span class="badge badge-green">Chuyên biệt</span></td>
               </tr>
               <tr>

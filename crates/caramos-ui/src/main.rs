@@ -1190,6 +1190,57 @@ StartupNotify=true
 StartupWMClass=org.caramos.AccentPicker
 "##,
         ),
+        (
+            "caramos-looks.desktop",
+            r##"[Desktop Entry]
+Type=Application
+Version=1.0
+Name=CaramOS Looks — Đổi giao diện
+GenericName=Chuyển đổi 6 phong cách giao diện CaramOS
+Comment=Đổi nhanh giữa CaramOS mới, CaramOS cổ điển, Windows, macOS, Hyprland và Unity kèm Hoàn tác và .caramos-look
+Exec=/usr/local/bin/caramos-settings --page looks
+Icon=preferences-desktop-theme
+Terminal=false
+Categories=Settings;DesktopSettings;GTK;
+Keywords=looks;theme;style;windows;macos;hyprland;unity;giao dien;phong cach;
+StartupNotify=true
+StartupWMClass=org.caramos.Settings
+"##,
+        ),
+        (
+            "caramos-vn-office.desktop",
+            r##"[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Văn phòng & Chữ ký số VN
+GenericName=Hành chính – Văn phòng Việt Nam 1 chạm
+Comment=Cài đặt & đăng ký USB Token PKCS#11 vào Firefox ESR, chuyển mã TCVN3/VNI sang Unicode và đồng bộ mẫu Nghị định 30
+Exec=/usr/local/bin/caramos-settings --page office
+Icon=x-office-document
+Terminal=false
+Categories=Office;Utility;Settings;GTK;
+Keywords=chu ky so;usb token;pkcs11;tcvn3;vni;unicode;nghi dinh 30;van phong;
+StartupNotify=true
+StartupWMClass=org.caramos.Settings
+"##,
+        ),
+        (
+            "caramos-windows-transfer.desktop",
+            r##"[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Chuyển dữ liệu từ Windows
+GenericName=Nhập dữ liệu an toàn từ phân vùng Windows NTFS
+Comment=Quét ổ Windows (chỉ-đọc, phát hiện BitLocker) và chép Tài liệu, Ảnh, Zalo, Phông chữ & Dấu trang sang CaramOS
+Exec=/usr/local/bin/caramos-settings --page migrate
+Icon=drive-removable-media
+Terminal=false
+Categories=System;Utility;GTK;
+Keywords=windows;transfer;migrate;ntfs;bitlocker;chuyen du lieu;sao luu;
+StartupNotify=true
+StartupWMClass=org.caramos.Settings
+"##,
+        ),
     ];
     for (name, body) in desktop_files {
         atomic_write_bytes_with_mode(&apps_dir.join(name), body.as_bytes(), 0o644)?;

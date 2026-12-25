@@ -515,21 +515,83 @@ fn stream_file_response(
     }
 }
 
+const MAX_HTTP_HEADER_BYTES: usize = 8192;
+const MAX_HTTP_HEADER_LINES: usize = 32;
+
+fn read_bounded_http_request<R: Read>(
+    reader: &mut BufReader<R>,
+) -> Result<Option<(String, Option<String>)>, ()> {
+    let mut total_bytes = 0usize;
+    let mut req_line = String::new();
+    match reader.read_line(&mut req_line) {
+        Ok(0) => return Ok(None),
+        Ok(n) => {
+            total_bytes = total_bytes.saturating_add(n);
+            if total_bytes > MAX_HTTP_HEADER_BYTES {
+                return Err(());
+            }
+        }
+        Err(_) => return Ok(None),
+    }
+
+    let mut range_hdr: Option<String> = None;
+    let mut header_count = 0usize;
+    loop {
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(0) => break,
+            Ok(n) => {
+                total_bytes = total_bytes.saturating_add(n);
+                if total_bytes > MAX_HTTP_HEADER_BYTES {
+                    return Err(());
+                }
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    break;
+                }
+                header_count = header_count.saturating_add(1);
+                if header_count > MAX_HTTP_HEADER_LINES {
+                    return Err(());
+                }
+                if let Some((k, v)) = trimmed.split_once(':') {
+                    if k.trim().eq_ignore_ascii_case("range") {
+                        range_hdr = Some(v.trim().to_string());
+                    }
+                }
+            }
+            Err(_) => return Ok(None),
+        }
+    }
+    Ok(Some((req_line, range_hdr)))
+}
+
 fn handle_http_client(mut stream: TcpStream, ctx: Arc<HttpContext>) {
     let peer = stream
         .peer_addr()
         .map(|a| a.ip().to_string())
         .unwrap_or_else(|_| "unknown".to_string());
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
 
-    let mut reader = BufReader::new(match stream.try_clone() {
-        Ok(s) => s,
+    let limited = match stream.try_clone() {
+        Ok(s) => s.take((MAX_HTTP_HEADER_BYTES + 1) as u64),
         Err(_) => return,
-    });
-    let mut req_line = String::new();
-    if reader.read_line(&mut req_line).is_err() {
-        return;
-    }
+    };
+    let mut reader = BufReader::new(limited);
+    let (req_line, range_hdr) = match read_bounded_http_request(&mut reader) {
+        Ok(Some(parsed)) => parsed,
+        Ok(None) => return,
+        Err(()) => {
+            write_text_response(
+                &mut stream,
+                "431 Request Header Fields Too Large",
+                "text/plain",
+                b"Request Header Fields Too Large\n",
+                false,
+            );
+            return;
+        }
+    };
     let mut parts = req_line.split_whitespace();
     let method = parts.next().unwrap_or("");
     let path = parts.next().unwrap_or("/");
@@ -544,25 +606,6 @@ fn handle_http_client(mut stream: TcpStream, ctx: Arc<HttpContext>) {
         return;
     }
     let head_only = method == "HEAD";
-
-    let mut range_hdr: Option<String> = None;
-    loop {
-        let mut line = String::new();
-        match reader.read_line(&mut line) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    break;
-                }
-                if let Some((k, v)) = trimmed.split_once(':') {
-                    if k.trim().eq_ignore_ascii_case("range") {
-                        range_hdr = Some(v.trim().to_string());
-                    }
-                }
-            }
-        }
-    }
 
     ctx.requests_served.fetch_add(1, Ordering::Relaxed);
     let clean_path = path.split('?').next().unwrap_or(path);
@@ -990,5 +1033,26 @@ mod tests {
         assert_eq!(parse_http_range("bytes=1500-2000", 1000), None);
         assert!(validate_lab_prefix("phongmay-").is_ok());
         assert!(validate_lab_prefix("bad;cmd").is_err());
+    }
+
+    #[test]
+    fn http_header_parser_enforces_size_and_line_limits() {
+        let ok_req = b"GET /boot.ipxe HTTP/1.1\r\nHost: 192.168.1.10\r\nRange: bytes=0-9\r\n\r\n";
+        let mut r = BufReader::new(&ok_req[..]);
+        let (line, range) = read_bounded_http_request(&mut r).unwrap().unwrap();
+        assert!(line.starts_with("GET /boot.ipxe"));
+        assert_eq!(range.as_deref(), Some("bytes=0-9"));
+
+        let mut too_many = String::from("GET /api/status HTTP/1.1\r\n");
+        for i in 0..40 {
+            too_many.push_str(&format!("X-H-{}: v\r\n", i));
+        }
+        too_many.push_str("\r\n");
+        let mut r2 = BufReader::new(too_many.as_bytes());
+        assert!(read_bounded_http_request(&mut r2).is_err());
+
+        let too_big = format!("GET /{} HTTP/1.1\r\n\r\n", "a".repeat(9000));
+        let mut r3 = BufReader::new(too_big.as_bytes());
+        assert!(read_bounded_http_request(&mut r3).is_err());
     }
 }

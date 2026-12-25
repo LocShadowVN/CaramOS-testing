@@ -26,8 +26,8 @@
 
 | Phiên bản (`EDITION`) | Môi trường | Trình cài đặt | Đối tượng & điểm nổi bật |
 |---|---|---|---|
-| `desktop` | **GNOME Wayland** (`gdm3`) | Calamares Qt6 (XWayland) | Máy cá nhân & văn phòng hiện đại: thanh tác vụ 3 đảo nổi thích ứng Sáng/Tối (`dash-to-panel` + `caramos-shell@caramos`), `kimpanel` + Fcitx5 Lotus `text-input-v3`, mẫu tài liệu Office, **Việt Nam mỗi ngày**, **Tùy biến & Phân tích ổ đĩa thuần Rust (`caramos-settings` thay `gnome-tweaks` & `baobab`)**, **Trình quản lý tác vụ (`caramos-task-manager`)** & `simple-scan`. |
-| `education` | **XFCE 3 cụm đảo** (`lightdm`) | Calamares Qt6 | Máy cấu hình thấp (RAM 2 GB) & phòng máy trường học: **Đóng băng ổ đĩa (`caramos-freeze` overlayfs)**, **Cài đặt đồng loạt qua mạng LAN (`caramos-netboot` Proxy-DHCP)**, **Veyon**, *Khôi phục giao diện CaramOS* và chuyển đổi nhanh *Tiếng Việt ↔ Tiếng Anh (SGK Tin học)*. |
+| `desktop` | **GNOME Wayland** (`gdm3`) | Calamares Qt6 (XWayland) | Máy cá nhân & văn phòng hiện đại: thanh tác vụ 3 đảo nổi thích ứng Sáng/Tối, **CaramOS Looks (6 phong cách + Hoàn tác + `.caramos-look`)**, **Hành chính – Văn phòng VN 1 chạm** (USB Token PKCS#11/Firefox ESR, chuyển mã TCVN3/VNI ↔ Unicode, mẫu Nghị định 30, máy in Xprinter/POS), **Chuyển dữ liệu từ Windows (chỉ-đọc, phát hiện BitLocker)**, `caramos-settings` & `caramos-task-manager` thuần Rust. |
+| `education` | **XFCE 3 cụm đảo** (`lightdm`) | Calamares Qt6 | Máy cấu hình thấp (RAM 2 GB) & phòng máy trường học: **Đóng băng ổ đĩa (`caramos-freeze` overlayfs)**, **Cài đặt đồng loạt qua mạng LAN (`caramos-netboot` Proxy-DHCP)**, **CaramOS Looks**, **Veyon (cài 1 chạm trong App Center để giữ RAM nhẹ)**, *Khôi phục giao diện CaramOS* và chuyển đổi nhanh *Tiếng Việt ↔ Tiếng Anh (SGK Tin học)*. |
 | `server` | **Headless Debian 13** (0 gói GUI) | **`caramos-server-install`** (TUI thuần Rust) | Máy chủ & hạ tầng doanh nghiệp: CLI **`caramos-server`**, OpenSSH hardened (tự sinh khóa riêng), UFW, fail2ban, **Cockpit Web UI (`:9090`) + Podman**, WireGuard, Restic, SMART/NVMe và máy chủ phát cài LAN PXE (`caramos-netboot`). |
 
 ---
@@ -40,7 +40,7 @@
   - Tự chuyển `GSK_RENDERER=cairo` trên máy thiếu GPU phần cứng hoặc RAM ≤ 8.5 GiB để tránh lỗi OpenGL và tiết kiệm RAM.
   - `caramos-sound-level` bảo vệ mức âm lượng PipeWire cho loa HDMI/USB, tránh nhảy 100% âm lượng khi khởi động.
   - Terminal Ghostty tự chuyển mượt sang `gnome-console` (`kgx`) hoặc `xfce4-terminal` trên iGPU đời cũ không đủ chuẩn OpenGL (hỗ trợ cả Wayland `eglinfo` & X11 `glxinfo`).
-  - Hỗ trợ máy in USB phổ thông & 25 dòng **Canon CAPT** (bao gồm **LBP2900/LBP3000** mã nguồn mở).
+  - Hỗ trợ máy in USB phổ thông, máy in hóa đơn nhiệt **Xprinter/POS**, **USB Token chữ ký số (CCID/PKCS#11)** & 25 dòng **Canon CAPT** (bao gồm **LBP2900/LBP3000** mã nguồn mở).
 - **Cập nhật OTA thông minh & Trang web tĩnh Cloudflare Pages:**
   - Tự tách gói OTA riêng cho từng phiên bản (`/etc/caramos-edition`), kiểm tra SHA-256 nghiêm ngặt và không bao giờ ghi đè chéo giữa các bản.
   - Trang web giới thiệu tĩnh tại [web/site/](web/site/README.md) và Cổng Báo lỗi tại [web/report-portal/](web/report-portal/README.md) sẵn sàng triển khai miễn phí trên **Cloudflare Pages**.

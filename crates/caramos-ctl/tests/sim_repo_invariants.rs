@@ -283,4 +283,13 @@ fn all_config_desktop_files_and_shell_scripts_are_valid() {
     }
     assert!(desktop_count >= 5);
     assert!(sh_count >= 1);
+
+    let nd30_docx = root.join(
+        "config/includes.chroot/usr/share/caramos/templates/vi/Công văn hành chính (NĐ30).docx",
+    );
+    let nd30_bytes = fs::read(&nd30_docx).expect("thiếu mẫu Công văn hành chính (NĐ30).docx");
+    assert!(
+        nd30_bytes.len() > 1000 && nd30_bytes.starts_with(b"PK\x03\x04"),
+        "mẫu NĐ30 phải là tệp OOXML ZIP hợp lệ"
+    );
 }

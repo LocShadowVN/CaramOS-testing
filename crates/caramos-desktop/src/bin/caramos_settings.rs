@@ -25,20 +25,36 @@ use caramos_desktop::de_settings::{
     set_panel_align_left, set_panel_size, set_power_profile, set_window_behavior, spawn_detached,
     user_home, DesktopKind, DirUsageScan, GraphicsOverrideMode, ACCENT_PRESETS, FONT_FAMILIES,
 };
+use caramos_desktop::looks::{
+    apply_look_profile, capture_current_look_profile, export_look_file, has_undo_look,
+    import_look_file, preset_profile, undo_last_look, LookPresetId,
+};
 use caramos_desktop::task_monitor::{
     empty_user_trash, format_bytes, list_startup_apps, run_memory_compact_privileged,
     set_startup_app_enabled,
 };
+use caramos_desktop::vn_office::{
+    convert_text_file_to_unicode, convert_vietnamese_text, inspect_smartcard_status,
+    register_opensc_in_firefox_profiles, resolve_user_templates_dir, sync_nd30_templates_to_user,
+    VnConvertMode, VN_ADMIN_APT_PACKAGES,
+};
+use caramos_desktop::win_migrate::{
+    copy_selected_categories, discover_windows_users_in, discover_windows_volumes,
+    mount_ntfs_readonly, scan_windows_profile_categories, MigrateCategory, MigrateCategorySummary,
+    MigrateProgress, MigrateResult, WindowsVolumeStatus,
+};
 use caramos_desktop::{
     apply_gtk_renderer_guard, build_caramos_logo_image, install_caramos_css, read_caramos_version,
 };
-use gtk4::glib;
+use gtk4::{gio, glib};
 use libadwaita as adw;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::env;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode, Stdio};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::thread;
 
 const APP_ID: &str = "org.caramos.Settings";
@@ -161,7 +177,10 @@ fn parse_initial_page(args: &[String]) -> &'static str {
 
 fn normalize_page_name(raw: &str) -> &'static str {
     match raw.trim().to_ascii_lowercase().as_str() {
+        "looks" | "style" | "styles" | "preset" | "presets" => "looks",
         "panel" | "taskbar" | "window" => "panel",
+        "office" | "vn-office" | "token" | "tcvn" | "font" | "signature" => "office",
+        "migrate" | "windows" | "transfer" => "migrate",
         "performance" | "graphics" | "gpu" => "performance",
         "storage" | "disk" | "disks" | "cleaner" => "storage",
         "startup" | "autostart" | "system" => "startup",
@@ -1524,6 +1543,1095 @@ fn build_startup_and_about_page(toast: &adw::ToastOverlay) -> gtk4::ScrolledWind
         .build()
 }
 
+fn build_looks_page(
+    window: &adw::ApplicationWindow,
+    toast: &adw::ToastOverlay,
+    de: DesktopKind,
+) -> gtk4::ScrolledWindow {
+    let scroll = gtk4::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .vexpand(true)
+        .build();
+    let clamp = adw::Clamp::builder()
+        .maximum_size(820)
+        .margin_start(22)
+        .margin_end(22)
+        .margin_top(20)
+        .margin_bottom(28)
+        .build();
+    let vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 16);
+
+    let (mode_card, mode_body) = make_section_card(
+        "CaramOS Looks — Đổi giao diện toàn hệ thống",
+        "Chọn 1 trong 6 phong cách quen thuộc (đồng bộ cả GNOME và XFCE 3 đảo). Mọi thay đổi đều lưu bản sao lưu để Hoàn tác tức thì.",
+    );
+    let cur = read_appearance_state(de);
+    let (dark_row, dark_sw) = make_switch_row(
+        "Áp dụng kèm chế độ tối (Dark mode)",
+        "Tự động kết hợp chế độ Sáng / Tối khi bấm Áp dụng bất kỳ phong cách nào bên dưới.",
+        cur.is_dark,
+    );
+    mode_body.append(&dark_row);
+
+    let actions = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let undo_btn = gtk4::Button::with_label("Hoàn tác");
+    undo_btn.add_css_class("pill-outline");
+    undo_btn.set_sensitive(has_undo_look(&user_home()));
+    let export_btn = gtk4::Button::with_label("Xuất .caramos-look...");
+    export_btn.add_css_class("pill-outline");
+    let import_btn = gtk4::Button::with_label("Nhập .caramos-look...");
+    import_btn.add_css_class("pill-outline");
+    let reset_btn = gtk4::Button::with_label("Khôi phục mặc định CaramOS");
+    reset_btn.add_css_class("pill-outline");
+    actions.append(&undo_btn);
+    actions.append(&export_btn);
+    actions.append(&import_btn);
+    actions.append(&reset_btn);
+    mode_body.append(&actions);
+    vbox.append(&mode_card);
+
+    let grid = gtk4::FlowBox::new();
+    grid.set_max_children_per_line(2);
+    grid.set_min_children_per_line(1);
+    grid.set_column_spacing(12);
+    grid.set_row_spacing(12);
+    grid.set_selection_mode(gtk4::SelectionMode::None);
+    grid.set_homogeneous(true);
+
+    let busy = Rc::new(Cell::new(false));
+    for preset in LookPresetId::ALL {
+        let card = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+        card.add_css_class("app-card");
+
+        let top = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+        let dot = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        dot.add_css_class("cs-swatch-dot");
+        let css_p = gtk4::CssProvider::new();
+        css_p.load_from_string(&format!(
+            ".cs-look-dot-{} {{ background-color: {}; }}",
+            preset.slug(),
+            preset.preview_accent()
+        ));
+        if let Some(display) = gtk4::gdk::Display::default() {
+            gtk4::style_context_add_provider_for_display(
+                &display,
+                &css_p,
+                gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            );
+        }
+        dot.add_css_class(&format!("cs-look-dot-{}", preset.slug()));
+        top.append(&dot);
+
+        let title = gtk4::Label::new(Some(preset.title()));
+        title.add_css_class("row-title");
+        title.set_halign(gtk4::Align::Start);
+        title.set_hexpand(true);
+        top.append(&title);
+        card.append(&top);
+
+        let desc = gtk4::Label::new(Some(preset.subtitle()));
+        desc.set_halign(gtk4::Align::Start);
+        desc.set_wrap(true);
+        desc.set_xalign(0.0);
+        desc.set_vexpand(true);
+        desc.add_css_class("secondary");
+        card.append(&desc);
+
+        let apply_btn = gtk4::Button::with_label("Áp dụng");
+        apply_btn.add_css_class("pill");
+        apply_btn.add_css_class("suggested-action");
+        apply_btn.set_halign(gtk4::Align::Start);
+
+        let sw_c = dark_sw.clone();
+        let toast_c = toast.clone();
+        let undo_c = undo_btn.clone();
+        let busy_c = Rc::clone(&busy);
+        apply_btn.connect_clicked(move |_| {
+            if busy_c.get() {
+                return;
+            }
+            busy_c.set(true);
+            let prof = preset_profile(preset, sw_c.is_active());
+            let (tx, rx) = async_channel::bounded::<Result<(), String>>(1);
+            thread::spawn(move || {
+                let _ = tx.send_blocking(apply_look_profile(&prof, de, true));
+            });
+            let toast_d = toast_c.clone();
+            let undo_d = undo_c.clone();
+            let busy_d = Rc::clone(&busy_c);
+            glib::spawn_future_local(async move {
+                if let Ok(res) = rx.recv().await {
+                    busy_d.set(false);
+                    match res {
+                        Ok(()) => {
+                            undo_d.set_sensitive(has_undo_look(&user_home()));
+                            add_toast(
+                                &toast_d,
+                                &format!("Đã áp dụng phong cách \"{}\".", preset.title()),
+                            );
+                        }
+                        Err(e) => add_toast(&toast_d, &format!("Lỗi áp dụng phong cách: {}", e)),
+                    }
+                }
+            });
+        });
+        card.append(&apply_btn);
+        grid.insert(&card, -1);
+    }
+    vbox.append(&grid);
+
+    {
+        let toast_c = toast.clone();
+        let undo_c = undo_btn.clone();
+        let busy_c = Rc::clone(&busy);
+        undo_btn.connect_clicked(move |_| {
+            if busy_c.get() {
+                return;
+            }
+            busy_c.set(true);
+            let (tx, rx) = async_channel::bounded::<Result<String, String>>(1);
+            thread::spawn(move || {
+                let res = undo_last_look(de).map(|p| p.name);
+                let _ = tx.send_blocking(res);
+            });
+            let toast_d = toast_c.clone();
+            let undo_d = undo_c.clone();
+            let busy_d = Rc::clone(&busy_c);
+            glib::spawn_future_local(async move {
+                if let Ok(res) = rx.recv().await {
+                    busy_d.set(false);
+                    undo_d.set_sensitive(has_undo_look(&user_home()));
+                    match res {
+                        Ok(name) => {
+                            add_toast(&toast_d, &format!("Đã hoàn tác về \"{}\".", name));
+                        }
+                        Err(e) => add_toast(&toast_d, &format!("Không thể hoàn tác: {}", e)),
+                    }
+                }
+            });
+        });
+    }
+
+    {
+        let win_c = window.clone();
+        let toast_c = toast.clone();
+        export_btn.connect_clicked(move |_| {
+            let dlg = gtk4::FileDialog::builder()
+                .title("Lưu tệp phong cách CaramOS")
+                .initial_name("phong-cach.caramos-look")
+                .build();
+            let toast_d = toast_c.clone();
+            dlg.save(Some(&win_c), gio::Cancellable::NONE, move |res| {
+                if let Ok(file) = res {
+                    if let Some(path) = file.path() {
+                        let prof = capture_current_look_profile(de);
+                        match export_look_file(&path, &prof) {
+                            Ok(()) => add_toast(
+                                &toast_d,
+                                &format!("Đã xuất phong cách ra {}", path.display()),
+                            ),
+                            Err(e) => add_toast(&toast_d, &format!("Lỗi xuất tệp: {}", e)),
+                        }
+                    }
+                }
+            });
+        });
+    }
+
+    {
+        let win_c = window.clone();
+        let toast_c = toast.clone();
+        let undo_c = undo_btn.clone();
+        let busy_c = Rc::clone(&busy);
+        import_btn.connect_clicked(move |_| {
+            let dlg = gtk4::FileDialog::builder()
+                .title("Chọn tệp .caramos-look để nhập")
+                .build();
+            let toast_d = toast_c.clone();
+            let undo_d = undo_c.clone();
+            let busy_d = Rc::clone(&busy_c);
+            dlg.open(Some(&win_c), gio::Cancellable::NONE, move |res| {
+                let Ok(file) = res else {
+                    return;
+                };
+                let Some(path) = file.path() else {
+                    return;
+                };
+                if busy_d.get() {
+                    return;
+                }
+                busy_d.set(true);
+                let (tx, rx) = async_channel::bounded::<Result<String, String>>(1);
+                thread::spawn(move || {
+                    let out = import_look_file(&path).and_then(|prof| {
+                        let name = prof.name.clone();
+                        apply_look_profile(&prof, de, true).map(|()| name)
+                    });
+                    let _ = tx.send_blocking(out);
+                });
+                let toast_e = toast_d.clone();
+                let undo_e = undo_d.clone();
+                let busy_e = Rc::clone(&busy_d);
+                glib::spawn_future_local(async move {
+                    if let Ok(r) = rx.recv().await {
+                        busy_e.set(false);
+                        match r {
+                            Ok(name) => {
+                                undo_e.set_sensitive(has_undo_look(&user_home()));
+                                add_toast(&toast_e, &format!("Đã nhập & áp dụng \"{}\".", name));
+                            }
+                            Err(e) => {
+                                add_toast(&toast_e, &format!("Từ chối tệp phong cách: {}", e))
+                            }
+                        }
+                    }
+                });
+            });
+        });
+    }
+
+    {
+        let toast_c = toast.clone();
+        let undo_c = undo_btn.clone();
+        let busy_c = Rc::clone(&busy);
+        reset_btn.connect_clicked(move |_| {
+            if busy_c.get() {
+                return;
+            }
+            busy_c.set(true);
+            let (tx, rx) = async_channel::bounded::<Result<(), String>>(1);
+            thread::spawn(move || {
+                let _ = run_restore_look();
+                let prof = preset_profile(LookPresetId::CaramOs, false);
+                let _ = tx.send_blocking(apply_look_profile(&prof, de, true));
+            });
+            let toast_d = toast_c.clone();
+            let undo_d = undo_c.clone();
+            let busy_d = Rc::clone(&busy_c);
+            glib::spawn_future_local(async move {
+                if let Ok(res) = rx.recv().await {
+                    busy_d.set(false);
+                    undo_d.set_sensitive(has_undo_look(&user_home()));
+                    match res {
+                        Ok(()) => add_toast(&toast_d, "Đã khôi phục phong cách mặc định CaramOS."),
+                        Err(e) => add_toast(&toast_d, &format!("Lỗi khôi phục: {}", e)),
+                    }
+                }
+            });
+        });
+    }
+
+    clamp.set_child(Some(&vbox));
+    scroll.set_child(Some(&clamp));
+    scroll
+}
+
+fn build_vn_office_page(
+    window: &adw::ApplicationWindow,
+    toast: &adw::ToastOverlay,
+) -> gtk4::ScrolledWindow {
+    let scroll = gtk4::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .vexpand(true)
+        .build();
+    let clamp = adw::Clamp::builder()
+        .maximum_size(820)
+        .margin_start(22)
+        .margin_end(22)
+        .margin_top(20)
+        .margin_bottom(28)
+        .build();
+    let vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 16);
+
+    // Thẻ 1: Chữ ký số & USB Token PKCS#11
+    let (sc_card, sc_body) = make_section_card(
+        "Chữ ký số & USB Token Việt Nam (PKCS#11)",
+        "Hỗ trợ Feitian ePass2003, VNPT-CA, Viettel-CA, BKAV-CA, Gemalto, SafeNet trên Firefox ESR và dịch vụ công.",
+    );
+    let sc_status_lbl = gtk4::Label::new(Some("Đang kiểm tra trạng thái pcscd & OpenSC..."));
+    sc_status_lbl.set_halign(gtk4::Align::Start);
+    sc_status_lbl.set_wrap(true);
+    sc_status_lbl.set_xalign(0.0);
+    sc_status_lbl.add_css_class("secondary");
+    sc_body.append(&sc_status_lbl);
+
+    let sc_btns = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let install_sc_btn = gtk4::Button::with_label("Cài đặt bộ Chữ ký số (1 chạm)");
+    install_sc_btn.add_css_class("pill");
+    install_sc_btn.add_css_class("suggested-action");
+    let reg_ff_btn = gtk4::Button::with_label("Đăng ký PKCS#11 vào Firefox ESR");
+    reg_ff_btn.add_css_class("pill-outline");
+    let refresh_sc_btn = gtk4::Button::with_label("Quét lại");
+    refresh_sc_btn.add_css_class("pill-outline");
+    sc_btns.append(&install_sc_btn);
+    sc_btns.append(&reg_ff_btn);
+    sc_btns.append(&refresh_sc_btn);
+    sc_body.append(&sc_btns);
+    vbox.append(&sc_card);
+
+    let scan_sc: Rc<dyn Fn()> = Rc::new({
+        let lbl = sc_status_lbl.clone();
+        let inst_btn = install_sc_btn.clone();
+        move || {
+            lbl.set_text("Đang kiểm tra trạng thái pcscd & OpenSC...");
+            let (tx, rx) = async_channel::bounded::<(String, bool)>(1);
+            thread::spawn(move || {
+                let st = inspect_smartcard_status(&user_home());
+                let summary = format!(
+                    "Gói PKCS#11: {}/{} đã cài{}\n\
+                     Dịch vụ pcscd: {}\n\
+                     Thư viện OpenSC: {}\n\
+                     Đầu đọc / USB Token đang cắm: {}\n\
+                     Hồ sơ Firefox ESR đã đăng ký: {}/{}",
+                    st.installed_packages.len(),
+                    VN_ADMIN_APT_PACKAGES.len(),
+                    if st.missing_packages.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" (thiếu: {})", st.missing_packages.join(", "))
+                    },
+                    if st.pcscd_active {
+                        "Đang hoạt động"
+                    } else {
+                        "Chưa chạy"
+                    },
+                    st.opensc_lib
+                        .as_ref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| "Chưa tìm thấy".to_string()),
+                    if st.readers.is_empty() {
+                        "Chưa thấy thiết bị (cắm USB Token rồi bấm Quét lại)".to_string()
+                    } else {
+                        st.readers.join(" | ")
+                    },
+                    st.firefox_registered,
+                    st.firefox_profiles.len()
+                );
+                let _ = tx.send_blocking((summary, st.packages_ready()));
+            });
+            let lbl_d = lbl.clone();
+            let inst_d = inst_btn.clone();
+            glib::spawn_future_local(async move {
+                if let Ok((text, ready)) = rx.recv().await {
+                    lbl_d.set_text(&text);
+                    inst_d.set_sensitive(!ready);
+                    if ready {
+                        inst_d.set_label("Đã cài đủ bộ Chữ ký số");
+                    } else {
+                        inst_d.set_label("Cài đặt bộ Chữ ký số (1 chạm)");
+                    }
+                }
+            });
+        }
+    });
+    scan_sc();
+
+    {
+        let scan_c = Rc::clone(&scan_sc);
+        refresh_sc_btn.connect_clicked(move |_| scan_c());
+    }
+    {
+        let scan_c = Rc::clone(&scan_sc);
+        let toast_c = toast.clone();
+        let btn_c = install_sc_btn.clone();
+        install_sc_btn.connect_clicked(move |_| {
+            btn_c.set_sensitive(false);
+            let (tx, rx) = async_channel::bounded::<Result<String, String>>(1);
+            thread::spawn(move || {
+                let mut cmd = Command::new("pkexec");
+                cmd.args(["/usr/local/bin/caramos-app-center", "--pkexec-install"]);
+                cmd.args(VN_ADMIN_APT_PACKAGES);
+                let out = cmd.output();
+                let res = match out {
+                    Ok(o) if o.status.success() => {
+                        let rep = register_opensc_in_firefox_profiles(&user_home());
+                        Ok(format!(
+                            "Đã cài bộ Chữ ký số & đăng ký Firefox ESR (mới: {}, có sẵn: {}, lỗi: {}).",
+                            rep.registered.len(),
+                            rep.already_present.len(),
+                            rep.failed.len()
+                        ))
+                    }
+                    Ok(o) if o.status.code() == Some(126) || o.status.code() == Some(127) => {
+                        Err("Đã hủy xác thực quản trị.".to_string())
+                    }
+                    Ok(o) => Err(String::from_utf8_lossy(&o.stderr).trim().to_string()),
+                    Err(e) => Err(format!("Không gọi được pkexec: {}", e)),
+                };
+                let _ = tx.send_blocking(res);
+            });
+            let scan_d = Rc::clone(&scan_c);
+            let toast_d = toast_c.clone();
+            let btn_d = btn_c.clone();
+            glib::spawn_future_local(async move {
+                if let Ok(res) = rx.recv().await {
+                    btn_d.set_sensitive(true);
+                    match res {
+                        Ok(msg) => add_toast(&toast_d, &msg),
+                        Err(e) => add_toast(&toast_d, &format!("Lỗi: {}", e)),
+                    }
+                    scan_d();
+                }
+            });
+        });
+    }
+    {
+        let scan_c = Rc::clone(&scan_sc);
+        let toast_c = toast.clone();
+        reg_ff_btn.connect_clicked(move |_| {
+            let (tx, rx) = async_channel::bounded::<String>(1);
+            thread::spawn(move || {
+                let rep = register_opensc_in_firefox_profiles(&user_home());
+                let msg = if rep.lib_path.is_none() {
+                    "Chưa tìm thấy opensc-pkcs11.so. Hãy bấm \"Cài đặt bộ Chữ ký số\" trước."
+                        .to_string()
+                } else {
+                    format!(
+                        "Firefox ESR: đăng ký mới {}, đã có sẵn {}, lỗi {}.",
+                        rep.registered.len(),
+                        rep.already_present.len(),
+                        rep.failed.len()
+                    )
+                };
+                let _ = tx.send_blocking(msg);
+            });
+            let scan_d = Rc::clone(&scan_c);
+            let toast_d = toast_c.clone();
+            glib::spawn_future_local(async move {
+                if let Ok(msg) = rx.recv().await {
+                    add_toast(&toast_d, &msg);
+                    scan_d();
+                }
+            });
+        });
+    }
+
+    // Thẻ 2: Chuyển mã phông chữ TCVN3 / VNI-Windows ↔ Unicode
+    let (cv_card, cv_body) = make_section_card(
+        "Chuyển mã phông chữ tiếng Việt (TCVN3 / VNI ↔ Unicode)",
+        "Xử lý thuần Rust 100% ngoại tuyến cho tài liệu cơ quan cũ dùng bảng mã .VnTime (TCVN3) hoặc VNI-Windows.",
+    );
+    let mode_dd = gtk4::DropDown::from_strings(&[
+        "Tự động nhận diện → Unicode",
+        "TCVN3 (ABC / .VnTime) → Unicode",
+        "VNI-Windows → Unicode",
+        "Unicode → TCVN3 (ABC)",
+    ]);
+    mode_dd.set_halign(gtk4::Align::Start);
+    cv_body.append(&mode_dd);
+
+    let in_tv = gtk4::TextView::new();
+    in_tv.set_wrap_mode(gtk4::WrapMode::WordChar);
+    let in_scroll = gtk4::ScrolledWindow::builder()
+        .min_content_height(100)
+        .child(&in_tv)
+        .build();
+    in_scroll.set_has_frame(true);
+    cv_body.append(&in_scroll);
+
+    let cv_btns = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let paste_btn = gtk4::Button::with_label("Dán từ Bộ nhớ tạm");
+    paste_btn.add_css_class("pill-outline");
+    let convert_btn = gtk4::Button::with_label("Chuyển mã & Sao chép");
+    convert_btn.add_css_class("pill");
+    convert_btn.add_css_class("suggested-action");
+    let file_btn = gtk4::Button::with_label("Chuyển tệp văn bản (.txt)...");
+    file_btn.add_css_class("pill-outline");
+    cv_btns.append(&paste_btn);
+    cv_btns.append(&convert_btn);
+    cv_btns.append(&file_btn);
+    cv_body.append(&cv_btns);
+
+    let detected_lbl = gtk4::Label::new(Some("Bảng mã phát hiện: —"));
+    detected_lbl.set_halign(gtk4::Align::Start);
+    detected_lbl.add_css_class("secondary");
+    cv_body.append(&detected_lbl);
+
+    let out_tv = gtk4::TextView::new();
+    out_tv.set_editable(false);
+    out_tv.set_wrap_mode(gtk4::WrapMode::WordChar);
+    let out_scroll = gtk4::ScrolledWindow::builder()
+        .min_content_height(100)
+        .child(&out_tv)
+        .build();
+    out_scroll.set_has_frame(true);
+    cv_body.append(&out_scroll);
+    vbox.append(&cv_card);
+
+    let selected_mode = |dd: &gtk4::DropDown| match dd.selected() {
+        1 => VnConvertMode::Tcvn3ToUnicode,
+        2 => VnConvertMode::VniToUnicode,
+        3 => VnConvertMode::UnicodeToTcvn3,
+        _ => VnConvertMode::AutoToUnicode,
+    };
+
+    {
+        let in_buf = in_tv.buffer();
+        paste_btn.connect_clicked(move |_| {
+            if let Some(display) = gtk4::gdk::Display::default() {
+                let buf = in_buf.clone();
+                display
+                    .clipboard()
+                    .read_text_async(gio::Cancellable::NONE, move |res| {
+                        if let Ok(Some(text)) = res {
+                            buf.set_text(&text);
+                        }
+                    });
+            }
+        });
+    }
+    {
+        let in_buf = in_tv.buffer();
+        let out_buf = out_tv.buffer();
+        let dd = mode_dd.clone();
+        let det_lbl = detected_lbl.clone();
+        let toast_c = toast.clone();
+        convert_btn.connect_clicked(move |_| {
+            let text = in_buf
+                .text(&in_buf.start_iter(), &in_buf.end_iter(), false)
+                .to_string();
+            let (enc, converted) = convert_vietnamese_text(&text, selected_mode(&dd));
+            det_lbl.set_text(&format!("Bảng mã phát hiện: {}", enc.display_name()));
+            out_buf.set_text(&converted);
+            if let Some(display) = gtk4::gdk::Display::default() {
+                display.clipboard().set_text(&converted);
+            }
+            add_toast(&toast_c, "Đã chuyển mã và sao chép vào Bộ nhớ tạm.");
+        });
+    }
+    {
+        let win_c = window.clone();
+        let dd = mode_dd.clone();
+        let toast_c = toast.clone();
+        file_btn.connect_clicked(move |_| {
+            let mode = selected_mode(&dd);
+            let dlg = gtk4::FileDialog::builder()
+                .title("Chọn tệp văn bản (.txt) để chuyển mã")
+                .build();
+            let toast_d = toast_c.clone();
+            dlg.open(Some(&win_c), gio::Cancellable::NONE, move |res| {
+                let Ok(file) = res else {
+                    return;
+                };
+                let Some(path) = file.path() else {
+                    return;
+                };
+                let (tx, rx) = async_channel::bounded::<Result<String, String>>(1);
+                thread::spawn(move || {
+                    let r = convert_text_file_to_unicode(&path, mode).map(|(dst, enc)| {
+                        format!("Đã chuyển ({}) → {}", enc.display_name(), dst.display())
+                    });
+                    let _ = tx.send_blocking(r);
+                });
+                let toast_e = toast_d.clone();
+                glib::spawn_future_local(async move {
+                    if let Ok(r) = rx.recv().await {
+                        match r {
+                            Ok(msg) => add_toast(&toast_e, &msg),
+                            Err(e) => add_toast(&toast_e, &format!("Lỗi chuyển tệp: {}", e)),
+                        }
+                    }
+                });
+            });
+        });
+    }
+
+    // Thẻ 3: Mẫu văn bản chuẩn Nghị định 30 & Phông chuẩn
+    let (tpl_card, tpl_body) = make_section_card(
+        "Mẫu văn bản Nghị định 30/2020/NĐ-CP & Bộ phông chuẩn",
+        "Đồng bộ mẫu Công văn hành chính (khổ A4, lề chuẩn NĐ30, Times New Roman) vào menu chuột phải \"Tạo tài liệu mới\".",
+    );
+    let tpl_btns = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let sync_tpl_btn = gtk4::Button::with_label("Đồng bộ mẫu NĐ30 vào ~/Mẫu");
+    sync_tpl_btn.add_css_class("pill-outline");
+    let open_tpl_btn = gtk4::Button::with_label("Mở thư mục ~/Mẫu");
+    open_tpl_btn.add_css_class("pill-outline");
+    let open_ac_btn = gtk4::Button::with_label("Mở App Center (Phông MS / CHITUP)");
+    open_ac_btn.add_css_class("pill-outline");
+    tpl_btns.append(&sync_tpl_btn);
+    tpl_btns.append(&open_tpl_btn);
+    tpl_btns.append(&open_ac_btn);
+    tpl_body.append(&tpl_btns);
+    vbox.append(&tpl_card);
+
+    {
+        let toast_c = toast.clone();
+        sync_tpl_btn.connect_clicked(move |_| match sync_nd30_templates_to_user(&user_home()) {
+            Ok(n) => add_toast(&toast_c, &format!("Đã đồng bộ thêm {} mẫu văn bản mới.", n)),
+            Err(e) => add_toast(&toast_c, &format!("Lỗi đồng bộ mẫu: {}", e)),
+        });
+    }
+    open_tpl_btn.connect_clicked(|_| {
+        let dir = resolve_user_templates_dir(&user_home());
+        let _ = Command::new("xdg-open")
+            .arg(dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+    });
+    open_ac_btn.connect_clicked(|_| {
+        spawn_detached("/usr/local/bin/caramos-app-center", &[]);
+    });
+
+    clamp.set_child(Some(&vbox));
+    scroll.set_child(Some(&clamp));
+    scroll
+}
+
+fn build_windows_migrate_page(
+    window: &adw::ApplicationWindow,
+    toast: &adw::ToastOverlay,
+) -> gtk4::ScrolledWindow {
+    let scroll = gtk4::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .vexpand(true)
+        .build();
+    let clamp = adw::Clamp::builder()
+        .maximum_size(820)
+        .margin_start(22)
+        .margin_end(22)
+        .margin_top(20)
+        .margin_bottom(28)
+        .build();
+    let vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 16);
+
+    let (vol_card, vol_body) = make_section_card(
+        "Chuyển dữ liệu từ Windows (100% chỉ-đọc)",
+        "Tự nhận phân vùng Windows NTFS, cảnh báo BitLocker và sao chép an toàn Tài liệu, Ảnh, Tệp Zalo, Phông chữ & Dấu trang mà không bao giờ sửa ổ Windows.",
+    );
+    let vol_actions = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let rescan_btn = gtk4::Button::with_label("Quét lại ổ đĩa");
+    rescan_btn.add_css_class("pill-outline");
+    let pick_dir_btn = gtk4::Button::with_label("Chọn thư mục thủ công...");
+    pick_dir_btn.add_css_class("pill-outline");
+    vol_actions.append(&rescan_btn);
+    vol_actions.append(&pick_dir_btn);
+    vol_body.append(&vol_actions);
+
+    let volumes_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+    vol_body.append(&volumes_box);
+    vbox.append(&vol_card);
+
+    let (cat_card, cat_body) = make_section_card(
+        "Chọn hạng mục cần chuyển",
+        "Chọn một tài khoản Windows ở trên để kiểm tra số tệp và dung lượng thực tế.",
+    );
+    let selected_lbl = gtk4::Label::new(Some("Chưa chọn tài khoản Windows nguồn."));
+    selected_lbl.set_halign(gtk4::Align::Start);
+    selected_lbl.add_css_class("secondary");
+    cat_body.append(&selected_lbl);
+
+    let cats_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+    cat_body.append(&cats_box);
+
+    let prog_bar = gtk4::ProgressBar::new();
+    prog_bar.set_show_text(true);
+    prog_bar.set_visible(false);
+    cat_body.append(&prog_bar);
+
+    let prog_lbl = gtk4::Label::new(Some(""));
+    prog_lbl.set_halign(gtk4::Align::Start);
+    prog_lbl.set_wrap(true);
+    prog_lbl.set_xalign(0.0);
+    prog_lbl.add_css_class("secondary");
+    cat_body.append(&prog_lbl);
+
+    let mig_btns = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let start_btn = gtk4::Button::with_label("Bắt đầu chuyển dữ liệu (Chỉ đọc)");
+    start_btn.add_css_class("pill");
+    start_btn.add_css_class("suggested-action");
+    start_btn.set_sensitive(false);
+    let cancel_btn = gtk4::Button::with_label("Hủy");
+    cancel_btn.add_css_class("pill-outline");
+    cancel_btn.set_sensitive(false);
+    mig_btns.append(&start_btn);
+    mig_btns.append(&cancel_btn);
+    cat_body.append(&mig_btns);
+    vbox.append(&cat_card);
+
+    type ProfileSelection = Rc<RefCell<Option<(PathBuf, PathBuf)>>>;
+    type CategoryChecks = Rc<RefCell<Vec<(MigrateCategory, gtk4::CheckButton)>>>;
+    type CancelSlot = Rc<RefCell<Option<Arc<AtomicBool>>>>;
+
+    let selected_profile: ProfileSelection = Rc::new(RefCell::new(None));
+    let category_checks: CategoryChecks = Rc::new(RefCell::new(Vec::new()));
+    let cancel_slot: CancelSlot = Rc::new(RefCell::new(None));
+
+    let load_profile: Rc<dyn Fn(PathBuf, PathBuf, String)> = Rc::new({
+        let sel_lbl = selected_lbl.clone();
+        let cats_box = cats_box.clone();
+        let start_btn = start_btn.clone();
+        let sel_prof = Rc::clone(&selected_profile);
+        let cat_checks = Rc::clone(&category_checks);
+        move |win_root: PathBuf, user_dir: PathBuf, label: String| {
+            sel_lbl.set_text(&format!("Đang quét dữ liệu tài khoản \"{}\"...", label));
+            start_btn.set_sensitive(false);
+            while let Some(child) = cats_box.first_child() {
+                cats_box.remove(&child);
+            }
+            cat_checks.borrow_mut().clear();
+            *sel_prof.borrow_mut() = Some((win_root.clone(), user_dir.clone()));
+
+            let (tx, rx) = async_channel::bounded::<Vec<MigrateCategorySummary>>(1);
+            thread::spawn(move || {
+                let _ = tx.send_blocking(scan_windows_profile_categories(&win_root, &user_dir));
+            });
+
+            let sel_lbl_d = sel_lbl.clone();
+            let cats_d = cats_box.clone();
+            let start_d = start_btn.clone();
+            let checks_d = Rc::clone(&cat_checks);
+            glib::spawn_future_local(async move {
+                let Ok(summaries) = rx.recv().await else {
+                    return;
+                };
+                sel_lbl_d.set_text(&format!("Tài khoản nguồn: {}", label));
+                let mut any_found = false;
+                for sum in summaries {
+                    let text = if sum.category == MigrateCategory::BrowserBookmarks {
+                        format!("{} — {} dấu trang", sum.category.title(), sum.file_count)
+                    } else {
+                        format!(
+                            "{} — {} tệp ({})",
+                            sum.category.title(),
+                            sum.file_count,
+                            format_bytes(sum.total_bytes)
+                        )
+                    };
+                    let cb = gtk4::CheckButton::with_label(&text);
+                    cb.set_active(sum.file_count > 0);
+                    cb.set_sensitive(sum.file_count > 0);
+                    cb.set_tooltip_text(Some(sum.category.subtitle()));
+                    if sum.file_count > 0 {
+                        any_found = true;
+                    }
+                    cats_d.append(&cb);
+                    checks_d.borrow_mut().push((sum.category, cb));
+                }
+                start_d.set_sensitive(any_found);
+            });
+        }
+    });
+
+    type VolumeScanSlot = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
+    let scan_volumes_slot: VolumeScanSlot = Rc::new(RefCell::new(None));
+    let scan_volumes: Rc<dyn Fn()> = Rc::new({
+        let vbox_vols = volumes_box.clone();
+        let toast_c = toast.clone();
+        let load_prof = Rc::clone(&load_profile);
+        let slot_self = Rc::clone(&scan_volumes_slot);
+        move || {
+            while let Some(child) = vbox_vols.first_child() {
+                vbox_vols.remove(&child);
+            }
+            vbox_vols.append(&gtk4::Label::new(Some(
+                "Đang quét phân vùng NTFS / BitLocker...",
+            )));
+            let (tx, rx) = async_channel::bounded::<Vec<WindowsVolumeStatus>>(1);
+            thread::spawn(move || {
+                let _ = tx.send_blocking(discover_windows_volumes());
+            });
+            let vbox_d = vbox_vols.clone();
+            let toast_d = toast_c.clone();
+            let load_d = Rc::clone(&load_prof);
+            let slot_d = Rc::clone(&slot_self);
+            glib::spawn_future_local(async move {
+                let Ok(vols) = rx.recv().await else {
+                    return;
+                };
+                while let Some(child) = vbox_d.first_child() {
+                    vbox_d.remove(&child);
+                }
+                if vols.is_empty() {
+                    let lbl = gtk4::Label::new(Some(
+                        "Không phát hiện phân vùng Windows NTFS nào. Bạn có thể bấm \"Chọn thư mục thủ công...\" để trỏ vào ổ cứng ngoài/USB sao lưu.",
+                    ));
+                    lbl.set_wrap(true);
+                    lbl.set_xalign(0.0);
+                    lbl.add_css_class("secondary");
+                    vbox_d.append(&lbl);
+                    return;
+                }
+                for vol in vols {
+                    match vol {
+                        WindowsVolumeStatus::BitLockerLocked {
+                            device,
+                            label,
+                            size_bytes,
+                        } => {
+                            let row = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+                            row.add_css_class("hw-card");
+                            row.add_css_class("hero-card-warning");
+                            let t = gtk4::Label::new(Some(&format!(
+                                "Phân vùng {} ({}) đang khóa BitLocker — {}",
+                                device,
+                                if label.is_empty() {
+                                    "Không nhãn"
+                                } else {
+                                    &label
+                                },
+                                format_bytes(size_bytes)
+                            )));
+                            t.set_halign(gtk4::Align::Start);
+                            t.add_css_class("row-title");
+                            let h = gtk4::Label::new(Some(
+                                "Hãy khởi động vào Windows → Cài đặt → Quyền riêng tư & bảo mật → Mã hóa thiết bị (BitLocker) → Tắt mã hóa, sau đó quay lại CaramOS quét lại.",
+                            ));
+                            h.set_wrap(true);
+                            h.set_xalign(0.0);
+                            h.add_css_class("secondary");
+                            row.append(&t);
+                            row.append(&h);
+                            vbox_d.append(&row);
+                        }
+                        WindowsVolumeStatus::UnmountedNtfs {
+                            device,
+                            label,
+                            size_bytes,
+                        } => {
+                            let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+                            row.add_css_class("hw-card");
+                            let lbl_txt = gtk4::Label::new(Some(&format!(
+                                "Ổ NTFS chưa gắn: {} ({}) — {}",
+                                device,
+                                if label.is_empty() { "Windows" } else { &label },
+                                format_bytes(size_bytes)
+                            )));
+                            lbl_txt.set_hexpand(true);
+                            lbl_txt.set_halign(gtk4::Align::Start);
+                            let m_btn = gtk4::Button::with_label("Gắn chỉ-đọc (an toàn)");
+                            m_btn.add_css_class("pill-outline");
+                            let toast_m = toast_d.clone();
+                            let slot_m = Rc::clone(&slot_d);
+                            m_btn.connect_clicked(move |b| {
+                                b.set_sensitive(false);
+                                let dev = device.clone();
+                                let (mtx, mrx) =
+                                    async_channel::bounded::<Result<PathBuf, String>>(1);
+                                thread::spawn(move || {
+                                    let _ = mtx.send_blocking(mount_ntfs_readonly(&dev));
+                                });
+                                let toast_e = toast_m.clone();
+                                let slot_e = Rc::clone(&slot_m);
+                                let b_e = b.clone();
+                                glib::spawn_future_local(async move {
+                                    if let Ok(r) = mrx.recv().await {
+                                        b_e.set_sensitive(true);
+                                        match r {
+                                            Ok(mp) => {
+                                                add_toast(
+                                                    &toast_e,
+                                                    &format!("Đã gắn chỉ-đọc tại {}", mp.display()),
+                                                );
+                                                if let Some(f) =
+                                                    slot_e.borrow().as_ref().map(Rc::clone)
+                                                {
+                                                    f();
+                                                }
+                                            }
+                                            Err(e) => add_toast(
+                                                &toast_e,
+                                                &format!("Không gắn được NTFS: {}", e),
+                                            ),
+                                        }
+                                    }
+                                });
+                            });
+                            row.append(&lbl_txt);
+                            row.append(&m_btn);
+                            vbox_d.append(&row);
+                        }
+                        WindowsVolumeStatus::Ready {
+                            device,
+                            label,
+                            mount_point,
+                            users,
+                            ..
+                        } => {
+                            let row = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+                            row.add_css_class("hw-card");
+                            let head = gtk4::Label::new(Some(&format!(
+                                "Sẵn sàng: {} ({}) tại {}",
+                                if label.is_empty() { "Windows" } else { &label },
+                                device,
+                                mount_point.display()
+                            )));
+                            head.set_halign(gtk4::Align::Start);
+                            head.add_css_class("row-title");
+                            row.append(&head);
+                            let ubox = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                            for u in users {
+                                let ub = gtk4::Button::with_label(&format!(
+                                    "Chọn tài khoản {}",
+                                    u.username
+                                ));
+                                ub.add_css_class("pill-outline");
+                                let mp_c = mount_point.clone();
+                                let up_c = u.path.clone();
+                                let uname = u.username.clone();
+                                let load_c = Rc::clone(&load_d);
+                                ub.connect_clicked(move |_| {
+                                    load_c(mp_c.clone(), up_c.clone(), uname.clone());
+                                });
+                                ubox.append(&ub);
+                            }
+                            row.append(&ubox);
+                            vbox_d.append(&row);
+                        }
+                    }
+                }
+            });
+        }
+    });
+    *scan_volumes_slot.borrow_mut() = Some(Rc::clone(&scan_volumes));
+    scan_volumes();
+
+    {
+        let scan_c = Rc::clone(&scan_volumes);
+        rescan_btn.connect_clicked(move |_| scan_c());
+    }
+    {
+        let win_c = window.clone();
+        let load_c = Rc::clone(&load_profile);
+        let toast_c = toast.clone();
+        pick_dir_btn.connect_clicked(move |_| {
+            let dlg = gtk4::FileDialog::builder()
+                .title("Chọn thư mục gốc ổ Windows hoặc thư mục người dùng")
+                .build();
+            let load_d = Rc::clone(&load_c);
+            let toast_d = toast_c.clone();
+            dlg.select_folder(Some(&win_c), gio::Cancellable::NONE, move |res| {
+                let Ok(folder) = res else {
+                    return;
+                };
+                let Some(path) = folder.path() else {
+                    return;
+                };
+                let users = discover_windows_users_in(&path);
+                if let Some(first) = users.into_iter().next() {
+                    load_d(path, first.path, first.username);
+                } else {
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "Windows".to_string());
+                    add_toast(&toast_d, "Đang quét trực tiếp thư mục đã chọn.");
+                    load_d(path.clone(), path, name);
+                }
+            });
+        });
+    }
+    {
+        let sel_prof = Rc::clone(&selected_profile);
+        let cat_checks = Rc::clone(&category_checks);
+        let cancel_s = Rc::clone(&cancel_slot);
+        let prog_bar_c = prog_bar.clone();
+        let prog_lbl_c = prog_lbl.clone();
+        let start_c = start_btn.clone();
+        let cancel_c = cancel_btn.clone();
+        let toast_c = toast.clone();
+        start_btn.connect_clicked(move |_| {
+            let Some((win_root, user_dir)) = sel_prof.borrow().clone() else {
+                return;
+            };
+            let chosen: Vec<MigrateCategory> = cat_checks
+                .borrow()
+                .iter()
+                .filter(|(_, cb)| cb.is_active())
+                .map(|(cat, _)| *cat)
+                .collect();
+            if chosen.is_empty() {
+                add_toast(&toast_c, "Vui lòng chọn ít nhất một hạng mục.");
+                return;
+            }
+            let flag = Arc::new(AtomicBool::new(false));
+            *cancel_s.borrow_mut() = Some(Arc::clone(&flag));
+            start_c.set_sensitive(false);
+            cancel_c.set_sensitive(true);
+            prog_bar_c.set_visible(true);
+            prog_bar_c.set_fraction(0.0);
+            prog_lbl_c.set_text("Đang bắt đầu sao chép chỉ-đọc...");
+
+            enum MigEv {
+                Progress(MigrateProgress),
+                Done(MigrateResult),
+            }
+            let (tx, rx) = async_channel::unbounded::<MigEv>();
+            thread::spawn(move || {
+                let res = copy_selected_categories(
+                    &win_root,
+                    &user_dir,
+                    &user_home(),
+                    &chosen,
+                    &flag,
+                    |p| {
+                        let _ = tx.send_blocking(MigEv::Progress(p));
+                    },
+                );
+                let _ = tx.send_blocking(MigEv::Done(res));
+            });
+
+            let pb_d = prog_bar_c.clone();
+            let pl_d = prog_lbl_c.clone();
+            let st_d = start_c.clone();
+            let cn_d = cancel_c.clone();
+            let toast_d = toast_c.clone();
+            let cs_d = Rc::clone(&cancel_s);
+            glib::spawn_future_local(async move {
+                while let Ok(ev) = rx.recv().await {
+                    match ev {
+                        MigEv::Progress(p) => {
+                            let frac = if p.total_files == 0 {
+                                1.0
+                            } else {
+                                (p.done_files as f64 / p.total_files as f64).clamp(0.0, 1.0)
+                            };
+                            pb_d.set_fraction(frac);
+                            pb_d.set_text(Some(&format!("{}/{}", p.done_files, p.total_files)));
+                            pl_d.set_text(&p.current_label);
+                        }
+                        MigEv::Done(r) => {
+                            st_d.set_sensitive(true);
+                            cn_d.set_sensitive(false);
+                            *cs_d.borrow_mut() = None;
+                            let msg = if r.cancelled {
+                                format!(
+                                    "Đã hủy — đã sao chép {} tệp trước khi dừng.",
+                                    r.copied_files
+                                )
+                            } else {
+                                format!(
+                                    "Hoàn tất: sao chép {} tệp ({}), bỏ qua {}, lỗi {}.",
+                                    r.copied_files,
+                                    format_bytes(r.copied_bytes),
+                                    r.skipped_files,
+                                    r.errors.len()
+                                )
+                            };
+                            pl_d.set_text(&msg);
+                            pb_d.set_fraction(1.0);
+                            add_toast(&toast_d, &msg);
+                        }
+                    }
+                }
+            });
+        });
+    }
+    {
+        let cancel_s = Rc::clone(&cancel_slot);
+        cancel_btn.connect_clicked(move |_| {
+            if let Some(flag) = cancel_s.borrow().as_ref() {
+                flag.store(true, Ordering::Relaxed);
+            }
+        });
+    }
+
+    clamp.set_child(Some(&vbox));
+    scroll.set_child(Some(&clamp));
+    scroll
+}
+
 fn build_ui(app: &adw::Application, initial_page: &'static str) -> Rc<dyn Fn(&'static str)> {
     install_caramos_css();
     install_settings_css();
@@ -1559,7 +2667,19 @@ fn build_ui(app: &adw::Application, initial_page: &'static str) -> Rc<dyn Fn(&'s
         &build_appearance_page(&window, &toast_overlay, de),
         Some("appearance"),
     );
+    stack.add_named(
+        &build_looks_page(&window, &toast_overlay, de),
+        Some("looks"),
+    );
     stack.add_named(&build_panel_page(&toast_overlay, de), Some("panel"));
+    stack.add_named(
+        &build_vn_office_page(&window, &toast_overlay),
+        Some("office"),
+    );
+    stack.add_named(
+        &build_windows_migrate_page(&window, &toast_overlay),
+        Some("migrate"),
+    );
     stack.add_named(
         &build_performance_page(&toast_overlay, de),
         Some("performance"),
@@ -1575,7 +2695,7 @@ fn build_ui(app: &adw::Application, initial_page: &'static str) -> Rc<dyn Fn(&'s
 
     let sidebar = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
     sidebar.add_css_class("cs-sidebar");
-    sidebar.set_size_request(230, -1);
+    sidebar.set_size_request(248, -1);
 
     let nav_items: &[(&str, &str, &str)] = &[
         (
@@ -1583,7 +2703,22 @@ fn build_ui(app: &adw::Application, initial_page: &'static str) -> Rc<dyn Fn(&'s
             "preferences-desktop-theme-symbolic",
             "Giao diện & Màu sắc",
         ),
+        (
+            "looks",
+            "applications-graphics-symbolic",
+            "CaramOS Looks (Phong cách)",
+        ),
         ("panel", "view-grid-symbolic", "Thanh tác vụ & Cửa sổ"),
+        (
+            "office",
+            "x-office-document-symbolic",
+            "Văn phòng & Chữ ký số VN",
+        ),
+        (
+            "migrate",
+            "drive-removable-media-symbolic",
+            "Chuyển dữ liệu từ Windows",
+        ),
         ("performance", "speedometer-symbolic", "Đồ họa & Hiệu năng"),
         ("storage", "drive-harddisk-symbolic", "Ổ đĩa & Dọn dẹp"),
         ("startup", "system-run-symbolic", "Khởi động & Hệ thống"),
@@ -1653,7 +2788,7 @@ fn print_help() {
         "CaramOS Settings (caramos-settings) {}\n\
          Trung tâm Tùy biến & Điều khiển thuần Rust cho CaramOS (thay gnome-tweaks & baobab).\n\n\
          CÁCH DÙNG:\n  \
-           caramos-settings [--page appearance|panel|performance|storage|startup]\n  \
+           caramos-settings [--page appearance|looks|panel|office|migrate|performance|storage|startup]\n  \
            caramos-settings --storage\n  \
            caramos-settings --help | --version",
         read_caramos_version()

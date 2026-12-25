@@ -864,6 +864,26 @@ fn build_main_window(
     flatpak_banner.append(&fp_setup_btn);
     browse_inner.append(&flatpak_banner);
 
+    // Vùng chứa thẻ gợi ý Hành chính – Văn phòng VN 1 chạm
+    let vn_admin_card = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+    vn_admin_card.add_css_class("hw-card");
+    let vn_admin_txt = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+    vn_admin_txt.set_hexpand(true);
+    vn_admin_txt.append(&text_label(
+        "Gói Hành chính – Văn phòng Việt Nam (1 chạm)",
+        &["row-title"],
+    ));
+    vn_admin_txt.append(&text_label(
+        "Tự chọn Chữ ký số & USB Token VN (pcscd/OpenSC PKCS#11 + cấu hình Firefox ESR), Phông chữ Microsoft chuẩn và LibreOffice (nếu chưa có bộ văn phòng).",
+        &["dim-label", "secondary"],
+    ));
+    let vn_admin_btn = gtk4::Button::with_label("Chọn gói Hành chính VN");
+    vn_admin_btn.add_css_class("pill-outline");
+    vn_admin_btn.set_valign(gtk4::Align::Center);
+    vn_admin_card.append(&vn_admin_txt);
+    vn_admin_card.append(&vn_admin_btn);
+    browse_inner.append(&vn_admin_card);
+
     // Vùng chứa toàn bộ 6 nhóm ứng dụng trên 1 trang
     let sections_box = gtk4::Box::new(gtk4::Orientation::Vertical, 22);
     browse_inner.append(&sections_box);
@@ -1251,6 +1271,46 @@ fn build_main_window(
     });
 
     let rebuild_slot: RebuildSlot = Rc::new(RefCell::new(None));
+
+    {
+        let state_vn = Rc::clone(&state);
+        let refresh_vn = Rc::clone(&refresh_footer);
+        let rebuild_vn = Rc::clone(&rebuild_slot);
+        let toast_vn = toast_overlay.clone();
+        vn_admin_btn.connect_clicked(move |_| {
+            let added = {
+                let mut st = state_vn.borrow_mut();
+                let mut count = 0usize;
+                for id in ["vn-digital-signature", "ms-fonts"] {
+                    if !st.installed_ids.contains(id) && st.selected_ids.insert(id.to_string()) {
+                        count += 1;
+                    }
+                }
+                let has_office = CARAMOS_APP_CATALOG.iter().any(|e| {
+                    e.category == AppCategory::Office
+                        && (st.installed_ids.contains(e.id) || st.selected_ids.contains(e.id))
+                });
+                if !has_office && st.selected_ids.insert("libreoffice".to_string()) {
+                    count += 1;
+                }
+                count
+            };
+            refresh_vn();
+            if let Some(f) = rebuild_vn.borrow().as_ref().map(Rc::clone) {
+                f();
+            }
+            if added > 0 {
+                toast_vn.add_toast(adw::Toast::new(&format!(
+                    "Đã chọn {} thành phần Hành chính VN — bấm nút Cài ở đáy để cài 1 lần.",
+                    added
+                )));
+            } else {
+                toast_vn.add_toast(adw::Toast::new(
+                    "Máy đã có sẵn hoặc đã chọn đủ gói Hành chính – Văn phòng VN.",
+                ));
+            }
+        });
+    }
 
     let start_worker: WorkerLauncher = Rc::new({
         let app = app.clone();
@@ -3153,6 +3213,26 @@ fn execute_batch_install(entries: Vec<&'static AppEntry>, tx: async_channel::Sen
 
     for deb in temp_debs {
         let _ = fs::remove_file(deb);
+    }
+
+    if succeeded
+        .iter()
+        .any(|name| name == "Chữ ký số & USB Token VN")
+    {
+        if let Some(home) = env::var_os("HOME").map(PathBuf::from) {
+            let report = caramos_desktop::vn_office::register_opensc_in_firefox_profiles(&home);
+            let msg = format!(
+                "PKCS#11 Firefox ESR: đăng ký mới {}, đã có sẵn {}, lỗi {}",
+                report.registered.len(),
+                report.already_present.len(),
+                report.failed.len()
+            );
+            let _ = tx.send_blocking(WorkerEvent::Progress {
+                fraction: 0.54,
+                headline: "Đang cấu hình USB Token cho Firefox ESR...".to_string(),
+                log_line: msg,
+            });
+        }
     }
 
     let ai_total = appimage_entries.len().max(1) as f64;

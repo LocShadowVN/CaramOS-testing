@@ -14,7 +14,7 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
+use tempfile::Builder;
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -524,28 +524,33 @@ pub fn inspect_deb_file(path: &Path) -> Result<DebPackageInfo, String> {
     })
 }
 
-/// Sao chép tệp `.deb` của người dùng vào đường dẫn tạm chuẩn `/tmp/caramos-local-deb-*.deb` (quyền 0644)
-/// để `_apt` và `validate_apt_target` đọc sạch (kể cả khi tệp gốc nằm trên USB/FUSE hoặc đường dẫn tiếng Việt).
+/// Sao chép tệp `.deb` của người dùng vào tệp đệm tạm an toàn `/tmp/caramos-local-deb-XXXXXX.deb`
+/// (tạo nguyên tử `O_CREAT|O_EXCL` chống CWE-377 symlink/TOCTOU, đặt quyền `0644` qua file descriptor
+/// để `_apt` đọc sạch trên cả thư mục FUSE/USB/tên có dấu tiếng Việt mà không nới lỏng `validate_apt_target`).
 pub fn stage_deb_for_pkexec(src: &Path) -> Result<StagedDebFile, String> {
+    let src_meta = fs::symlink_metadata(src)
+        .map_err(|e| format!("Không kiểm tra được tệp nguồn '{}': {}", src.display(), e))?;
+    if !src_meta.file_type().is_file() {
+        return Err("Tệp .deb nguồn phải là tệp thường (không phải symlink/thư mục).".to_string());
+    }
     verify_deb_ar_magic(src)?;
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let dst = PathBuf::from(format!(
-        "/tmp/caramos-local-deb-{}-{}.deb",
-        std::process::id(),
-        nanos
-    ));
+    let mut tmp = Builder::new()
+        .prefix("caramos-local-deb-")
+        .suffix(".deb")
+        .tempfile_in("/tmp")
+        .map_err(|e| format!("Không tạo được tệp đệm an toàn trong /tmp: {}", e))?;
     let mut reader = File::open(src).map_err(|e| format!("Không mở được tệp nguồn: {}", e))?;
-    let mut writer = File::create(&dst).map_err(|e| format!("Không tạo được tệp đệm: {}", e))?;
-    io::copy(&mut reader, &mut writer)
+    io::copy(&mut reader, tmp.as_file_mut())
         .map_err(|e| format!("Lỗi sao chép gói .deb vào vùng đệm: {}", e))?;
-    drop(writer);
     #[cfg(unix)]
     {
-        let _ = fs::set_permissions(&dst, fs::Permissions::from_mode(0o644));
+        tmp.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o644))
+            .map_err(|e| format!("Không đặt được quyền 0644 cho tệp đệm .deb: {}", e))?;
     }
+    let (_file, dst) = tmp
+        .keep()
+        .map_err(|e| format!("Không giữ được tệp đệm .deb: {}", e))?;
     Ok(StagedDebFile { path: dst })
 }
 

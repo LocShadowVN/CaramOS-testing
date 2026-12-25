@@ -227,17 +227,20 @@ fn sync_user_fcitx5_and_terminal_config(home: &Path) {
     }
 }
 
-/// Sao chép bộ mẫu tài liệu Word, Excel, PowerPoint, Văn bản vào `~/Mẫu` (hoặc `~/Templates`)
+/// Sao chép bộ mẫu tài liệu Word, Excel, PowerPoint, Văn bản và Công văn NĐ30 vào `~/Mẫu` (hoặc `~/Templates`)
 /// để menu chuột phải Nemo "Tạo tài liệu mới" hoạt động ngay như trên Windows & CaramOS gốc.
+/// Dùng tệp đánh dấu `templates-nd30-v1` để bổ sung mẫu mới một lần cho người dùng nâng cấp OTA
+/// mà không hồi sinh các tệp người dùng chủ động xóa sau này.
 fn sync_xdg_office_templates(home: &Path) {
     let templates_dir = query_xdg_user_dir("TEMPLATES", "Templates", home);
     let _ = fs::create_dir_all(&templates_dir);
 
+    let marker = home.join(".config/caramos/templates-nd30-v1");
     let already_populated = fs::read_dir(&templates_dir)
         .ok()
         .map(|mut rd| rd.next().is_some())
         .unwrap_or(false);
-    if already_populated {
+    if already_populated && marker.exists() {
         return;
     }
 
@@ -266,13 +269,24 @@ fn sync_xdg_office_templates(home: &Path) {
     if let Ok(rd) = fs::read_dir(src_dir) {
         for entry in rd.flatten() {
             let p = entry.path();
-            if p.is_file() {
-                if let Some(name) = p.file_name() {
-                    let _ = fs::copy(&p, templates_dir.join(name));
+            let is_regular = fs::symlink_metadata(&p)
+                .map(|m| m.file_type().is_file())
+                .unwrap_or(false);
+            if !is_regular {
+                continue;
+            }
+            if let Some(name) = p.file_name() {
+                let dst = templates_dir.join(name);
+                if !already_populated || !dst.exists() {
+                    let _ = fs::copy(&p, &dst);
                 }
             }
         }
     }
+    if let Some(parent) = marker.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(&marker, b"1\n");
 }
 
 pub fn run_apply_theme(force: bool) -> Result<(), CaramUiError> {

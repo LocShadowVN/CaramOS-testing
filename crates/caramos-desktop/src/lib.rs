@@ -16,7 +16,10 @@
 
 pub mod de_settings;
 pub mod deb_pkg;
+pub mod looks;
 pub mod task_monitor;
+pub mod vn_office;
+pub mod win_migrate;
 
 use libadwaita as adw;
 use serde::Deserialize;
@@ -867,6 +870,118 @@ fn redact_token_with_boundaries(text: &str, token: &str, replacement: &str) -> S
     out
 }
 
+fn redact_bearer_and_auth_headers(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (idx, line) in text.split_inclusive('\n').enumerate() {
+        let _ = idx;
+        let trimmed = line.trim_start();
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("authorization:") {
+            let leading = line.len().saturating_sub(trimmed.len());
+            if let Some(prefix) = line.get(..leading) {
+                out.push_str(prefix);
+            }
+            out.push_str("Authorization: <REDACTED_TOKEN>");
+            if line.ends_with('\n') {
+                out.push('\n');
+            }
+            continue;
+        }
+        // Ẩn danh mọi mẫu `Bearer <token>` (không phân biệt hoa/thường cho từ `Bearer`)
+        let mut cursor = 0usize;
+        while let Some(rel) = line
+            .get(cursor..)
+            .and_then(|s| s.to_ascii_lowercase().find("bearer "))
+        {
+            // An toàn khi `rel` khớp trên ASCII; đảm bảo chỉ cắt ở ranh giới UTF-8 hợp lệ
+            let abs = cursor.saturating_add(rel);
+            if !line.is_char_boundary(abs) {
+                break;
+            }
+            let prev_is_word = line
+                .get(..abs)
+                .and_then(|s| s.chars().next_back())
+                .map(char::is_alphanumeric)
+                .unwrap_or(false);
+            let tok_start = abs.saturating_add(7);
+            if !line.is_char_boundary(tok_start) || prev_is_word {
+                let step_end = abs.saturating_add(1);
+                if let Some(chunk) = line.get(cursor..step_end) {
+                    out.push_str(chunk);
+                }
+                cursor = step_end;
+                continue;
+            }
+            if let Some(prefix) = line.get(cursor..abs) {
+                out.push_str(prefix);
+            }
+            let rest = line.get(tok_start..).unwrap_or("");
+            let tok_len = rest
+                .chars()
+                .take_while(|c| {
+                    c.is_ascii_alphanumeric()
+                        || matches!(c, '-' | '_' | '.' | '~' | '+' | '/' | '=')
+                })
+                .map(char::len_utf8)
+                .sum::<usize>();
+            if tok_len >= 6 {
+                out.push_str("Bearer <REDACTED_TOKEN>");
+                cursor = tok_start.saturating_add(tok_len);
+            } else {
+                out.push_str("Bearer ");
+                cursor = tok_start;
+            }
+        }
+        if let Some(tail) = line.get(cursor..) {
+            out.push_str(tail);
+        }
+    }
+    out
+}
+
+/// Ẩn danh các token bí mật phổ biến (GitHub PAT/OAuth/App token, Bearer, Authorization header).
+pub fn redact_secret_tokens(input: &str) -> String {
+    const PREFIXES: &[&str] = &["github_pat_", "ghp_", "gho_", "ghu_", "ghs_"];
+    let mut cur = redact_bearer_and_auth_headers(input);
+    for prefix in PREFIXES {
+        if !cur.contains(prefix) {
+            continue;
+        }
+        let mut out = String::with_capacity(cur.len());
+        let mut idx = 0usize;
+        while let Some(rel) = cur.get(idx..).and_then(|s| s.find(prefix)) {
+            let start = idx.saturating_add(rel);
+            let prev_is_word = cur
+                .get(..start)
+                .and_then(|s| s.chars().next_back())
+                .map(|c| c.is_ascii_alphanumeric() || c == '_')
+                .unwrap_or(false);
+            if let Some(head) = cur.get(idx..start) {
+                out.push_str(head);
+            }
+            let body_start = start.saturating_add(prefix.len());
+            let rest = cur.get(body_start..).unwrap_or("");
+            let body_len = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .map(char::len_utf8)
+                .sum::<usize>();
+            if !prev_is_word && body_len >= 8 {
+                out.push_str("<REDACTED_TOKEN>");
+                idx = body_start.saturating_add(body_len);
+            } else {
+                out.push_str(prefix);
+                idx = body_start;
+            }
+        }
+        if let Some(tail) = cur.get(idx..) {
+            out.push_str(tail);
+        }
+        cur = out;
+    }
+    cur
+}
+
 /// Phiên bản có tham số của `redact_sensitive_log` phục vụ kiểm thử đơn vị và tái sử dụng an toàn.
 /// Chỉ thay theo ranh giới từ/đường dẫn để tên ngắn (như `loc`, `an`) không làm hỏng `locale`, `clock`, `localhost` hay chữ tiếng Việt.
 pub fn redact_sensitive_log_with(
@@ -875,7 +990,7 @@ pub fn redact_sensitive_log_with(
     user: Option<&str>,
     host: Option<&str>,
 ) -> String {
-    let mut cleaned = raw.to_string();
+    let mut cleaned = redact_secret_tokens(raw);
     if let Some(h) = home.map(str::trim).filter(|h| !h.is_empty() && *h != "/") {
         cleaned = cleaned.replace(h, "~");
     }
@@ -1195,14 +1310,15 @@ pub const CARAMOS_APP_CATALOG: &[AppEntry] = &[
         name: "CHITUP Office",
         category: AppCategory::Office,
         icon_name: "x-office-document",
-        summary: "Bộ văn phòng thuần Việt (Văn bản, Bảng tính, Trình chiếu & PDF)",
+        summary: "Bộ văn phòng thuần Việt 4-trong-1 (Văn bản, Bảng tính, Trình chiếu, PDF)",
         pros: &[
-            "Phát triển bởi đội ngũ Việt Nam, tối ưu phông & chuẩn văn bản hành chính",
-            "Miễn phí cho người dùng cá nhân",
+            "Hỗ trợ thể thức văn bản hành chính Nghị định 30, LaTeX & MathType",
+            "Hoạt động ngoại tuyến, phân phối gói AppImage chính thức cho Linux",
+            "Miễn phí cho người dùng cá nhân (mở trực tiếp .docx, .xlsx, .pptx)",
         ],
         cons: &["Cần kích hoạt miễn phí cho 1 máy từ trang chính thức"],
         licence_note: "Miễn phí cá nhân; bản doanh nghiệp theo điều khoản CHITUP.",
-        website: "https://apps.vietnamlinuxfamily.net/",
+        website: "https://chitup.com/",
         flathub_id: None,
         size_mb: 320,
         featured: true,
@@ -1591,6 +1707,36 @@ pub const CARAMOS_APP_CATALOG: &[AppEntry] = &[
         default_selected: false,
         source: InstallSource::Flatpak {
             app_id: "md.obsidian.Obsidian",
+        },
+    },
+    AppEntry {
+        id: "vn-digital-signature",
+        name: "Chữ ký số & USB Token VN",
+        category: AppCategory::EverydayTools,
+        icon_name: "security-high",
+        summary: "Bộ dịch vụ pcscd/OpenSC PKCS#11 cho USB Token ký số & dịch vụ công VN",
+        pros: &[
+            "Hỗ trợ Feitian ePass2003, VNPT-CA, Viettel-CA, BKAV-CA, Gemalto, SafeNet",
+            "Tự bật pcscd & tự đăng ký mô-đun PKCS#11 vào hồ sơ Firefox ESR",
+            "Nhẹ (~12 MB), cài trực tiếp từ kho Debian 13 chính thức",
+        ],
+        cons: &["Cần cắm USB Token vật lý và nhập mã PIN khi ký văn bản/hóa đơn"],
+        licence_note: "Mã nguồn mở (LGPL/BSD), dùng miễn phí.",
+        website: "https://github.com/OpenSC/OpenSC",
+        flathub_id: None,
+        size_mb: 12,
+        featured: true,
+        recommended: false,
+        default_selected: false,
+        source: InstallSource::Apt {
+            packages: &[
+                "pcscd",
+                "libccid",
+                "opensc",
+                "opensc-pkcs11",
+                "libnss3-tools",
+            ],
+            check_pkgs: &["pcscd", "opensc-pkcs11"],
         },
     },
     AppEntry {
@@ -2209,25 +2355,51 @@ pub fn private_download_dir() -> Result<PathBuf, CaramDesktopError> {
 }
 
 pub fn validate_apt_target(arg: &str) -> Result<(), CaramDesktopError> {
-    if arg.is_empty() || arg.len() > 220 || arg.contains("..") || arg.contains('\0') {
+    if arg.is_empty()
+        || arg.len() > 220
+        || arg.contains("..")
+        || arg.contains('\0')
+        || arg.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
         return Err(CaramDesktopError::InvalidTarget {
             arg: arg.to_string(),
-            reason: "Độ dài không hợp lệ hoặc chứa chuỗi leo thang đường dẫn",
+            reason: "Độ dài không hợp lệ hoặc chứa ký tự nguy hiểm / leo thang đường dẫn",
         });
     }
 
     if arg.starts_with('/') {
-        let valid_deb_path = arg.ends_with(".deb")
-            && ((arg.starts_with("/tmp/caramos-") && arg.contains("caramos-"))
-                || (arg.starts_with("/run/user/") && arg.contains("caramos-"))
-                || arg.starts_with("/var/cache/caramos-debs/"))
-            && Path::new(arg).is_file();
-        return if valid_deb_path {
+        let in_allowed_prefix = |s: &str| {
+            s.ends_with(".deb")
+                && (s.starts_with("/tmp/caramos-")
+                    || (s.starts_with("/run/user/") && s.contains("/caramos-"))
+                    || s.starts_with("/var/cache/caramos-debs/"))
+        };
+        if !in_allowed_prefix(arg) {
+            return Err(CaramDesktopError::InvalidTarget {
+                arg: arg.to_string(),
+                reason: "Đường dẫn tệp .deb cục bộ không nằm trong vùng đệm CaramOS hợp lệ",
+            });
+        }
+        let is_regular_file = fs::symlink_metadata(arg)
+            .map(|m| m.file_type().is_file())
+            .unwrap_or(false);
+        if !is_regular_file {
+            return Err(CaramDesktopError::InvalidTarget {
+                arg: arg.to_string(),
+                reason: "Tệp .deb cục bộ không tồn tại hoặc là symlink bị từ chối",
+            });
+        }
+        let canon = fs::canonicalize(arg).map_err(|_| CaramDesktopError::InvalidTarget {
+            arg: arg.to_string(),
+            reason: "Không thể xác minh đường dẫn chuẩn hóa của tệp .deb",
+        })?;
+        let canon_str = canon.to_string_lossy();
+        return if in_allowed_prefix(&canon_str) {
             Ok(())
         } else {
             Err(CaramDesktopError::InvalidTarget {
                 arg: arg.to_string(),
-                reason: "Đường dẫn tệp .deb cục bộ không nằm trong vùng đệm CaramOS hợp lệ",
+                reason: "Đường dẫn thực của tệp .deb nằm ngoài vùng đệm CaramOS hợp lệ",
             })
         };
     }
@@ -2500,6 +2672,21 @@ fn run_apt_get_install_targets_with_flags(
                 .status();
             let _ = Command::new("udevadm")
                 .args(["trigger", "--action=add", "--subsystem-match=usbmisc"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+        let installed_smartcard_pkg = targets
+            .iter()
+            .any(|t| t == "pcscd" || t == "opensc-pkcs11" || t == "libccid");
+        if installed_smartcard_pkg {
+            let _ = Command::new("systemctl")
+                .args(["enable", "--now", "pcscd.socket"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            let _ = Command::new("systemctl")
+                .args(["start", "pcscd.service"])
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status();
@@ -3367,6 +3554,7 @@ pub enum HardwareCategory {
     Webcam,
     Fingerprint,
     Printer,
+    SmartCard,
 }
 
 impl HardwareCategory {
@@ -3380,7 +3568,7 @@ impl HardwareCategory {
         Self::Webcam,
     ];
 
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Wifi,
         Self::Ethernet,
         Self::Graphics,
@@ -3389,6 +3577,7 @@ impl HardwareCategory {
         Self::Webcam,
         Self::Fingerprint,
         Self::Printer,
+        Self::SmartCard,
     ];
 
     pub fn title(self) -> &'static str {
@@ -3401,6 +3590,7 @@ impl HardwareCategory {
             Self::Webcam => "Webcam",
             Self::Fingerprint => "Đầu đọc vân tay",
             Self::Printer => "Máy in",
+            Self::SmartCard => "Chữ ký số / USB Token",
         }
     }
 
@@ -3414,6 +3604,7 @@ impl HardwareCategory {
             Self::Webcam => "camera-web-symbolic",
             Self::Fingerprint => "auth-fingerprint-symbolic",
             Self::Printer => "printer-symbolic",
+            Self::SmartCard => "security-high-symbolic",
         }
     }
 }
@@ -4143,9 +4334,65 @@ pub fn usb_printer_vendor_name(vendor: &str) -> Option<&'static str> {
         "0519" => Some("Star Micronics"),
         "1504" => Some("Bixolon"),
         "1d90" => Some("Citizen"),
+        "0fe6" | "28e9" | "154f" | "6868" | "20d1" => Some("Xprinter / Máy in nhiệt POS"),
         "067b" | "1a86" => Some("Cáp chuyển USB-Parallel (Máy in cũ)"),
         _ => None,
     }
+}
+
+/// Nhận diện hãng/dòng USB Token chữ ký số & đầu đọc thẻ thông minh CCID phổ biến tại Việt Nam.
+pub fn usb_smartcard_vendor_name(vendor: &str, _product: &str) -> Option<&'static str> {
+    let v = vendor.trim().to_ascii_lowercase();
+    match v.as_str() {
+        "096e" => Some("Feitian ePass2003 / VNPT-CA / Viettel-CA / BKAV-CA"),
+        "08e6" => Some("Gemalto SmartCard Token"),
+        "0529" => Some("SafeNet / Thales eToken"),
+        "072f" => Some("ACS CCID SmartCard Reader"),
+        "0a89" => Some("ActivIdentity USB Token"),
+        "04e6" => Some("SCM / Identiv SmartCard Reader"),
+        "2022" | "09c3" => Some("USB Token CA Việt Nam"),
+        _ => None,
+    }
+}
+
+/// Trả về `true` khi thiết bị là đầu đọc thẻ thông minh chuẩn USB CCID (`0b`) hoặc USB Token CA đã biết.
+pub fn is_usb_smartcard_device(
+    vendor: &str,
+    product: &str,
+    dev_class: &str,
+    iface_classes: &[String],
+) -> bool {
+    dev_class.eq_ignore_ascii_case("0b")
+        || iface_classes.iter().any(|c| c.eq_ignore_ascii_case("0b"))
+        || usb_smartcard_vendor_name(vendor, product).is_some()
+}
+
+/// Nhận diện máy in hóa đơn nhiệt Xprinter / ESC-POS (CHỈ được gọi sau khi đã xác nhận class máy in USB `07` hoặc `/dev/usb/lp*`).
+pub fn is_thermal_pos_printer(vendor: &str, product_label: &str) -> bool {
+    let v = vendor.trim().to_ascii_lowercase();
+    if matches!(
+        v.as_str(),
+        "0483"
+            | "0416"
+            | "1fc9"
+            | "0fe6"
+            | "28e9"
+            | "154f"
+            | "6868"
+            | "20d1"
+            | "1504"
+            | "0519"
+            | "1d90"
+    ) {
+        return true;
+    }
+    let lower = product_label.to_ascii_lowercase();
+    [
+        "xprinter", "pos-58", "pos-80", "pos58", "pos80", "thermal", "zywell", "rongta", "hprt",
+        "gprinter", "birch", "bixolon", "receipt",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
 }
 
 pub fn format_usb_device_label(
@@ -4187,54 +4434,65 @@ pub fn recommend_usb_printer_packages(
 ) -> (&'static str, Vec<String>) {
     let vendor_low = vendor.trim().to_ascii_lowercase();
     let lower = product_label.to_ascii_lowercase();
-    let (driver_name, desired): (&str, Vec<&str>) = match vendor_low.as_str() {
-        "03f0" => {
-            let mut pkgs = vec!["printer-driver-hpcups"];
-            let is_zjstream_hp = [
-                "1000",
-                "1005",
-                "1018",
-                "1020",
-                "p1005",
-                "p1006",
-                "p1007",
-                "p1008",
-                "p1505",
-                "m1120",
-                "p1102",
-                "pro p1102",
-            ]
-            .iter()
-            .any(|m| lower.contains(m));
-            if is_zjstream_hp {
-                pkgs.push("printer-driver-foo2zjs");
-            }
-            (
+    let (driver_name, desired): (&str, Vec<&str>) = if is_thermal_pos_printer(&vendor_low, &lower) {
+        (
+            "ESC/POS nhiệt (CUPS)",
+            vec![
+                "cups-filters",
+                "printer-driver-escpr",
+                "printer-driver-gutenprint",
+            ],
+        )
+    } else {
+        match vendor_low.as_str() {
+            "03f0" => {
+                let mut pkgs = vec!["printer-driver-hpcups"];
+                let is_zjstream_hp = [
+                    "1000",
+                    "1005",
+                    "1018",
+                    "1020",
+                    "p1005",
+                    "p1006",
+                    "p1007",
+                    "p1008",
+                    "p1505",
+                    "m1120",
+                    "p1102",
+                    "pro p1102",
+                ]
+                .iter()
+                .any(|m| lower.contains(m));
                 if is_zjstream_hp {
-                    "hpcups / foo2zjs"
-                } else {
-                    "hpcups"
-                },
-                pkgs,
-            )
+                    pkgs.push("printer-driver-foo2zjs");
+                }
+                (
+                    if is_zjstream_hp {
+                        "hpcups / foo2zjs"
+                    } else {
+                        "hpcups"
+                    },
+                    pkgs,
+                )
+            }
+            "04f9" => (
+                "brlaser / gutenprint",
+                vec!["printer-driver-brlaser", "printer-driver-gutenprint"],
+            ),
+            "04b8" => (
+                "escpr / gutenprint",
+                vec!["printer-driver-escpr", "printer-driver-gutenprint"],
+            ),
+            "04e8" | "0924" | "413c" => (
+                "splix / gutenprint",
+                vec!["printer-driver-splix", "printer-driver-gutenprint"],
+            ),
+            "04a9" => ("gutenprint", vec!["printer-driver-gutenprint"]),
+            _ => (
+                "gutenprint / foomatic",
+                vec!["printer-driver-gutenprint", "foomatic-db-compressed-ppds"],
+            ),
         }
-        "04f9" => (
-            "brlaser / gutenprint",
-            vec!["printer-driver-brlaser", "printer-driver-gutenprint"],
-        ),
-        "04b8" => (
-            "escpr / gutenprint",
-            vec!["printer-driver-escpr", "printer-driver-gutenprint"],
-        ),
-        "04e8" | "0924" | "413c" => (
-            "splix / gutenprint",
-            vec!["printer-driver-splix", "printer-driver-gutenprint"],
-        ),
-        "04a9" => ("gutenprint", vec!["printer-driver-gutenprint"]),
-        _ => (
-            "gutenprint / foomatic",
-            vec!["printer-driver-gutenprint", "foomatic-db-compressed-ppds"],
-        ),
     };
 
     let missing: Vec<String> = desired
@@ -4436,6 +4694,7 @@ pub fn detect_usb_peripherals_in(
     let mut cam_found = false;
     let mut fp_found = false;
     let mut seen_printers = HashSet::new();
+    let mut seen_smartcards = HashSet::new();
     let cups_queues = env.cups_queues;
     let usbmisc_paths = collect_usbmisc_printer_sysfs_paths_in(env.sys_usbmisc_dir);
 
@@ -4605,6 +4864,48 @@ pub fn detect_usb_peripherals_in(
                 recommended_packages: if ready { Vec::new() } else { rec },
                 canon_capt_action: CanonCaptAction::None,
             });
+        }
+
+        // 1c. USB Token Chữ ký số & Đầu đọc thẻ thông minh CCID (class 0b hoặc vendor CA Việt Nam)
+        if is_usb_smartcard_device(&vendor, &product, &dev_class, &iface_classes) {
+            let sc_key = match serial.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(ser) => format!("{}:{}:{}", vendor, product, ser.to_ascii_lowercase()),
+                None => format!("{}:{}", vendor, product),
+            };
+            if seen_smartcards.insert(sc_key) {
+                let sc_ready = ["pcscd", "libccid", "opensc", "opensc-pkcs11"]
+                    .iter()
+                    .all(|pkg| installed_debs.contains(*pkg));
+                let sc_name = usb_smartcard_vendor_name(&vendor, &product)
+                    .map(|hint| format!("{} ({})", hint, product_label))
+                    .unwrap_or_else(|| product_label.clone());
+                findings.push(HardwareFinding {
+                    category: HardwareCategory::SmartCard,
+                    device_name: sc_name,
+                    driver_in_use: sc_ready.then(|| "pcscd / opensc-pkcs11".to_string()),
+                    status: if sc_ready {
+                        DriverStatus::Working
+                    } else {
+                        DriverStatus::MissingDriver
+                    },
+                    explanation: if sc_ready {
+                        "Đã cài đủ bộ dịch vụ Chữ ký số / PKCS#11 (pcscd, libccid, OpenSC). Mở Tùy biến → Văn phòng VN để đăng ký vào Firefox ESR."
+                            .to_string()
+                    } else {
+                        "Đã phát hiện USB Token / đầu đọc thẻ CCID. Bấm \"Cài driver\" để cài pcscd, libccid, OpenSC & libnss3-tools."
+                            .to_string()
+                    },
+                    recommended_packages: if sc_ready {
+                        Vec::new()
+                    } else {
+                        vn_office::VN_ADMIN_APT_PACKAGES
+                            .iter()
+                            .map(|s| (*s).to_string())
+                            .collect()
+                    },
+                    canon_capt_action: CanonCaptAction::None,
+                });
+            }
         }
 
         // 2. Đầu đọc vân tay USB
@@ -5151,7 +5452,11 @@ pub fn save_fingerprint(fp: &str) -> Result<(), CaramDesktopError> {
 }
 
 pub fn open_external_url(url: &str) {
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
+    if url.is_empty()
+        || url.len() > 2048
+        || url.chars().any(|c| c.is_control() || c.is_whitespace())
+        || !(url.starts_with("https://") || url.starts_with("http://"))
+    {
         return;
     }
     let _ = Command::new("xdg-open")

@@ -281,6 +281,7 @@ fn absent_text(cat: HardwareCategory) -> &'static str {
         HardwareCategory::Webcam => "Không thấy webcam. Cắm webcam USB rồi bấm Quét lại.",
         HardwareCategory::Fingerprint => "Không thấy đầu đọc vân tay.",
         HardwareCategory::Printer => "Chưa cắm máy in USB.",
+        HardwareCategory::SmartCard => "Chưa cắm USB Token chữ ký số.",
     }
 }
 
@@ -807,16 +808,26 @@ fn build_window(app: &adw::Application, initial_report: Option<DriverScanReport>
             }
             report_box.append(&core_flow);
 
-            report_box.append(&section_header(2, "Máy in và đầu đọc vân tay", None));
+            report_box.append(&section_header(
+                2,
+                "Máy in, USB Token chữ ký số & vân tay",
+                None,
+            ));
             let has_extra = report.findings.iter().any(|f| {
                 matches!(
                     f.category,
-                    HardwareCategory::Printer | HardwareCategory::Fingerprint
+                    HardwareCategory::Printer
+                        | HardwareCategory::SmartCard
+                        | HardwareCategory::Fingerprint
                 )
             });
             if has_extra {
                 let extra_flow = two_column_flow();
-                for cat in [HardwareCategory::Printer, HardwareCategory::Fingerprint] {
+                for cat in [
+                    HardwareCategory::Printer,
+                    HardwareCategory::SmartCard,
+                    HardwareCategory::Fingerprint,
+                ] {
                     if report.findings.iter().any(|f| f.category == cat) {
                         extra_flow.insert(
                             &build_hw_card(cat, report, online, disk_ok, &launcher, &window),
@@ -827,7 +838,7 @@ fn build_window(app: &adw::Application, initial_report: Option<DriverScanReport>
                 report_box.append(&extra_flow);
             } else {
                 report_box.append(&text_label(
-                    "Chưa thấy máy in USB hay đầu đọc vân tay. Hãy cắm cáp USB máy in (bật nguồn máy in Canon, HP, Epson, Brother, Samsung...) rồi bấm Quét lại (↻) ở góc trên.",
+                    "Chưa thấy máy in USB, USB Token chữ ký số hay đầu đọc vân tay. Hãy cắm thiết bị (Canon, HP, Epson, Brother, Xprinter/POS, ePass2003/VNPT-CA/Viettel-CA...) rồi bấm Quét lại (↻) ở góc trên.",
                     &["dim-label", "secondary"],
                 ));
             }
