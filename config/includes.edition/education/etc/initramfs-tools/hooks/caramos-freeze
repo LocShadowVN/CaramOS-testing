@@ -13,3 +13,14 @@ esac
 
 . /usr/share/initramfs-tools/hook-functions
 manual_add_modules overlay
+manual_add_modules loop
+manual_add_modules ext4
+
+for name in losetup blkid e2fsck mke2fs; do
+    for dir in /sbin /usr/sbin; do
+        if [ -x "$dir/$name" ]; then
+            copy_exec "$dir/$name" /sbin
+            break
+        fi
+    done
+done

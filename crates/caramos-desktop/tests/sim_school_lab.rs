@@ -149,11 +149,17 @@ fn verifies_education_freeze_scripts_packages_and_desktop_launchers() {
         "đóng băng phải tắt mặc định sau cài đặt"
     );
     assert!(cfg.contains("TMPFS_SIZE=50%"));
+    assert!(cfg.contains("BACKEND=disk"));
+    assert!(cfg.contains("DISK_IMAGE_GB=4"));
+    assert!(cfg.contains("SCRATCH_LABEL=CARAMOS_SCRATCH"));
 
     let hook =
         root.join("config/includes.edition/education/etc/initramfs-tools/hooks/caramos-freeze");
     let hook_txt = fs::read_to_string(&hook).unwrap();
     assert!(hook_txt.contains("manual_add_modules overlay"));
+    assert!(hook_txt.contains("manual_add_modules loop"));
+    assert!(hook_txt.contains("manual_add_modules ext4"));
+    assert!(hook_txt.contains("losetup"));
 
     let script = root.join(
         "config/includes.edition/education/etc/initramfs-tools/scripts/init-bottom/caramos-freeze",
@@ -163,8 +169,12 @@ fn verifies_education_freeze_scripts_packages_and_desktop_launchers() {
         "boot=live|caramos.freeze=off",
         "thaw-once",
         "MODE=frozen",
+        "\"$BACKEND\" = \"disk\"",
         "mount -t overlay overlay",
         "caramos-freeze-tmpfs",
+        "CARAMOS_SCRATCH",
+        "scratch.img",
+        "losetup",
         "/run/caramos-freeze-lower",
     ] {
         assert!(

@@ -28,11 +28,17 @@ if [ ! -f "$CFG" ]; then
 fi
 
 MODE="thawed"
+BACKEND="tmpfs"
 TMPFS_SIZE="50%"
+DISK_IMAGE_GB="4"
+SCRATCH_LABEL="CARAMOS_SCRATCH"
 while IFS='=' read -r k v; do
     case "$k" in
         MODE) MODE="$v" ;;
+        BACKEND) BACKEND="$v" ;;
         TMPFS_SIZE) TMPFS_SIZE="$v" ;;
+        DISK_IMAGE_GB) DISK_IMAGE_GB="$v" ;;
+        SCRATCH_LABEL) SCRATCH_LABEL="$v" ;;
     esac
 done < "$CFG"
 
@@ -40,7 +46,8 @@ if [ "$MODE" = "thaw-once" ]; then
     # Mở băng 1 lần để bảo trì/cập nhật, sau đó tự chuyển cấu hình về frozen cho lần boot kế tiếp
     mount -o remount,rw "${rootmnt}" 2>/dev/null || true
     TMP_CFG="${CFG}.next"
-    printf 'MODE=frozen\nTMPFS_SIZE=%s\n' "$TMPFS_SIZE" > "$TMP_CFG" && mv "$TMP_CFG" "$CFG"
+    printf 'MODE=frozen\nBACKEND=%s\nTMPFS_SIZE=%s\nDISK_IMAGE_GB=%s\nSCRATCH_LABEL=%s\n' \
+        "$BACKEND" "$TMPFS_SIZE" "$DISK_IMAGE_GB" "$SCRATCH_LABEL" > "$TMP_CFG" && mv "$TMP_CFG" "$CFG"
     sync
     mount -o remount,ro "${rootmnt}" 2>/dev/null || true
     exit 0
@@ -53,10 +60,90 @@ fi
 modprobe overlay 2>/dev/null || exit 0
 
 mkdir -p /run/caramos-freeze/lower /run/caramos-freeze/upper_fs
-mount -t tmpfs -o "mode=0755,size=${TMPFS_SIZE}" caramos-freeze-tmpfs /run/caramos-freeze/upper_fs || exit 0
-mkdir -p /run/caramos-freeze/upper_fs/upper /run/caramos-freeze/upper_fs/work
+UPPER_READY=0
+LOWER_RO=1
+ACTIVE_BACKEND="tmpfs"
 
-mount -o remount,ro "${rootmnt}" 2>/dev/null || true
+if [ "$BACKEND" = "disk" ]; then
+    # 1. Ưu tiên phân vùng đệm riêng theo nhãn (vd: CARAMOS_SCRATCH) để giữ root chỉ-đọc hoàn toàn
+    SCRATCH_DEV=""
+    if [ -b "/dev/disk/by-label/${SCRATCH_LABEL}" ]; then
+        SCRATCH_DEV="/dev/disk/by-label/${SCRATCH_LABEL}"
+    elif command -v blkid >/dev/null 2>&1; then
+        SCRATCH_DEV="$(blkid -L "${SCRATCH_LABEL}" 2>/dev/null || true)"
+    fi
+    if [ -n "$SCRATCH_DEV" ] && [ -b "$SCRATCH_DEV" ]; then
+        ROOT_DEV=""
+        while read -r mdev mdir _mrest; do
+            if [ "$mdir" = "${rootmnt}" ]; then
+                ROOT_DEV="$mdev"
+                break
+            fi
+        done < /proc/mounts
+        SCRATCH_REAL="$(readlink -f "$SCRATCH_DEV" 2>/dev/null || echo "$SCRATCH_DEV")"
+        ROOT_REAL="$(readlink -f "$ROOT_DEV" 2>/dev/null || echo "$ROOT_DEV")"
+        if [ -z "$ROOT_REAL" ] || [ "$SCRATCH_REAL" != "$ROOT_REAL" ]; then
+            modprobe ext4 2>/dev/null || true
+            if ! mount -t ext4 -o rw,noatime "$SCRATCH_DEV" /run/caramos-freeze/upper_fs 2>/dev/null; then
+                if command -v e2fsck >/dev/null 2>&1; then
+                    e2fsck -p "$SCRATCH_DEV" >/dev/null 2>&1 || true
+                fi
+                mount -t ext4 -o rw,noatime "$SCRATCH_DEV" /run/caramos-freeze/upper_fs 2>/dev/null || true
+            fi
+            if mountpoint -q /run/caramos-freeze/upper_fs 2>/dev/null || grep -q ' /run/caramos-freeze/upper_fs ' /proc/mounts; then
+                UPPER_READY=1
+                LOWER_RO=1
+                ACTIVE_BACKEND="disk-partition"
+            fi
+        fi
+    fi
+
+    # 2. Nếu chưa có phân vùng riêng, dùng tệp ảnh ext4 cục bộ (scratch.img) làm upperdir trên ổ cứng
+    SCRATCH_IMG="${rootmnt}/var/lib/caramos-freeze/scratch.img"
+    if [ "$UPPER_READY" -eq 0 ] && [ -f "$SCRATCH_IMG" ] && command -v losetup >/dev/null 2>&1; then
+        modprobe loop 2>/dev/null || true
+        modprobe ext4 2>/dev/null || true
+        # Phân vùng gốc PHẢI giữ rw để loop device ghi được xuống scratch.img (tránh lỗi EROFS)
+        mount -o remount,rw "${rootmnt}" 2>/dev/null || true
+        LOOP_DEV="$(losetup -f --show "$SCRATCH_IMG" 2>/dev/null || true)"
+        if [ -n "$LOOP_DEV" ]; then
+            if ! mount -t ext4 -o rw,noatime "$LOOP_DEV" /run/caramos-freeze/upper_fs 2>/dev/null; then
+                if command -v e2fsck >/dev/null 2>&1; then
+                    e2fsck -y "$LOOP_DEV" >/dev/null 2>&1 || true
+                fi
+                if ! mount -t ext4 -o rw,noatime "$LOOP_DEV" /run/caramos-freeze/upper_fs 2>/dev/null; then
+                    if command -v mke2fs >/dev/null 2>&1; then
+                        mke2fs -t ext4 -F -q "$LOOP_DEV" >/dev/null 2>&1 || true
+                        mount -t ext4 -o rw,noatime "$LOOP_DEV" /run/caramos-freeze/upper_fs 2>/dev/null || true
+                    fi
+                fi
+            fi
+            if mountpoint -q /run/caramos-freeze/upper_fs 2>/dev/null || grep -q ' /run/caramos-freeze/upper_fs ' /proc/mounts; then
+                UPPER_READY=1
+                LOWER_RO=0
+                ACTIVE_BACKEND="disk-image"
+            else
+                losetup -d "$LOOP_DEV" 2>/dev/null || true
+            fi
+        fi
+    fi
+fi
+
+# Dự phòng an toàn sang RAM (tmpfs) nếu chưa sẵn sàng vùng đệm ổ cứng
+if [ "$UPPER_READY" -ne 1 ]; then
+    mount -t tmpfs -o "mode=0755,size=${TMPFS_SIZE}" caramos-freeze-tmpfs /run/caramos-freeze/upper_fs || exit 0
+    LOWER_RO=1
+    ACTIVE_BACKEND="tmpfs"
+fi
+
+# Xóa sạch upper/work ở mỗi lần boot để máy luôn quay về trạng thái chuẩn sạch
+rm -rf /run/caramos-freeze/upper_fs/upper /run/caramos-freeze/upper_fs/work
+mkdir -p /run/caramos-freeze/upper_fs/upper /run/caramos-freeze/upper_fs/work
+printf '%s\n' "$ACTIVE_BACKEND" > /run/caramos-freeze/upper_fs/.caramos-freeze-backend 2>/dev/null || true
+
+if [ "$LOWER_RO" = "1" ]; then
+    mount -o remount,ro "${rootmnt}" 2>/dev/null || true
+fi
 mount --move "${rootmnt}" /run/caramos-freeze/lower || exit 0
 
 if ! mount -t overlay overlay \
@@ -71,4 +158,5 @@ fi
 mkdir -p /run/caramos-freeze-lower /run/caramos-freeze-upper
 mount --move /run/caramos-freeze/lower /run/caramos-freeze-lower 2>/dev/null || true
 mount --move /run/caramos-freeze/upper_fs /run/caramos-freeze-upper 2>/dev/null || true
+chmod 0700 /run/caramos-freeze-lower /run/caramos-freeze-upper 2>/dev/null || true
 exit 0
