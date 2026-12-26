@@ -970,7 +970,7 @@ greeter-session=slick-greeter
 greeter-hide-users=false
 "##;
     let slick_conf = r##"[Greeter]
-background=/usr/share/backgrounds/caramos-login.png
+background=/usr/share/backgrounds/caramos/02-indigo-night-2k.jpg
 draw-user-backgrounds=false
 draw-grid=false
 theme-name=Cinnamon-Delight-Dark

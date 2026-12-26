@@ -142,6 +142,13 @@ const SETTINGS_CSS: &str = r#"
     border-color: @caramos_selected_ring;
     background-color: @caramos_selected_bg;
 }
+
+.cs-look-dot-caramos { background-color: #1f4f32; }
+.cs-look-dot-caramos-classic { background-color: #1f4f32; }
+.cs-look-dot-windows { background-color: #0067c0; }
+.cs-look-dot-macos { background-color: #2b6cb0; }
+.cs-look-dot-hyprland { background-color: #5e81ac; }
+.cs-look-dot-unity { background-color: #e95420; }
 "#;
 
 fn install_settings_css() {
@@ -382,9 +389,14 @@ fn build_appearance_page(
         "Tự động cập nhật ảnh phong cảnh Việt Nam chọn lọc vào màn hình nền mỗi ngày.",
         state.daily_wallpaper_enabled,
     );
+    let syncing_daily = Rc::new(Cell::new(false));
     {
         let t = toast.clone();
+        let syncing = Rc::clone(&syncing_daily);
         daily_sw.connect_state_set(move |sw, enabled| {
+            if syncing.get() {
+                return glib::Propagation::Proceed;
+            }
             sw.set_sensitive(false);
             let (tx, rx) = async_channel::bounded::<bool>(1);
             thread::spawn(move || {
@@ -437,8 +449,17 @@ fn build_appearance_page(
         let path = wp.path.clone();
         let name = wp.name.clone();
         let t = toast.clone();
+        let sw_sync = daily_sw.clone();
+        let syncing = Rc::clone(&syncing_daily);
         tile.connect_clicked(move |_| match apply_wallpaper(de, &path) {
-            Ok(()) => add_toast(&t, &format!("Đã đặt hình nền: {}", name)),
+            Ok(()) => {
+                if sw_sync.is_active() {
+                    syncing.set(true);
+                    sw_sync.set_active(false);
+                    syncing.set(false);
+                }
+                add_toast(&t, &format!("Đã đặt hình nền: {}", name));
+            }
             Err(e) => add_toast(&t, &e),
         });
         wp_flow.insert(&tile, -1);
@@ -451,6 +472,8 @@ fn build_appearance_page(
     {
         let win = window.clone();
         let t = toast.clone();
+        let sw_sync = daily_sw.clone();
+        let syncing = Rc::clone(&syncing_daily);
         custom_wp_btn.connect_clicked(move |_| {
             let filter = gtk4::FileFilter::new();
             filter.set_name(Some("Ảnh hình nền (PNG, JPG, WebP)"));
@@ -465,11 +488,20 @@ fn build_appearance_page(
                 .filters(&filters)
                 .build();
             let t2 = t.clone();
+            let sw2 = sw_sync.clone();
+            let syncing2 = Rc::clone(&syncing);
             dlg.open(Some(&win), gtk4::gio::Cancellable::NONE, move |res| {
                 if let Ok(file) = res {
                     if let Some(p) = file.path() {
                         match apply_wallpaper(de, &p) {
-                            Ok(()) => add_toast(&t2, "Đã cập nhật hình nền mới"),
+                            Ok(()) => {
+                                if sw2.is_active() {
+                                    syncing2.set(true);
+                                    sw2.set_active(false);
+                                    syncing2.set(false);
+                                }
+                                add_toast(&t2, "Đã cập nhật hình nền mới");
+                            }
                             Err(e) => add_toast(&t2, &e),
                         }
                     }
@@ -1606,19 +1638,6 @@ fn build_looks_page(
         let top = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
         let dot = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
         dot.add_css_class("cs-swatch-dot");
-        let css_p = gtk4::CssProvider::new();
-        css_p.load_from_string(&format!(
-            ".cs-look-dot-{} {{ background-color: {}; }}",
-            preset.slug(),
-            preset.preview_accent()
-        ));
-        if let Some(display) = gtk4::gdk::Display::default() {
-            gtk4::style_context_add_provider_for_display(
-                &display,
-                &css_p,
-                gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
-            );
-        }
         dot.add_css_class(&format!("cs-look-dot-{}", preset.slug()));
         top.append(&dot);
 

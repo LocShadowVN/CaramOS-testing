@@ -725,12 +725,134 @@ const VIETNAM_PHOTOS: &[VietnamPhoto] = &[
     },
 ];
 
+const MAX_DAILY_WALLPAPER_BYTES: u64 = 15 * 1024 * 1024;
+
 pub(crate) fn select_photo_for_day(day_index: u64) -> &'static VietnamPhoto {
     let idx = (day_index as usize) % VIETNAM_PHOTOS.len();
     VIETNAM_PHOTOS.get(idx).unwrap_or(&DEFAULT_VIETNAM_PHOTO)
 }
 
+pub(crate) fn escape_xml_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+pub(crate) fn percent_encode_file_uri(path: &Path) -> String {
+    let mut out = String::from("file://");
+    for byte in path.to_string_lossy().as_bytes() {
+        let b = *byte;
+        let safe = b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~');
+        if safe {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
+fn has_supported_image_magic(bytes: &[u8]) -> bool {
+    let is_jpeg = bytes.len() >= 3 && bytes.starts_with(&[0xFF, 0xD8, 0xFF]);
+    let is_png =
+        bytes.len() >= 8 && bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+    let is_webp =
+        bytes.len() >= 12 && bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP");
+    is_jpeg || is_png || is_webp
+}
+
+pub(crate) fn is_valid_wallpaper_image_bytes(bytes: &[u8]) -> bool {
+    if !has_supported_image_magic(bytes) {
+        return false;
+    }
+    match image::load_from_memory(bytes) {
+        Ok(img) => img.width() >= 640 && img.height() >= 360,
+        Err(_) => false,
+    }
+}
+
+pub(crate) fn parse_xrandr_monitor_names(xrandr_out: &str) -> Vec<String> {
+    let mut monitors = Vec::new();
+    for line in xrandr_out.lines() {
+        let mut parts = line.split_whitespace();
+        let (Some(name), Some(status)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        if status == "connected"
+            && !name.is_empty()
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+            && !monitors.iter().any(|m: &String| m == name)
+        {
+            monitors.push(name.to_string());
+        }
+    }
+    monitors
+}
+
+pub(crate) fn collect_xfce_wallpaper_targets(
+    xfconf_props: &str,
+    xrandr_monitors: &[String],
+) -> Vec<String> {
+    let mut prefixes = Vec::new();
+    for line in xfconf_props.lines() {
+        let trimmed = line.trim();
+        if let Some(prefix) = trimmed.strip_suffix("/last-image") {
+            if !prefix.is_empty() && !prefixes.iter().any(|p: &String| p == prefix) {
+                prefixes.push(prefix.to_string());
+            }
+        }
+    }
+    for mon in xrandr_monitors {
+        let prefix = format!("/backdrop/screen0/monitor{}/workspace0", mon);
+        if !prefixes.iter().any(|p: &String| p == &prefix) {
+            prefixes.push(prefix);
+        }
+    }
+    prefixes
+}
+
+pub(crate) fn read_xfce_current_wallpaper() -> String {
+    let xrandr_monitors = cmd_stdout("xrandr", &["--query"])
+        .map(|out| parse_xrandr_monitor_names(&out))
+        .unwrap_or_default();
+    let props = cmd_stdout("xfconf-query", &["-c", "xfce4-desktop", "-l"]).unwrap_or_default();
+    for mon in &xrandr_monitors {
+        let prop = format!("/backdrop/screen0/monitor{}/workspace0/last-image", mon);
+        if let Some(val) = cmd_stdout("xfconf-query", &["-c", "xfce4-desktop", "-p", &prop]) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+    }
+    for line in props.lines() {
+        let prop = line.trim();
+        if prop.ends_with("/last-image") {
+            if let Some(val) = cmd_stdout("xfconf-query", &["-c", "xfce4-desktop", "-p", prop]) {
+                let trimmed = val.trim();
+                if !trimmed.is_empty() {
+                    return trimmed.to_string();
+                }
+            }
+        }
+    }
+    String::new()
+}
+
 pub(crate) fn render_gnome_background_xml(photo_path: &Path, title: &str) -> String {
+    let esc_title = escape_xml_text(title);
+    let esc_path = escape_xml_text(&photo_path.to_string_lossy());
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
          <!DOCTYPE wallpapers SYSTEM \"gnome-wp-list.dtd\">\n\
@@ -743,8 +865,8 @@ pub(crate) fn render_gnome_background_xml(photo_path: &Path, title: &str) -> Str
              <scolor>#1f4f32</scolor>\n\
            </wallpaper>\n\
          </wallpapers>\n",
-        title = title,
-        path = photo_path.display()
+        title = esc_title,
+        path = esc_path
     )
 }
 
@@ -786,6 +908,25 @@ pub fn run_daily_wallpaper(enable: bool, disable: bool, dry_run: bool) -> Result
         return Ok(());
     }
 
+    if img_path.is_file() {
+        let mut cached = Vec::new();
+        let valid_cache = fs::File::open(&img_path)
+            .ok()
+            .and_then(|f| {
+                f.take(MAX_DAILY_WALLPAPER_BYTES + 1)
+                    .read_to_end(&mut cached)
+                    .ok()
+            })
+            .is_some_and(|n| {
+                n > 8_192
+                    && (n as u64) <= MAX_DAILY_WALLPAPER_BYTES
+                    && is_valid_wallpaper_image_bytes(&cached)
+            });
+        if !valid_cache {
+            let _ = fs::remove_file(&img_path);
+        }
+    }
+
     if !img_path.is_file() {
         let agent = ureq::AgentBuilder::new()
             .timeout_connect(Duration::from_secs(10))
@@ -793,12 +934,29 @@ pub fn run_daily_wallpaper(enable: bool, disable: bool, dry_run: bool) -> Result
             .build();
         if let Ok(resp) = agent
             .get(photo.url)
-            .set("User-Agent", "CaramOS-DailyWallpaper/0.1")
+            .set(
+                "User-Agent",
+                "CaramOS-DailyWallpaper/0.1 (https://github.com/LocShadowVN/CaramOS-debian)",
+            )
             .call()
         {
-            let mut bytes = Vec::new();
-            if resp.into_reader().read_to_end(&mut bytes).is_ok() && bytes.len() > 8_192 {
-                let _ = atomic_write_bytes(&img_path, &bytes);
+            let is_image_ct = resp
+                .content_type()
+                .to_ascii_lowercase()
+                .starts_with("image/");
+            if is_image_ct {
+                let mut bytes = Vec::new();
+                if resp
+                    .into_reader()
+                    .take(MAX_DAILY_WALLPAPER_BYTES + 1)
+                    .read_to_end(&mut bytes)
+                    .is_ok()
+                    && bytes.len() > 8_192
+                    && (bytes.len() as u64) <= MAX_DAILY_WALLPAPER_BYTES
+                    && is_valid_wallpaper_image_bytes(&bytes)
+                {
+                    let _ = atomic_write_bytes(&img_path, &bytes);
+                }
             }
         }
     }
@@ -835,7 +993,7 @@ pub fn run_daily_wallpaper(enable: bool, disable: bool, dry_run: bool) -> Result
         let _ = atomic_write_bytes(&xml_path, xml.as_bytes());
 
         if enabled {
-            let uri = format!("file://{}", chosen.display());
+            let uri = percent_encode_file_uri(&chosen);
             gset("org.gnome.desktop.background", "picture-uri", &uri);
             gset("org.gnome.desktop.background", "picture-uri-dark", &uri);
             gset("org.gnome.desktop.background", "picture-options", "zoom");
@@ -846,28 +1004,58 @@ pub fn run_daily_wallpaper(enable: bool, disable: bool, dry_run: bool) -> Result
 }
 
 pub(crate) fn apply_xfce_wallpaper_all_monitors(path: &Path) {
-    let Some(props) = cmd_stdout("xfconf-query", &["-c", "xfce4-desktop", "-l"]) else {
-        return;
-    };
+    let props = cmd_stdout("xfconf-query", &["-c", "xfce4-desktop", "-l"]).unwrap_or_default();
+    let xrandr_monitors = cmd_stdout("xrandr", &["--query"])
+        .map(|out| parse_xrandr_monitor_names(&out))
+        .unwrap_or_default();
+    let targets = collect_xfce_wallpaper_targets(&props, &xrandr_monitors);
     let path_s = path.to_string_lossy().to_string();
-    for line in props.lines() {
-        let trimmed = line.trim();
-        if trimmed.ends_with("/last-image") {
-            let _ = run_quiet(
-                "xfconf-query",
-                &[
-                    "-c",
-                    "xfce4-desktop",
-                    "-p",
-                    trimmed,
-                    "--create",
-                    "-t",
-                    "string",
-                    "-s",
-                    &path_s,
-                ],
-            );
-        }
+    for prefix in targets {
+        let img_prop = format!("{}/last-image", prefix);
+        let style_prop = format!("{}/image-style", prefix);
+        let cycle_prop = format!("{}/backdrop-cycle-enable", prefix);
+        let _ = run_quiet(
+            "xfconf-query",
+            &[
+                "-c",
+                "xfce4-desktop",
+                "-p",
+                &img_prop,
+                "--create",
+                "-t",
+                "string",
+                "-s",
+                &path_s,
+            ],
+        );
+        let _ = run_quiet(
+            "xfconf-query",
+            &[
+                "-c",
+                "xfce4-desktop",
+                "-p",
+                &style_prop,
+                "--create",
+                "-t",
+                "int",
+                "-s",
+                "5",
+            ],
+        );
+        let _ = run_quiet(
+            "xfconf-query",
+            &[
+                "-c",
+                "xfce4-desktop",
+                "-p",
+                &cycle_prop,
+                "--create",
+                "-t",
+                "bool",
+                "-s",
+                "false",
+            ],
+        );
     }
 }
 
@@ -922,6 +1110,8 @@ pub fn run_restore_look() -> Result<(), CaramUiError> {
     }
     let _ = fs::remove_file(home.join(".config/caramos/panel-align"));
     let _ = fs::remove_file(home.join(".config/caramos/accent.hex"));
+    let _ = fs::remove_file(home.join(".config/caramos/looks-undo.json"));
+    let _ = fs::remove_file(home.join(".config/caramos/active-look.json"));
     let _ = run_quiet("dconf", &["reset", "/org/gnome/shell/enabled-extensions"]);
     for dconf_path in [
         "/org/gnome/shell/extensions/dash-to-panel/",
@@ -1547,5 +1737,65 @@ mod tests {
             .unwrap();
         assert!(st2.success());
         assert!(run_verify_ota_bundle(&bad_tar).is_err());
+    }
+
+    #[test]
+    fn xfce_monitor_targets_and_wallpaper_validation_work() {
+        let xrandr = "\
+Screen 0: minimum 320 x 200, current 1920 x 1080, maximum 8192 x 8192
+Virtual-1 connected primary 1920x1080+0+0 (normal left) 0mm x 0mm
+HDMI-1 disconnected (normal left)
+eDP-1 connected 1366x768+0+0 (normal left) 0mm x 0mm
+Virtual-1 connected 1920x1080+0+0
+";
+        let monitors = parse_xrandr_monitor_names(xrandr);
+        assert_eq!(monitors, vec!["Virtual-1", "eDP-1"]);
+
+        let props = "/backdrop/screen0/monitor0/workspace0/last-image\n\
+                     /backdrop/screen0/monitorVirtual-1/workspace0/last-image\n\
+                     /backdrop/screen0/monitor0/workspace0/image-style\n";
+        let targets = collect_xfce_wallpaper_targets(props, &monitors);
+        assert_eq!(
+            targets,
+            vec![
+                "/backdrop/screen0/monitor0/workspace0",
+                "/backdrop/screen0/monitorVirtual-1/workspace0",
+                "/backdrop/screen0/monitoreDP-1/workspace0",
+            ]
+        );
+
+        let fake_html = format!("<html><body>{}</body></html>", "error ".repeat(2200));
+        assert!(fake_html.len() > 8_192);
+        assert!(!is_valid_wallpaper_image_bytes(fake_html.as_bytes()));
+        assert!(!is_valid_wallpaper_image_bytes(&[0xFF, 0xD8, 0xFF]));
+
+        let mut tiny_png = Vec::new();
+        image::RgbImage::new(64, 64)
+            .write_to(
+                &mut std::io::Cursor::new(&mut tiny_png),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        assert!(!is_valid_wallpaper_image_bytes(&tiny_png));
+
+        let mut ok_png = Vec::new();
+        image::RgbImage::new(640, 360)
+            .write_to(
+                &mut std::io::Cursor::new(&mut ok_png),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        assert!(is_valid_wallpaper_image_bytes(&ok_png));
+
+        let xml = render_gnome_background_xml(
+            Path::new("/tmp/a & b's <wall>.jpg"),
+            "Vịnh Hạ Long & \"Bình minh\"",
+        );
+        assert!(xml.contains("Vịnh Hạ Long &amp; &quot;Bình minh&quot;"));
+        assert!(xml.contains("/tmp/a &amp; b&apos;s &lt;wall&gt;.jpg"));
+        assert_eq!(
+            percent_encode_file_uri(Path::new("/tmp/ảnh nền 1.jpg")),
+            "file:///tmp/%E1%BA%A3nh%20n%E1%BB%81n%201.jpg"
+        );
     }
 }

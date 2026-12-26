@@ -341,7 +341,7 @@ fn set_dark_mode(next_dark: bool) {
     let de = detect_desktop_env();
     let light_wp = find_themed_wallpaper(false);
     let dark_wp = find_themed_wallpaper(true);
-    let current_wp = cmd_stdout(
+    let current_light_wp = cmd_stdout(
         "gsettings",
         &["get", "org.gnome.desktop.background", "picture-uri"],
     )
@@ -354,6 +354,18 @@ fn set_dark_mode(next_dark: bool) {
     .unwrap_or_default()
     .trim_matches('\'')
     .to_string();
+    let current_dark_wp = cmd_stdout(
+        "gsettings",
+        &["get", "org.gnome.desktop.background", "picture-uri-dark"],
+    )
+    .unwrap_or_default()
+    .trim_matches('\'')
+    .to_string();
+    let current_wp = if de == DesktopEnv::Xfce {
+        crate::system_guards::read_xfce_current_wallpaper()
+    } else {
+        current_light_wp.clone()
+    };
     let saved_wp_file = user_state_dir()
         .join("caramos-control-center")
         .join("wallpaper-before-dark");
@@ -403,12 +415,37 @@ fn set_dark_mode(next_dark: bool) {
             DesktopEnv::Headless => {}
         }
 
-        if is_caramos_default_wallpaper(&current_wp) {
-            if !current_wp.is_empty() {
-                let _ = atomic_write_bytes(&saved_wp_file, current_wp.as_bytes());
+        match de {
+            DesktopEnv::Gnome => {
+                // GNOME 48 tự đổi giữa picture-uri và picture-uri-dark theo color-scheme;
+                // chỉ điền khóa dark nếu còn trống để không ghi đè ảnh nền tùy chỉnh của người dùng.
+                if current_dark_wp.is_empty() {
+                    if let Some(ref wp) = dark_wp {
+                        gset("org.gnome.desktop.background", "picture-uri-dark", wp);
+                        gset("org.gnome.desktop.background", "picture-options", "zoom");
+                    }
+                }
             }
-            if let Some(ref wp) = dark_wp {
-                apply_wallpaper_pair(wp, Some(wp));
+            DesktopEnv::Xfce => {
+                if is_caramos_default_wallpaper(&current_wp) {
+                    if !current_wp.is_empty() {
+                        let _ = atomic_write_bytes(&saved_wp_file, current_wp.as_bytes());
+                    }
+                    if let Some(ref wp) = dark_wp {
+                        let local = wp.strip_prefix("file://").unwrap_or(wp);
+                        crate::system_guards::apply_xfce_wallpaper_all_monitors(Path::new(local));
+                    }
+                }
+            }
+            DesktopEnv::Cinnamon | DesktopEnv::Headless => {
+                if is_caramos_default_wallpaper(&current_wp) {
+                    if !current_wp.is_empty() {
+                        let _ = atomic_write_bytes(&saved_wp_file, current_wp.as_bytes());
+                    }
+                    if let Some(ref wp) = dark_wp {
+                        apply_wallpaper_pair(wp, Some(wp));
+                    }
+                }
             }
         }
     } else {
@@ -452,14 +489,40 @@ fn set_dark_mode(next_dark: bool) {
             DesktopEnv::Headless => {}
         }
 
-        if is_caramos_default_wallpaper(&current_wp) {
-            let restored = fs::read_to_string(&saved_wp_file)
-                .ok()
-                .map(|s| s.trim().to_string())
-                .filter(|s| s.starts_with("file://"));
-            let _ = fs::remove_file(&saved_wp_file);
-            if let Some(ref wp) = restored.or(light_wp) {
-                apply_wallpaper_pair(wp, dark_wp.as_deref());
+        match de {
+            DesktopEnv::Gnome => {
+                // Chỉ điền khóa sáng nếu còn trống; không ghi đè picture-uri-dark.
+                if current_light_wp.is_empty() {
+                    if let Some(ref wp) = light_wp {
+                        gset("org.gnome.desktop.background", "picture-uri", wp);
+                        gset("org.gnome.desktop.background", "picture-options", "zoom");
+                    }
+                }
+            }
+            DesktopEnv::Xfce => {
+                if is_caramos_default_wallpaper(&current_wp) {
+                    let restored = fs::read_to_string(&saved_wp_file)
+                        .ok()
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty());
+                    let _ = fs::remove_file(&saved_wp_file);
+                    if let Some(ref wp) = restored.or(light_wp) {
+                        let local = wp.strip_prefix("file://").unwrap_or(wp);
+                        crate::system_guards::apply_xfce_wallpaper_all_monitors(Path::new(local));
+                    }
+                }
+            }
+            DesktopEnv::Cinnamon | DesktopEnv::Headless => {
+                if is_caramos_default_wallpaper(&current_wp) {
+                    let restored = fs::read_to_string(&saved_wp_file)
+                        .ok()
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| s.starts_with("file://"));
+                    let _ = fs::remove_file(&saved_wp_file);
+                    if let Some(ref wp) = restored.or(light_wp) {
+                        apply_wallpaper_pair(wp, dark_wp.as_deref());
+                    }
+                }
             }
         }
     }

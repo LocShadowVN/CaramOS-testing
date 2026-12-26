@@ -316,24 +316,45 @@ pub fn has_undo_look(home: &Path) -> bool {
         .unwrap_or(false)
 }
 
+fn is_xfce_pos_code(raw: &str, code: &str) -> bool {
+    let t = raw.trim();
+    t == code
+        || t.strip_prefix(code)
+            .is_some_and(|rest| rest.starts_with(';'))
+}
+
+pub(crate) fn parse_xfce_look_edge(
+    panel1_pos: &str,
+    panel2_pos: &str,
+) -> (PanelEdge, Option<String>) {
+    if is_xfce_pos_code(panel2_pos, "p=9") {
+        (PanelEdge::Left, None)
+    } else if is_xfce_pos_code(panel2_pos, "p=6") {
+        (PanelEdge::Top, None)
+    } else if is_xfce_pos_code(panel2_pos, "p=10") && is_xfce_pos_code(panel1_pos, "p=1") {
+        (PanelEdge::Bottom, Some("macos".to_string()))
+    } else {
+        (PanelEdge::Bottom, None)
+    }
+}
+
 pub fn capture_current_look_profile(de: DesktopKind) -> LookProfile {
     let appearance = read_appearance_state(de);
     let panel = read_panel_and_window_state_for(de);
 
-    let (panel_edge, panel_intellihide, show_desktop_icons) = match de {
+    let (panel_edge, preset_id, panel_intellihide, show_desktop_icons) = match de {
         DesktopKind::Xfce => {
             let p1_pos = read_cmd_stdout(
                 "xfconf-query",
                 &["-c", "xfce4-panel", "-p", "/panels/panel-1/position"],
             )
             .unwrap_or_default();
-            let edge = if p1_pos.starts_with("p=9") {
-                PanelEdge::Left
-            } else if p1_pos.starts_with("p=1") {
-                PanelEdge::Top
-            } else {
-                PanelEdge::Bottom
-            };
+            let p2_pos = read_cmd_stdout(
+                "xfconf-query",
+                &["-c", "xfce4-panel", "-p", "/panels/panel-2/position"],
+            )
+            .unwrap_or_default();
+            let (edge, captured_preset) = parse_xfce_look_edge(&p1_pos, &p2_pos);
             let autohide = read_cmd_stdout(
                 "xfconf-query",
                 &[
@@ -351,7 +372,7 @@ pub fn capture_current_look_profile(de: DesktopKind) -> LookProfile {
             )
             .map(|s| s.trim() != "0")
             .unwrap_or(true);
-            (edge, autohide, desktop_icons)
+            (edge, captured_preset, autohide, desktop_icons)
         }
         _ => {
             let pos_raw = read_cmd_stdout(
@@ -381,6 +402,7 @@ pub fn capture_current_look_profile(de: DesktopKind) -> LookProfile {
             .unwrap_or(false);
             (
                 edge,
+                None,
                 intellihide,
                 panel.ding_show_home || panel.ding_show_trash || panel.ding_show_volumes,
             )
@@ -390,7 +412,7 @@ pub fn capture_current_look_profile(de: DesktopKind) -> LookProfile {
     LookProfile {
         schema_version: LOOK_SCHEMA_VERSION,
         name: "Bản sao lưu trước đó".to_string(),
-        preset_id: None,
+        preset_id,
         dark_mode: appearance.is_dark,
         accent_hex: if is_valid_hex_color(&appearance.accent_hex) {
             appearance.accent_hex
@@ -468,12 +490,12 @@ fn apply_xfce_look_panels(profile: &LookProfile) {
                 "string",
                 "p=8;x=0;y=0",
             );
-            let mid_pos = if profile.panel_align_left {
-                "p=8;x=0;y=0"
-            } else {
-                "p=10;x=0;y=0"
-            };
-            xfconf_set_create("xfce4-panel", "/panels/panel-2/position", "string", mid_pos);
+            xfconf_set_create(
+                "xfce4-panel",
+                "/panels/panel-2/position",
+                "string",
+                "p=10;x=0;y=0",
+            );
             xfconf_set_create(
                 "xfce4-panel",
                 "/panels/panel-2/autohide-behavior",
@@ -644,4 +666,33 @@ pub fn import_look_file(path: &Path) -> Result<LookProfile, String> {
     let parsed: LookProfile = serde_json::from_str(&raw)
         .map_err(|e| format!("Định dạng JSON .caramos-look không hợp lệ: {}", e))?;
     validate_look_profile(&parsed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_xfce_look_edge_distinguishes_all_presets_without_p1_p10_collision() {
+        assert_eq!(
+            parse_xfce_look_edge("p=8;x=0;y=0", "p=10;x=0;y=0"),
+            (PanelEdge::Bottom, None)
+        );
+        assert_eq!(
+            parse_xfce_look_edge("p=1;x=0;y=0", "p=10;x=0;y=0"),
+            (PanelEdge::Bottom, Some("macos".to_string()))
+        );
+        assert_eq!(
+            parse_xfce_look_edge("p=1;x=0;y=0", "p=6;x=0;y=0"),
+            (PanelEdge::Top, None)
+        );
+        assert_eq!(
+            parse_xfce_look_edge("p=1;x=0;y=0", "p=9;x=0;y=0"),
+            (PanelEdge::Left, None)
+        );
+        assert_eq!(
+            parse_xfce_look_edge("p=10;x=0;y=0", "p=10;x=0;y=0"),
+            (PanelEdge::Bottom, None)
+        );
+    }
 }
