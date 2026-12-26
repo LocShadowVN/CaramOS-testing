@@ -289,6 +289,56 @@ fn sync_xdg_office_templates(home: &Path) {
     let _ = fs::write(&marker, b"1\n");
 }
 
+/// Đồng bộ cấu hình panel XFCE (docklike-2.rc, whiskermenu-1.rc) vào `~/.config/xfce4/panel`
+/// và sửa lỗi đảo giữa rỗng nếu `pinned=` bị thiếu/trống. Chỉ khởi động lại panel khi thực sự vá tệp.
+fn sync_xfce_panel_configs(home: &Path) {
+    let sys_panel = Path::new("/etc/xdg/caramos-xfce/xfce4/panel");
+    if !sys_panel.is_dir() {
+        return;
+    }
+    let user_panel = home.join(".config/xfce4/panel");
+    let _ = fs::create_dir_all(&user_panel);
+    let mut changed = false;
+    if let Ok(rd) = fs::read_dir(sys_panel) {
+        for entry in rd.flatten() {
+            let src = entry.path();
+            if !src.is_file() {
+                continue;
+            }
+            let Some(name) = src.file_name() else {
+                continue;
+            };
+            let dst = user_panel.join(name);
+            let needs_repair = if !dst.is_file() {
+                true
+            } else if name == "docklike-2.rc" {
+                fs::read_to_string(&dst)
+                    .map(|raw| {
+                        let pinned_val = raw
+                            .lines()
+                            .find_map(|l| l.trim().strip_prefix("pinned="))
+                            .map(str::trim)
+                            .unwrap_or("");
+                        pinned_val.is_empty()
+                    })
+                    .unwrap_or(true)
+            } else {
+                false
+            };
+            if needs_repair && fs::copy(&src, &dst).is_ok() {
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        let _ = Command::new("xfce4-panel")
+            .arg("--restart")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+    }
+}
+
 pub fn run_apply_theme(force: bool) -> Result<(), CaramUiError> {
     let de = control::detect_desktop_env();
     if de == control::DesktopEnv::Headless {
@@ -309,6 +359,9 @@ pub fn run_apply_theme(force: bool) -> Result<(), CaramUiError> {
     sync_xdg_office_templates(&home);
     sync_user_fastfetch_config(&home);
     sync_user_fcitx5_and_terminal_config(&home);
+    if de == control::DesktopEnv::Xfce {
+        sync_xfce_panel_configs(&home);
+    }
 
     let marker = home.join(".config/caramos-theme-applied");
     if !force && marker.exists() {

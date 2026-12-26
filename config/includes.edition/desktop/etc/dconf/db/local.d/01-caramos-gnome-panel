@@ -51,6 +51,7 @@ button-padding=0
 show-activities-button=false
 hide-overview-on-startup=true
 arcmenu-hotkey=['Super_L']
+update-notifier-enabled=false
 dash-to-panel-standalone=false
 multi-monitor=false
 menu-height=540

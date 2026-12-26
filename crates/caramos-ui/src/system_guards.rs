@@ -1057,6 +1057,9 @@ pub(crate) fn apply_xfce_wallpaper_all_monitors(path: &Path) {
             ],
         );
     }
+    if run_quiet("pgrep", &["-x", "xfdesktop"]) {
+        let _ = run_quiet("xfdesktop", &["--reload"]);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1112,6 +1115,8 @@ pub fn run_restore_look() -> Result<(), CaramUiError> {
     let _ = fs::remove_file(home.join(".config/caramos/accent.hex"));
     let _ = fs::remove_file(home.join(".config/caramos/looks-undo.json"));
     let _ = fs::remove_file(home.join(".config/caramos/active-look.json"));
+    let _ = fs::remove_file(home.join(".config/gtk-4.0/gtk.css"));
+    let _ = fs::remove_file(home.join(".config/gtk-3.0/gtk.css"));
     let _ = run_quiet("dconf", &["reset", "/org/gnome/shell/enabled-extensions"]);
     for dconf_path in [
         "/org/gnome/shell/extensions/dash-to-panel/",
@@ -1121,6 +1126,13 @@ pub fn run_restore_look() -> Result<(), CaramUiError> {
         let _ = run_quiet("dconf", &["reset", "-f", dconf_path]);
     }
     gset("org.gnome.desktop.interface", "color-scheme", "default");
+    gset("org.gnome.desktop.interface", "accent-color", "green");
+    gset(
+        "org.gnome.desktop.wm.preferences",
+        "button-layout",
+        ":minimize,maximize,close",
+    );
+    gset("org.gnome.desktop.interface", "enable-hot-corners", "false");
     crate::theme_apply::run_apply_theme(true)
 }
 

@@ -458,6 +458,51 @@ export default class CaramOSShellExtension extends Extension {
         this._syncExtensionThemes(isDark);
     }
 
+    _syncPanelLayoutClasses() {
+        if (!Main.panel || !this._dtpSettings) return;
+        let isVertical = false;
+        let isCompact = false;
+        let isFullbar = false;
+        try {
+            let pos = '';
+            if (settingsHasKey(this._dtpSettings, 'panel-positions')) {
+                const rawMap = this._dtpSettings.get_string('panel-positions');
+                if (rawMap && rawMap.trim().startsWith('{')) {
+                    const parsed = JSON.parse(rawMap);
+                    const firstVal = Object.values(parsed)[0];
+                    if (typeof firstVal === 'string') pos = firstVal.toUpperCase();
+                }
+            }
+            if (!pos && settingsHasKey(this._dtpSettings, 'panel-position')) {
+                pos = (this._dtpSettings.get_string('panel-position') || '').toUpperCase();
+            }
+            isVertical = pos === 'LEFT' || pos === 'RIGHT';
+        } catch {
+            // Bỏ qua nếu JSON panel-positions không hợp lệ
+        }
+        try {
+            if (settingsHasKey(this._dtpSettings, 'panel-size')) {
+                isCompact = this._dtpSettings.get_int('panel-size') <= 38;
+            }
+        } catch {
+            // Bỏ qua nếu không đọc được panel-size
+        }
+        try {
+            if (settingsHasKey(this._dtpSettings, 'panel-top-bottom-margins')) {
+                isFullbar = this._dtpSettings.get_int('panel-top-bottom-margins') === 0;
+            }
+        } catch {
+            // Bỏ qua nếu không đọc được panel-top-bottom-margins
+        }
+        const toggle = (cls, on) => {
+            if (on) Main.panel.add_style_class_name(cls);
+            else Main.panel.remove_style_class_name(cls);
+        };
+        toggle('caramos-panel-vertical', isVertical);
+        toggle('caramos-panel-compact', isCompact);
+        toggle('caramos-panel-fullbar', isFullbar);
+    }
+
     enable() {
         this._signals = [];
         this._timeouts = [];
@@ -514,6 +559,15 @@ export default class CaramOSShellExtension extends Extension {
                 this._scheduleIslandSync();
             });
         }
+        for (const key of ['panel-positions', 'panel-position', 'panel-size', 'panel-top-bottom-margins']) {
+            if (this._dtpSettings && settingsHasKey(this._dtpSettings, key)) {
+                this._connect(this._dtpSettings, `changed::${key}`, () => {
+                    this._syncPanelLayoutClasses();
+                    this._scheduleIslandSync();
+                });
+            }
+        }
+        this._syncPanelLayoutClasses();
 
         this._scheduleIslandSync();
         for (const delayMs of [400, 1200, 3000, 5500]) {
@@ -559,6 +613,9 @@ export default class CaramOSShellExtension extends Extension {
         if (Main.panel) {
             Main.panel.remove_style_class_name('caramos-island-shell');
             Main.panel.remove_style_class_name('caramos-island-light');
+            Main.panel.remove_style_class_name('caramos-panel-vertical');
+            Main.panel.remove_style_class_name('caramos-panel-compact');
+            Main.panel.remove_style_class_name('caramos-panel-fullbar');
         }
         if (this._quickIndicator) {
             this._quickIndicator.destroy();

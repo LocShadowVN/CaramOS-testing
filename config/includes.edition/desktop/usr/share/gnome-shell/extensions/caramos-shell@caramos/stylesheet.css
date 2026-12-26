@@ -38,8 +38,7 @@
   color: #f4f2ee;
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.14);
-  height: 44px;
-  min-height: 44px;
+  min-height: 0;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.34);
 }
 
@@ -47,11 +46,9 @@
 #panel.dashtopanelMainPanel #panelLeft .arcmenu-menu-button,
 #panel.dashtopanelMainPanel #panelLeft .arcmenu-panel-menu,
 #panel.dashtopanelMainPanel .show-apps {
-  width: 44px;
-  min-width: 44px;
-  max-width: 44px;
+  min-width: 34px;
   margin: 0;
-  padding: 0;
+  padding: 0 5px;
   -natural-hpadding: 0;
   -minimum-hpadding: 0;
 }
@@ -98,8 +95,7 @@
   border-left-width: 0;
   border-right-width: 0;
   border-radius: 0;
-  height: 44px;
-  min-height: 44px;
+  min-height: 0;
   margin: 0;
   padding: 0;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.26);
@@ -295,4 +291,71 @@
 
 .arcmenu-menu .user-avatar {
   border-radius: 999px;
+}
+
+/* Chế độ thanh gọn (Hyprland <= 38px): giảm padding để không bị cắt icon/chữ */
+#panel.caramos-panel-compact.dashtopanelMainPanel #dashtopanelScrollview {
+  padding: 0 6px;
+}
+
+#panel.caramos-panel-compact.dashtopanelMainPanel .caramos-right-seg .panel-button {
+  margin: 2px 1px;
+  padding: 0 4px;
+}
+
+/* Chế độ thanh tràn viền (Windows / Unity, margins = 0): nền liền mạch không bo góc hở */
+#panel.caramos-panel-fullbar.dashtopanelMainPanel {
+  background-color: rgba(34, 28, 36, 0.92);
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+#panel.caramos-panel-fullbar.caramos-island-light.dashtopanelMainPanel {
+  background-color: rgba(248, 245, 238, 0.94);
+  border-top: 1px solid rgba(31, 79, 50, 0.16);
+}
+
+#panel.caramos-panel-fullbar.dashtopanelMainPanel #panelLeft .caramos-left-pill,
+#panel.caramos-panel-fullbar.dashtopanelMainPanel #panelLeft .arcmenu-menu-button,
+#panel.caramos-panel-fullbar.dashtopanelMainPanel #panelLeft .arcmenu-panel-menu,
+#panel.caramos-panel-fullbar.dashtopanelMainPanel .show-apps,
+#panel.caramos-panel-fullbar.dashtopanelMainPanel #dashtopanelScrollview,
+#panel.caramos-panel-fullbar.dashtopanelMainPanel .caramos-right-seg,
+#panel.caramos-panel-fullbar.dashtopanelMainPanel #panelRight.caramos-right-seg,
+#panel.caramos-panel-fullbar.dashtopanelMainPanel #panelCenter.caramos-right-seg {
+  background-color: transparent;
+  border-width: 0;
+  border-radius: 0;
+  box-shadow: none;
+  margin: 0;
+}
+
+/* Chế độ thanh dọc (Unity LEFT / RIGHT): xoay lề, padding và bo góc theo trục dọc */
+#panel.caramos-panel-vertical.dashtopanelMainPanel #dashtopanelScrollview {
+  margin: 6px 0;
+  padding: 8px 0;
+}
+
+#panel.caramos-panel-vertical.dashtopanelMainPanel .caramos-right-seg,
+#panel.caramos-panel-vertical.dashtopanelMainPanel #panelRight.caramos-right-seg,
+#panel.caramos-panel-vertical.dashtopanelMainPanel #panelCenter.caramos-right-seg {
+  border-top-width: 0;
+  border-bottom-width: 0;
+  border-left-width: 1px;
+  border-right-width: 1px;
+}
+
+#panel.caramos-panel-vertical.dashtopanelMainPanel .caramos-right-first,
+#panel.caramos-panel-vertical.dashtopanelMainPanel #panelRight.caramos-right-first,
+#panel.caramos-panel-vertical.dashtopanelMainPanel #panelCenter.caramos-right-first {
+  border-radius: 999px 999px 0 0;
+  padding-left: 0;
+  padding-top: 6px;
+}
+
+#panel.caramos-panel-vertical.dashtopanelMainPanel .caramos-right-last,
+#panel.caramos-panel-vertical.dashtopanelMainPanel #panelRight.caramos-right-last,
+#panel.caramos-panel-vertical.dashtopanelMainPanel #panelCenter.caramos-right-last {
+  border-radius: 0 0 999px 999px;
+  padding-right: 0;
+  padding-bottom: 6px;
 }

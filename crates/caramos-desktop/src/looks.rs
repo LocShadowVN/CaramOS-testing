@@ -3,8 +3,8 @@
 
 use crate::de_settings::{
     apply_accent_color, apply_dark_mode, is_valid_hex_color, read_appearance_state,
-    read_panel_and_window_state_for, set_ding_options, set_panel_align_left, set_panel_size,
-    set_window_behavior, user_home, DesktopKind,
+    read_panel_and_window_state_for, set_ding_options, set_panel_size, set_window_behavior,
+    user_home, DesktopKind,
 };
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -338,6 +338,168 @@ pub(crate) fn parse_xfce_look_edge(
     }
 }
 
+pub(crate) fn rewrite_dtp_json_map(
+    existing_raw: Option<&str>,
+    new_val: serde_json::Value,
+) -> String {
+    let mut map = existing_raw
+        .and_then(|raw| {
+            let trimmed = raw.trim().trim_matches('\'');
+            serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(trimmed).ok()
+        })
+        .unwrap_or_default();
+    map.insert("0".to_string(), new_val.clone());
+    let keys: Vec<String> = map.keys().cloned().collect();
+    for k in keys {
+        map.insert(k, new_val.clone());
+    }
+    let json = serde_json::to_string(&serde_json::Value::Object(map))
+        .unwrap_or_else(|_| format!("{{\"0\":{}}}", new_val));
+    format!("'{}'", json)
+}
+
+pub(crate) fn gnome_look_panel_metrics(profile: &LookProfile) -> (i32, i32, &'static str) {
+    match profile.preset_id.as_deref() {
+        Some("windows") | Some("unity") => (0, 0, "0.92"),
+        Some("hyprland") => (6, 10, "0.0"),
+        _ => (8, 12, "0.0"),
+    }
+}
+
+fn read_dtp_first_str(key: &str) -> Option<String> {
+    let raw = read_cmd_stdout("dconf", &["read", key])?;
+    let trimmed = raw.trim().trim_matches('\'');
+    if let Ok(map) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(trimmed) {
+        if let Some(s) = map.values().find_map(|v| v.as_str()) {
+            return Some(s.to_string());
+        }
+    }
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+fn read_dtp_first_size(key: &str) -> Option<i32> {
+    let raw = read_cmd_stdout("dconf", &["read", key])?;
+    let trimmed = raw.trim().trim_matches('\'');
+    if let Ok(map) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(trimmed) {
+        if let Some(n) = map.values().find_map(|v| v.as_i64()) {
+            return Some(n as i32);
+        }
+    }
+    trimmed.parse::<i32>().ok()
+}
+
+fn apply_gnome_look_panels(profile: &LookProfile, home: &Path) {
+    let align_str = if profile.panel_align_left {
+        "left\n"
+    } else {
+        "center\n"
+    };
+    let align_path = home.join(".config/caramos/panel-align");
+    if let Some(parent) = align_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(&align_path, align_str);
+
+    let size = profile.panel_size.clamp(32, 64);
+    set_panel_size(size);
+    let existing_sizes = read_cmd_stdout(
+        "dconf",
+        &[
+            "read",
+            "/org/gnome/shell/extensions/dash-to-panel/panel-sizes",
+        ],
+    );
+    let sizes_map = rewrite_dtp_json_map(existing_sizes.as_deref(), serde_json::json!(size));
+    dconf_write_raw(
+        "/org/gnome/shell/extensions/dash-to-panel/panel-sizes",
+        &sizes_map,
+    );
+
+    let edge_str = match profile.panel_edge {
+        PanelEdge::Bottom => "BOTTOM",
+        PanelEdge::Top => "TOP",
+        PanelEdge::Left => "LEFT",
+    };
+    let pos_val = format!("'{}'", edge_str);
+    let existing_pos = read_cmd_stdout(
+        "dconf",
+        &[
+            "read",
+            "/org/gnome/shell/extensions/dash-to-panel/panel-positions",
+        ],
+    );
+    let pos_map = rewrite_dtp_json_map(existing_pos.as_deref(), serde_json::json!(edge_str));
+    dconf_write_raw(
+        "/org/gnome/shell/extensions/dash-to-panel/panel-position",
+        &pos_val,
+    );
+    dconf_write_raw(
+        "/org/gnome/shell/extensions/dash-to-panel/panel-positions",
+        &pos_map,
+    );
+
+    let taskbar_pos = if profile.panel_edge == PanelEdge::Left || profile.panel_align_left {
+        "stackedTL"
+    } else {
+        "centerMonitor"
+    };
+    let elem_arr = serde_json::json!([
+        {"element": "showAppsButton", "visible": false, "position": "stackedTL"},
+        {"element": "activitiesButton", "visible": false, "position": "stackedTL"},
+        {"element": "leftBox", "visible": true, "position": "stackedTL"},
+        {"element": "taskbar", "visible": true, "position": taskbar_pos},
+        {"element": "rightBox", "visible": true, "position": "stackedBR"},
+        {"element": "dateMenu", "visible": true, "position": "stackedBR"},
+        {"element": "systemMenu", "visible": true, "position": "stackedBR"},
+        {"element": "centerBox", "visible": true, "position": "stackedBR"},
+        {"element": "desktopButton", "visible": false, "position": "stackedBR"}
+    ]);
+    let existing_elems = read_cmd_stdout(
+        "dconf",
+        &[
+            "read",
+            "/org/gnome/shell/extensions/dash-to-panel/panel-element-positions",
+        ],
+    );
+    let elems_map = rewrite_dtp_json_map(existing_elems.as_deref(), elem_arr);
+    dconf_write_raw(
+        "/org/gnome/shell/extensions/dash-to-panel/panel-element-positions",
+        &elems_map,
+    );
+
+    let (tb_margin, side_margin, opacity_str) = gnome_look_panel_metrics(profile);
+    dconf_write_raw(
+        "/org/gnome/shell/extensions/dash-to-panel/panel-top-bottom-margins",
+        &tb_margin.to_string(),
+    );
+    dconf_write_raw(
+        "/org/gnome/shell/extensions/dash-to-panel/panel-side-margins",
+        &side_margin.to_string(),
+    );
+    dconf_write_raw(
+        "/org/gnome/shell/extensions/dash-to-panel/trans-use-custom-opacity",
+        "true",
+    );
+    dconf_write_raw(
+        "/org/gnome/shell/extensions/dash-to-panel/trans-panel-opacity",
+        opacity_str,
+    );
+    dconf_write_raw(
+        "/org/gnome/shell/extensions/dash-to-panel/intellihide",
+        if profile.panel_intellihide {
+            "true"
+        } else {
+            "false"
+        },
+    );
+    set_ding_options(
+        profile.show_desktop_icons,
+        profile.show_desktop_icons,
+        profile.show_desktop_icons,
+        "standard",
+    );
+}
+
 pub fn capture_current_look_profile(de: DesktopKind) -> LookProfile {
     let appearance = read_appearance_state(de);
     let panel = read_panel_and_window_state_for(de);
@@ -375,15 +537,15 @@ pub fn capture_current_look_profile(de: DesktopKind) -> LookProfile {
             (edge, captured_preset, autohide, desktop_icons)
         }
         _ => {
-            let pos_raw = read_cmd_stdout(
-                "dconf",
-                &[
-                    "read",
-                    "/org/gnome/shell/extensions/dash-to-panel/panel-position",
-                ],
-            )
-            .unwrap_or_default()
-            .to_ascii_uppercase();
+            let pos_raw =
+                read_dtp_first_str("/org/gnome/shell/extensions/dash-to-panel/panel-positions")
+                    .or_else(|| {
+                        read_dtp_first_str(
+                            "/org/gnome/shell/extensions/dash-to-panel/panel-position",
+                        )
+                    })
+                    .unwrap_or_default()
+                    .to_ascii_uppercase();
             let edge = if pos_raw.contains("TOP") {
                 PanelEdge::Top
             } else if pos_raw.contains("LEFT") {
@@ -409,6 +571,13 @@ pub fn capture_current_look_profile(de: DesktopKind) -> LookProfile {
         }
     };
 
+    let captured_size = match de {
+        DesktopKind::Xfce => panel.panel_size.clamp(32, 64),
+        _ => read_dtp_first_size("/org/gnome/shell/extensions/dash-to-panel/panel-sizes")
+            .unwrap_or(panel.panel_size)
+            .clamp(32, 64),
+    };
+
     LookProfile {
         schema_version: LOOK_SCHEMA_VERSION,
         name: "Bản sao lưu trước đó".to_string(),
@@ -421,7 +590,7 @@ pub fn capture_current_look_profile(de: DesktopKind) -> LookProfile {
         },
         panel_edge,
         panel_align_left: panel.panel_align_left,
-        panel_size: panel.panel_size.clamp(32, 64),
+        panel_size: captured_size,
         panel_intellihide,
         buttons_left: panel.buttons_left,
         hot_corners: panel.enable_hot_corners,
@@ -593,37 +762,7 @@ pub fn apply_look_profile(
             apply_xfce_look_panels(&valid);
         }
         _ => {
-            let _ = set_panel_align_left(valid.panel_align_left);
-            set_panel_size(valid.panel_size);
-            let edge_str = match valid.panel_edge {
-                PanelEdge::Bottom => "BOTTOM",
-                PanelEdge::Top => "TOP",
-                PanelEdge::Left => "LEFT",
-            };
-            let pos_val = format!("'{}'", edge_str);
-            let pos_map = format!("'{{\"0\":\"{}\"}}'", edge_str);
-            dconf_write_raw(
-                "/org/gnome/shell/extensions/dash-to-panel/panel-position",
-                &pos_val,
-            );
-            dconf_write_raw(
-                "/org/gnome/shell/extensions/dash-to-panel/panel-positions",
-                &pos_map,
-            );
-            dconf_write_raw(
-                "/org/gnome/shell/extensions/dash-to-panel/intellihide",
-                if valid.panel_intellihide {
-                    "true"
-                } else {
-                    "false"
-                },
-            );
-            set_ding_options(
-                valid.show_desktop_icons,
-                valid.show_desktop_icons,
-                valid.show_desktop_icons,
-                "standard",
-            );
+            apply_gnome_look_panels(&valid, &home);
         }
     }
 
@@ -693,6 +832,38 @@ mod tests {
         assert_eq!(
             parse_xfce_look_edge("p=10;x=0;y=0", "p=10;x=0;y=0"),
             (PanelEdge::Bottom, None)
+        );
+    }
+
+    #[test]
+    fn rewrite_dtp_json_map_updates_all_monitor_keys_and_metrics() {
+        let updated = rewrite_dtp_json_map(
+            Some("'{\"0\":\"BOTTOM\",\"HDMI-1\":\"BOTTOM\",\"eDP-1\":\"BOTTOM\"}'"),
+            serde_json::json!("TOP"),
+        );
+        assert!(updated.starts_with('\'') && updated.ends_with('\''));
+        assert!(updated.contains("\"0\":\"TOP\""));
+        assert!(updated.contains("\"HDMI-1\":\"TOP\""));
+        assert!(updated.contains("\"eDP-1\":\"TOP\""));
+
+        let fallback = rewrite_dtp_json_map(None, serde_json::json!(34));
+        assert_eq!(fallback, "'{\"0\":34}'");
+
+        assert_eq!(
+            gnome_look_panel_metrics(&preset_profile(LookPresetId::Windows, false)),
+            (0, 0, "0.92")
+        );
+        assert_eq!(
+            gnome_look_panel_metrics(&preset_profile(LookPresetId::Unity, true)),
+            (0, 0, "0.92")
+        );
+        assert_eq!(
+            gnome_look_panel_metrics(&preset_profile(LookPresetId::Hyprland, true)),
+            (6, 10, "0.0")
+        );
+        assert_eq!(
+            gnome_look_panel_metrics(&preset_profile(LookPresetId::CaramOs, false)),
+            (8, 12, "0.0")
         );
     }
 }

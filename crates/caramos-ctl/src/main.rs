@@ -2894,6 +2894,22 @@ After=live-config.service caramos-live-setup.service systemd-user-sessions.servi
                         source: e,
                     })?;
                 }
+                // Cấy sẵn cấu hình panel (docklike-2.rc, whiskermenu-1.rc) vào /etc/skel để Live user & user mới có icon dock ngay
+                let panel_src = self.rootfs_dir.join("etc/xdg/caramos-xfce/xfce4/panel");
+                let panel_skel = self.rootfs_dir.join("etc/skel/.config/xfce4/panel");
+                if panel_src.is_dir() {
+                    let _ = fs::create_dir_all(&panel_skel);
+                    if let Ok(rd) = fs::read_dir(&panel_src) {
+                        for entry in rd.flatten() {
+                            let p = entry.path();
+                            if p.is_file() {
+                                if let Some(name) = p.file_name() {
+                                    let _ = fs::copy(&p, panel_skel.join(name));
+                                }
+                            }
+                        }
+                    }
+                }
                 // Nhúng trực tiếp nội dung CSS 3 cụm đảo nổi vào cuối gtk-3.0/gtk.css (GTK3 bỏ qua @import sau ruleset)
                 let marker = "/* CARAMOS-XFCE-ISLANDS */";
                 for (theme_name, css_file) in [
@@ -3040,18 +3056,18 @@ After=live-config.service caramos-live-setup.service systemd-user-sessions.servi
                          set theme=/boot/grub/themes/caramos/theme.txt\n\
                          export theme\n\
                      fi\n\n\
-                     menuentry \"Bắt đầu CaramOS {v} {ed} 64-bit (Dùng thử & Cài đặt)\" {{\n\
+                     menuentry \"Bắt đầu CaramOS {v} ({ed})\" {{\n\
                          echo -e '\\n  Đang nạp CaramOS {v} ({ed}), có thể mất chừng nửa phút...'\n\
                          linux /live/vmlinuz {cmd}\n\
                          initrd /live/initrd.img\n\
                      }}\n\n\
-                     menuentry \"Bắt đầu CaramOS {v} {ed} (Chế độ đồ họa tương thích — nomodeset)\" {{\n\
+                     menuentry \"CaramOS {v} ({ed}) — Đồ họa tương thích (nomodeset)\" {{\n\
                          echo -e '\\n  Đang nạp CaramOS {v} (chế độ tương thích)...'\n\
                          linux /live/vmlinuz {compat}\n\
                          initrd /live/initrd.img\n\
                      }}\n\n\
                      if [ \"${{grub_platform}}\" = \"efi\" ]; then\n\
-                         menuentry \"Cài đặt UEFI Firmware (BIOS/UEFI Settings)\" {{\n\
+                         menuentry \"Cài đặt UEFI Firmware\" {{\n\
                              fwsetup\n\
                          }}\n\
                      fi\n",

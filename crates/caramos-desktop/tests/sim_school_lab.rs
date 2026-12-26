@@ -200,7 +200,52 @@ fn verifies_education_freeze_scripts_packages_and_desktop_launchers() {
         ))
         .unwrap();
     assert!(docklike.contains("showPreviews=false"));
+    assert!(docklike.contains("caramos-settings.desktop"));
     assert!(!docklike.contains("veyon-master.desktop"));
+
+    let xfce_desktop = fs::read_to_string(root.join(
+        "config/includes.edition/education/etc/xdg/caramos-xfce/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml",
+    ))
+    .unwrap();
+    for mon in [
+        "monitor0",
+        "monitorVirtual-1",
+        "monitoreDP-1",
+        "monitorHDMI-1",
+    ] {
+        assert!(
+            xfce_desktop.contains(mon),
+            "xfce4-desktop.xml thiếu cấu hình hình nền cho {}",
+            mon
+        );
+    }
+
+    for css_rel in [
+        "config/includes.edition/education/usr/share/caramos/xfce/panel-islands.css",
+        "config/includes.edition/education/usr/share/caramos/xfce/panel-islands-dark.css",
+    ] {
+        let css = fs::read_to_string(root.join(css_rel)).unwrap();
+        assert!(
+            css.contains("background-color: transparent;"),
+            "{} thiếu nền trong suốt cho XfdesktopIconView",
+            css_rel
+        );
+    }
+
+    let gnome_css = fs::read_to_string(
+        root.join("config/includes.edition/desktop/usr/share/gnome-shell/extensions/caramos-shell@caramos/stylesheet.css"),
+    )
+    .unwrap();
+    assert!(gnome_css.contains("caramos-panel-vertical"));
+    assert!(gnome_css.contains("caramos-panel-fullbar"));
+    assert!(gnome_css.contains("caramos-panel-compact"));
+
+    let gnome_js = fs::read_to_string(
+        root.join("config/includes.edition/desktop/usr/share/gnome-shell/extensions/caramos-shell@caramos/extension.js"),
+    )
+    .unwrap();
+    assert!(gnome_js.contains("_syncPanelLayoutClasses"));
+    assert!(gnome_js.contains("caramos-panel-vertical"));
 
     for sh_file in [&hook, &script] {
         let out = Command::new("sh")

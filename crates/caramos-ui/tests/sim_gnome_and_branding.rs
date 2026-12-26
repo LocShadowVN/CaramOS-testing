@@ -154,7 +154,11 @@ fn audits_gnome_shell_extension_css_specificity_js_and_dconf() {
             required_after
         );
     }
-    assert!(css.contains("height: 44px;"));
+    // Chiều cao do Dash-to-Panel panel-size quyết định để CaramOS Looks (34px/44px/50px) không bị cắt icon
+    assert!(css.contains("min-height: 0;"));
+    assert!(css.contains("caramos-panel-vertical"));
+    assert!(css.contains("caramos-panel-fullbar"));
+    assert!(css.contains("caramos-panel-compact"));
     for arc_rule in [
         ".arcmenu-margin-box",
         ".arcmenu-menu .ArcMenuIconGrid",

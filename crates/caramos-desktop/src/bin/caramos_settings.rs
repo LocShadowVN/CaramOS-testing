@@ -1702,26 +1702,29 @@ fn build_looks_page(
     {
         let toast_c = toast.clone();
         let undo_c = undo_btn.clone();
+        let sw_c = dark_sw.clone();
         let busy_c = Rc::clone(&busy);
         undo_btn.connect_clicked(move |_| {
             if busy_c.get() {
                 return;
             }
             busy_c.set(true);
-            let (tx, rx) = async_channel::bounded::<Result<String, String>>(1);
+            let (tx, rx) = async_channel::bounded::<Result<(String, bool), String>>(1);
             thread::spawn(move || {
-                let res = undo_last_look(de).map(|p| p.name);
+                let res = undo_last_look(de).map(|p| (p.name, p.dark_mode));
                 let _ = tx.send_blocking(res);
             });
             let toast_d = toast_c.clone();
             let undo_d = undo_c.clone();
+            let sw_d = sw_c.clone();
             let busy_d = Rc::clone(&busy_c);
             glib::spawn_future_local(async move {
                 if let Ok(res) = rx.recv().await {
                     busy_d.set(false);
                     undo_d.set_sensitive(has_undo_look(&user_home()));
                     match res {
-                        Ok(name) => {
+                        Ok((name, is_dark)) => {
+                            sw_d.set_active(is_dark);
                             add_toast(&toast_d, &format!("Đã hoàn tác về \"{}\".", name));
                         }
                         Err(e) => add_toast(&toast_d, &format!("Không thể hoàn tác: {}", e)),
@@ -1812,6 +1815,7 @@ fn build_looks_page(
     {
         let toast_c = toast.clone();
         let undo_c = undo_btn.clone();
+        let sw_c = dark_sw.clone();
         let busy_c = Rc::clone(&busy);
         reset_btn.connect_clicked(move |_| {
             if busy_c.get() {
@@ -1826,13 +1830,17 @@ fn build_looks_page(
             });
             let toast_d = toast_c.clone();
             let undo_d = undo_c.clone();
+            let sw_d = sw_c.clone();
             let busy_d = Rc::clone(&busy_c);
             glib::spawn_future_local(async move {
                 if let Ok(res) = rx.recv().await {
                     busy_d.set(false);
                     undo_d.set_sensitive(has_undo_look(&user_home()));
                     match res {
-                        Ok(()) => add_toast(&toast_d, "Đã khôi phục phong cách mặc định CaramOS."),
+                        Ok(()) => {
+                            sw_d.set_active(false);
+                            add_toast(&toast_d, "Đã khôi phục phong cách mặc định CaramOS.");
+                        }
                         Err(e) => add_toast(&toast_d, &format!("Lỗi khôi phục: {}", e)),
                     }
                 }
